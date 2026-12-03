@@ -9,15 +9,9 @@ fn main() {
         return;
     }
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
-    let mut parts: Vec<u32> = version
-        .split(['.', '-', '+'])
-        .take(3)
-        .map(|p| p.parse().unwrap_or(0))
-        .collect();
+    let mut parts: Vec<u32> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
     parts.resize(4, 0);
     let num = format!("VERSION_NUM={},{},{},{}", parts[0], parts[1], parts[2], parts[3]);
     let text = format!("VERSION_STR=\"{version}\"");
-    embed_resource::compile_for("res/AsciiReef.rc", ["AsciiReef"], [num, text])
-        .manifest_required()
-        .unwrap();
+    embed_resource::compile_for("res/AsciiReef.rc", ["AsciiReef"], [num, text]).manifest_required().unwrap();
 }

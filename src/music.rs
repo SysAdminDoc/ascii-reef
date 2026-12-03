@@ -29,6 +29,8 @@ type StartupFn = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type ShutdownFn = unsafe extern "system" fn() -> HRESULT;
 type CreateAttributesFn = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
 type ByteStreamOnStreamFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+/// What GetProcAddress hands back.
+type Proc = unsafe extern "system" fn() -> isize;
 
 struct Api {
     shutdown: ShutdownFn,
@@ -46,11 +48,11 @@ fn load_api() -> Option<(Api, StartupFn)> {
         // the library stays loaded for the life of the process
         Some((
             Api {
-                shutdown: std::mem::transmute::<_, ShutdownFn>(shutdown),
-                create_attributes: std::mem::transmute::<_, CreateAttributesFn>(attrs),
-                byte_stream_on_stream: std::mem::transmute::<_, ByteStreamOnStreamFn>(bs),
+                shutdown: std::mem::transmute::<Proc, ShutdownFn>(shutdown),
+                create_attributes: std::mem::transmute::<Proc, CreateAttributesFn>(attrs),
+                byte_stream_on_stream: std::mem::transmute::<Proc, ByteStreamOnStreamFn>(bs),
             },
-            std::mem::transmute::<_, StartupFn>(startup),
+            std::mem::transmute::<Proc, StartupFn>(startup),
         ))
     }
 }
@@ -189,10 +191,7 @@ impl Music {
                     self.failed = true;
                     return;
                 }
-                log::info(format!(
-                    "music: playing, {duration:.1} s long, from {at:.1} s, volume {:.2}",
-                    self.target
-                ));
+                log::info(format!("music: playing, {duration:.1} s long, from {at:.1} s, volume {:.2}", self.target));
                 self.playing_since = Some(Instant::now());
             }
             Some(since) => {

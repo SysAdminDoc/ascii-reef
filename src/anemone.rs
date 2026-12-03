@@ -204,15 +204,7 @@ impl Anemone {
                 let mut p1 = sc[k + 1];
                 p0.z += 0.01;
                 p1.z += 0.01;
-                buf.thread(
-                    p0,
-                    p1,
-                    mat::ARM,
-                    id,
-                    cl[k],
-                    cl[k + 1],
-                    v3(k as f32 / (n - 1) as f32, ax / al, ay / al),
-                );
+                buf.thread(p0, p1, mat::ARM, id, cl[k], cl[k + 1], v3(k as f32 / (n - 1) as f32, ax / al, ay / al));
             }
         }
     }

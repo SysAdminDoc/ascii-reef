@@ -3,8 +3,8 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD,
+    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD,
 };
 
 const KEY: PCWSTR = w!("Software\\AsciiReef");

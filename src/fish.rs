@@ -334,11 +334,7 @@ impl Fish {
         }
 
         let dyaw = wrap_angle(want_yaw - self.yaw);
-        let max_turn: f32 = if resting {
-            0.5
-        } else {
-            0.6 + 1.1 * self.effort + if dist < 0.9 { 0.8 } else { 0.0 }
-        };
+        let max_turn: f32 = if resting { 0.5 } else { 0.6 + 1.1 * self.effort + if dist < 0.9 { 0.8 } else { 0.0 } };
         let want_rate = clampf(dyaw * 1.8, -max_turn, max_turn);
         self.yaw_rate += (want_rate - self.yaw_rate) * mn(1.0, dt * 2.5);
         self.yaw = wrap_angle(self.yaw + self.yaw_rate * dt);
@@ -358,11 +354,8 @@ impl Fish {
         }
 
         // every sweep of the tail gives a push, twice per beat
-        let mut want: f32 = if resting {
-            0.0
-        } else {
-            (0.12 + 0.8 * self.effort) * (1.0 - 0.55 * mn(1.0, dyaw.abs() / 2.2))
-        };
+        let mut want: f32 =
+            if resting { 0.0 } else { (0.12 + 0.8 * self.effort) * (1.0 - 0.55 * mn(1.0, dyaw.abs() / 2.2)) };
         want *= 1.0 + 0.22 * (2.0 * self.phase).sin();
         self.speed += (want - self.speed) * mn(1.0, dt * 1.3);
 
@@ -489,12 +482,7 @@ impl Fish {
                 let head = mx(0.0, dot(n, to_cam));
                 let mut l = 0.3 + 0.5 * diff + 0.3 * head * head;
                 // light rippling down from the surface
-                l *= 0.82
-                    + 0.36
-                        * vnoise(
-                            pp[k].x * 3.1 + time * 0.9,
-                            pp[k].y * 2.2 + pp[k].z * 3.1 - time * 0.6,
-                        );
+                l *= 0.82 + 0.36 * vnoise(pp[k].x * 3.1 + time * 0.9, pp[k].y * 2.2 + pp[k].z * 3.1 - time * 0.6);
                 let sp = cam.project(pp[k]);
                 vv[k] = Vtx { s: sp, lum: mn(l, 1.0) * (0.45 + 0.55 * fog(sp.z)), p: lp[k] };
             }

@@ -390,8 +390,8 @@ impl ReefScene {
                             };
                             let lb = mx(l, 0.17);
                             self.buf.glyph[i] = g;
-                            self.buf.color[i] = lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.15, 0.7, lb))
-                                * (0.3 + 0.7 * lb);
+                            self.buf.color[i] =
+                                lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.15, 0.7, lb)) * (0.3 + 0.7 * lb);
                         } else if l < 0.09 {
                             self.buf.glyph[i] = 0;
                             self.buf.color[i] = V3::ZERO;
@@ -399,8 +399,8 @@ impl ReefScene {
                             n += 1;
                             let k = ((l.powf(0.8) * arm_n) as usize).min(anemone::RAMP.len() - 1);
                             self.buf.glyph[i] = anemone::RAMP[k];
-                            self.buf.color[i] = lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.1, 0.65, l))
-                                * (0.3 + 0.72 * l);
+                            self.buf.color[i] =
+                                lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.1, 0.65, l)) * (0.3 + 0.72 * l);
                         }
                     }
                     _ => {}
@@ -412,10 +412,7 @@ impl ReefScene {
 
     /// The status line, `tail 1.3 Hz   speed 0.46   chars 3995`.
     pub fn hud_text(&self) -> String {
-        format!(
-            "tail {:.1} Hz   speed {:.2}   chars {}",
-            self.fish.hz as f64, self.fish.speed as f64, self.char_count
-        )
+        format!("tail {:.1} Hz   speed {:.2}   chars {}", self.fish.hz as f64, self.fish.speed as f64, self.char_count)
     }
 
     fn draw_hud(&mut self) {
@@ -424,16 +421,11 @@ impl ReefScene {
         }
         let text = self.hud_text();
         let row = 2;
-        let mut col = 4;
         let tint = v3(0.50, 0.55, 0.63);
-        for b in text.bytes() {
-            if col >= self.cols - 1 {
-                break;
-            }
+        for (col, b) in (4..self.cols - 1).zip(text.bytes()) {
             let i = row * self.cols + col;
             self.buf.glyph[i] = if b == 32 { 0 } else { b };
             self.buf.color[i] = tint;
-            col += 1;
         }
     }
 

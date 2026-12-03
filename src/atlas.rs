@@ -30,11 +30,8 @@ pub const SLOTS: u32 = 96;
 
 /// Monospaced faces to try, best first. Cascadia Mono ships with Windows 11
 /// and Windows Terminal; Consolas is on every Windows since Vista.
-const FAMILIES: [(PCWSTR, &str); 3] = [
-    (w!("Cascadia Mono"), "Cascadia Mono"),
-    (w!("Consolas"), "Consolas"),
-    (w!("Courier New"), "Courier New"),
-];
+const FAMILIES: [(PCWSTR, &str); 3] =
+    [(w!("Cascadia Mono"), "Cascadia Mono"), (w!("Consolas"), "Consolas"), (w!("Courier New"), "Courier New")];
 
 fn font_face(gpu: &Gpu) -> Result<(IDWriteFontFace, &'static str)> {
     let mut coll: Option<IDWriteFontCollection> = None;
@@ -104,8 +101,7 @@ pub fn make(gpu: &Gpu, cw: u32, ch: u32) -> Result<(ID3D11ShaderResourceView, St
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         rt.BeginDraw();
         rt.Clear(Some(&black));
-        for i in 1..(SLOTS - 1) as usize {
-            let g = glyphs[i];
+        for (i, &g) in glyphs.iter().enumerate().skip(1) {
             if g == 0 {
                 continue;
             }

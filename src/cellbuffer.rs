@@ -32,7 +32,11 @@ pub fn stroke_glyph(dx: f32, dy: f32) -> u8 {
     if ax < 0.42 * ay {
         return b'|';
     }
-    if dx * dy < 0.0 { b'/' } else { b'\\' }
+    if dx * dy < 0.0 {
+        b'/'
+    } else {
+        b'\\'
+    }
 }
 
 /// The character grid everything is drawn into: a tiny depth-buffered
@@ -153,6 +157,8 @@ impl CellBuffer {
     }
 
     /// A filled triangle, sampled at cell centres.
+    // `!(x > e)` on purpose: a NaN area counts as too small, like Swift's guard.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     pub fn tri(&mut self, a: &Vtx, b: &Vtx, c: &Vtx, m: u8, id: u16) {
         let (x0, y0, x1, y1, x2, y2) = (a.s.x, a.s.y, b.s.x, b.s.y, c.s.x, c.s.y);
         let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
@@ -202,6 +208,7 @@ impl CellBuffer {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn inside(&self, c: i64, r: i64, i: usize, id: u16, z: f32, dc: i64, dr: i64) -> f32 {
         let cc = c + dc;
         let rr = r + dr;
@@ -272,12 +279,20 @@ pub fn rim_glyph(gx: f32, gy: f32, round: bool) -> u8 {
     }
     if ax < 0.42 * ay {
         return if round {
-            if gx > 0.0 { b'(' } else { b')' }
+            if gx > 0.0 {
+                b'('
+            } else {
+                b')'
+            }
         } else {
             b'|'
         };
     }
-    if tx * ty < 0.0 { b'/' } else { b'\\' }
+    if tx * ty < 0.0 {
+        b'/'
+    } else {
+        b'\\'
+    }
 }
 
 #[cfg(test)]

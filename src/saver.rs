@@ -17,7 +17,8 @@ use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, GetStockObject, BLACK_BRUSH, HBRUSH, HDC, HMONITOR, MONITORINFO, SC_SCREENSAVE,
+    EnumDisplayMonitors, GetMonitorInfoW, GetStockObject, BLACK_BRUSH, HBRUSH, HDC, HMONITOR, MONITORINFO,
+    SC_SCREENSAVE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
@@ -28,7 +29,9 @@ use windows::Win32::System::Threading::{
     CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
     TIMER_ALL_ACCESS,
 };
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForWindow, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -330,9 +333,10 @@ impl App {
         if self.power.is_none() && self.mode == Mode::Full {
             if let Some(v) = self.views.first() {
                 let h = HANDLE(v.hwnd.0);
-                self.power =
-                    unsafe { RegisterPowerSettingNotification(h, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) }
-                        .ok();
+                self.power = unsafe {
+                    RegisterPowerSettingNotification(h, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE)
+                }
+                .ok();
             }
         }
         Ok(())
@@ -440,7 +444,7 @@ impl App {
             return;
         }
         self.music_wanted = false;
-        self.music = Music::start(self.settings.gain(), random_u64(0x6d75_7369_63));
+        self.music = Music::start(self.settings.gain(), random_u64(0x6d_75_73_69_63));
     }
 
     /// Build the device and every swap chain again after a device loss.
@@ -466,7 +470,7 @@ impl App {
 
 fn register_class() -> Result<()> {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
-    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)) }.unwrap_or_default();
+    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))) }.unwrap_or_default();
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,

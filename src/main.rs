@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};
+use windows::Win32::System::Diagnostics::Debug::{
+    SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
+};
 use windows::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING, WER_FAULT_REPORTING_NO_UI};
 use windows::Win32::System::Threading::ExitProcess;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
@@ -82,7 +84,9 @@ fn main() {
         log::error(format!("crash: {info}"));
         if SHOW_ERRORS.load(Ordering::Relaxed) {
             let where_ = log::path().map(|p| p.display().to_string()).unwrap_or_default();
-            message_box(&format!("ASCII Reef ran into a problem and has to close.\n\n{info}\n\nDetails are in {where_}"));
+            message_box(&format!(
+                "ASCII Reef ran into a problem and has to close.\n\n{info}\n\nDetails are in {where_}"
+            ));
         }
         unsafe { ExitProcess(3) };
     }));

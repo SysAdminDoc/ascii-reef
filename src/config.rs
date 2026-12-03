@@ -10,20 +10,18 @@ use std::cell::RefCell;
 
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, HDC, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient, HDC,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
@@ -343,7 +341,7 @@ impl Ui {
         let rt = rt.clone();
         let brush = brush.clone();
         unsafe { rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-        let text =|s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F| unsafe {
+        let text = |s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F| unsafe {
             brush.SetColor(&c);
             rt.DrawText(&wide(s), f, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         };
@@ -353,7 +351,12 @@ impl Ui {
         };
         let stroke = |r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F, width: f32| unsafe {
             brush.SetColor(&c);
-            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush, width, None);
+            rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius },
+                &brush,
+                width,
+                None,
+            );
         };
         let f = &self.fonts;
         unsafe {
@@ -384,8 +387,20 @@ impl Ui {
                 fill(b, 4.0, rgb(if hot { ACCENT_HOT } else { ACCENT }));
                 unsafe {
                     brush.SetColor(&rgb(BASE));
-                    rt.DrawLine(Vector2 { X: PAD + 4.5, Y: y + 0.5 }, Vector2 { X: PAD + 8.0, Y: y + 4.0 }, &brush, 2.0, &self.round);
-                    rt.DrawLine(Vector2 { X: PAD + 8.0, Y: y + 4.0 }, Vector2 { X: PAD + 14.0, Y: y - 3.5 }, &brush, 2.0, &self.round);
+                    rt.DrawLine(
+                        Vector2 { X: PAD + 4.5, Y: y + 0.5 },
+                        Vector2 { X: PAD + 8.0, Y: y + 4.0 },
+                        &brush,
+                        2.0,
+                        &self.round,
+                    );
+                    rt.DrawLine(
+                        Vector2 { X: PAD + 8.0, Y: y + 4.0 },
+                        Vector2 { X: PAD + 14.0, Y: y - 3.5 },
+                        &brush,
+                        2.0,
+                        &self.round,
+                    );
                 }
             } else {
                 fill(b, 4.0, rgb(SURFACE0));
@@ -401,7 +416,12 @@ impl Ui {
             let on = self.s.music;
             let k = self.s.volume as f32 / 100.0;
             let x = TRACK_L + k * (TRACK_R - TRACK_L);
-            text("Volume", &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(if on { TEXT } else { OVERLAY0 }));
+            text(
+                "Volume",
+                &f.body,
+                rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom),
+                rgb(if on { TEXT } else { OVERLAY0 }),
+            );
             fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, rgb(if on { SURFACE1 } else { SURFACE0 }));
             fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, rgb(if on { ACCENT } else { SURFACE2 }));
             let big = on && (self.hover == Some(Item::Volume) || self.dragging);
@@ -416,7 +436,12 @@ impl Ui {
                 }
             }
             let pct = format!("{}%", self.s.volume);
-            text(&pct, &f.value, rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom), rgb(if on { SUBTEXT } else { OVERLAY0 }));
+            text(
+                &pct,
+                &f.value,
+                rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom),
+                rgb(if on { SUBTEXT } else { OVERLAY0 }),
+            );
         }
 
         // Done
@@ -424,14 +449,29 @@ impl Ui {
             let r = row(Item::Done);
             let hot = self.hover == Some(Item::Done);
             let down = hot && self.pressed == Some(Item::Done);
-            fill(r, 8.0, rgb(if down { ACCENT_DOWN } else if hot { ACCENT_HOT } else { ACCENT }));
+            fill(
+                r,
+                8.0,
+                rgb(if down {
+                    ACCENT_DOWN
+                } else if hot {
+                    ACCENT_HOT
+                } else {
+                    ACCENT
+                }),
+            );
             text("Done", &f.button, r, rgb(BASE));
         }
 
         // footer
         let r = row(Item::Done);
         if self.error {
-            text("Couldn't save the settings (see the log)", &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), rgb(RED));
+            text(
+                "Couldn't save the settings (see the log)",
+                &f.small,
+                rect(PAD, r.top, r.left - 8.0, r.bottom),
+                rgb(RED),
+            );
         } else {
             let v = format!("Version {}", ascii_reef::VERSION);
             text(&v, &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), rgb(OVERLAY1));
@@ -629,7 +669,12 @@ fn placement(owner: Option<HWND>) -> (RECT, u32) {
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let dpi = dx.max(96);
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: (W * dpi as f32 / 96.0).round() as i32, bottom: (H * dpi as f32 / 96.0).round() as i32 };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: (W * dpi as f32 / 96.0).round() as i32,
+            bottom: (H * dpi as f32 / 96.0).round() as i32,
+        };
         let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
         let (ww, wh) = (r.right - r.left, r.bottom - r.top);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -648,7 +693,7 @@ fn placement(owner: Option<HWND>) -> (RECT, u32) {
 
 fn open(owner: Option<HWND>) -> Result<()> {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
-    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)) }.unwrap_or_default();
+    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))) }.unwrap_or_default();
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(wndproc),

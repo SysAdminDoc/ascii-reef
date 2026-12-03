@@ -106,13 +106,21 @@ pub const TAU: f32 = 2.0 * PI;
 /// Swift's `min(x, y)`.
 #[inline(always)]
 pub fn mn(x: f32, y: f32) -> f32 {
-    if y < x { y } else { x }
+    if y < x {
+        y
+    } else {
+        x
+    }
 }
 
 /// Swift's `max(x, y)`.
 #[inline(always)]
 pub fn mx(x: f32, y: f32) -> f32 {
-    if y >= x { y } else { x }
+    if y >= x {
+        y
+    } else {
+        x
+    }
 }
 
 #[inline(always)]
@@ -149,7 +157,11 @@ pub const fn rgb(r: f32, g: f32, b: f32) -> V3 {
 #[inline(always)]
 pub fn norm(v: V3, fallback: V3) -> V3 {
     let l2 = length_squared(v);
-    if l2 > 1e-12 { v / l2.sqrt() } else { fallback }
+    if l2 > 1e-12 {
+        v / l2.sqrt()
+    } else {
+        fallback
+    }
 }
 
 #[inline(always)]
@@ -184,7 +196,9 @@ impl Rng {
         r
     }
 
+    /// Swift's `RandomNumberGenerator.next()`; not an iterator.
     #[inline(always)]
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         self.s ^= self.s >> 12;
         self.s ^= self.s << 25;
@@ -306,7 +320,7 @@ mod tests {
     #[test]
     fn pi_is_swift_float_pi() {
         assert_eq!(PI.to_bits(), 0x4049_0FDA);
-        assert!(PI < std::f32::consts::PI);
+        const { assert!(PI < std::f32::consts::PI) };
     }
 
     #[test]

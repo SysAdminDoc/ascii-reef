@@ -6,7 +6,9 @@ use std::ffi::c_void;
 
 use windows::core::{s, Interface, Result, PCSTR};
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
-use windows::Win32::Graphics::Direct2D::{D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, ID3DInclude, D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
@@ -266,7 +268,11 @@ impl Grid {
     }
 
     pub fn cell_aspect(&self) -> f32 {
-        if self.cell_w > 0 { self.cell_h as f32 / self.cell_w as f32 } else { 2.0 }
+        if self.cell_w > 0 {
+            self.cell_h as f32 / self.cell_w as f32
+        } else {
+            2.0
+        }
     }
 
     /// Choose a cell size for a target of the given size in pixels and build
