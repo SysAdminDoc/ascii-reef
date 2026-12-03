@@ -65,26 +65,44 @@ Type: filesandordirs; Name: "{localappdata}\AsciiReef"
 Filename: "{sys}\rundll32.exe"; Parameters: "desk.cpl,InstallScreenSaver {sys}\AsciiReef.scr"; Description: "Open Screen Saver Settings with ASCII Reef selected"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
-// Uninstalling: if ASCII Reef is the current screen saver, turn the screen
-// saver setting off instead of leaving it pointing at a missing file.
-// Screen Saver Settings saves the 8.3 short path (...\ASCIIR~1.SCR), so
-// compare short paths as well. usUninstall comes before any file is
-// removed, so the installed file's short name still resolves (64-bit
-// install mode turns off WOW64 redirection for GetShortName).
-function IsAsciiReef(Path: String): Boolean;
+// Uninstalling: where the installed copy is someone's screen saver, turn the
+// screen saver setting off instead of leaving it pointing at a missing file.
+// Only the copy in System32 counts; an AsciiReef.scr in another folder stays
+// someone's choice. Screen Saver Settings saves the 8.3 short path
+// (...\ASCIIR~1.SCR), so compare short paths as well. usUninstall comes
+// before any file is removed, so the installed file's short name still
+// resolves (64-bit install mode turns off WOW64 redirection for GetShortName).
+function IsInstalledCopy(Path: String): Boolean;
+var
+  Installed: String;
 begin
-  Result := (CompareText(ExtractFileName(Path), 'AsciiReef.scr') = 0) or
-    (CompareText(GetShortName(Path), GetShortName(ExpandConstant('{sys}\AsciiReef.scr'))) = 0);
+  Installed := ExpandConstant('{sys}\AsciiReef.scr');
+  Result := (CompareText(Path, Installed) = 0) or
+    (CompareText(GetShortName(Path), GetShortName(Installed)) = 0);
+end;
+
+procedure ClearScreenSaver(RootKey: Integer; Desktop: String);
+var
+  Current: String;
+begin
+  if RegQueryStringValue(RootKey, Desktop, 'SCRNSAVE.EXE', Current) then
+    if IsInstalledCopy(Current) then
+      RegDeleteValue(RootKey, Desktop, 'SCRNSAVE.EXE');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Current: String;
+  Users: TArrayOfString;
+  I: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if RegQueryStringValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE', Current) then
-      if IsAsciiReef(Current) then
-        RegDeleteValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE');
+    ClearScreenSaver(HKCU, 'Control Panel\Desktop');
+    // HKCU belongs to whoever approved the elevation, which can be another
+    // admin account, so also look in every signed-in user's settings
+    if RegGetSubkeyNames(HKU, '', Users) then
+      for I := 0 to GetArrayLength(Users) - 1 do
+        if Pos('_Classes', Users[I]) = 0 then
+          ClearScreenSaver(HKU, Users[I] + '\Control Panel\Desktop');
   end;
 end;
