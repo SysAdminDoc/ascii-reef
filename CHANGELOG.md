@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README opens by crediting a0s, who created the original ASCII Reef for macOS, with links to their profile and repo.
+
 ## v1.0.0 - 2026-12-03
 
 First release of ASCII Reef for Windows, based on ASCII Reef 1.0.1 for macOS by a0s.

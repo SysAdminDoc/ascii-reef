@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 
-A screen saver for Windows. A clownfish lives in a sea anemone, all of it drawn in text characters, while a slow underwater ambient loop plays.
+A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the way characters are picked and the music are all a0s's design.
 
 Nothing in it is a video. The fish and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
 
@@ -92,7 +92,7 @@ ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the 
 
 ## Credits
 
-Based on the ASCII Reef screen saver for macOS by a0s, which is MIT licensed. The look follows the ASCII aquarium clips posted by @ascii.lab.
+ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows. The look follows the ASCII aquarium clips posted by @ascii.lab.
 
 ## License
 
