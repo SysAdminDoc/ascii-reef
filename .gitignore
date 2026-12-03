@@ -1,7 +1,9 @@
-build/
-.DS_Store
+# Rust and build output
+/target/
+/dist/
+
+# music generator output
 *.wav
-promo/
 
 # local working notes
 CLAUDE.md

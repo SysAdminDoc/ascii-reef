@@ -1,0 +1,78 @@
+; ASCII Reef installer.
+; build.ps1 compiles this after the release build:
+;   ISCC /DAppVersion=1.0.0 /O..\dist installer\AsciiReef.iss
+; It expects dist\AsciiReef.scr next to it.
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
+[Setup]
+AppId={{6C5B1E0A-8F7D-4E5B-9B2C-4F1D7A3E9A21}
+AppName=ASCII Reef
+AppVersion={#AppVersion}
+AppVerName=ASCII Reef {#AppVersion}
+AppPublisher=SysAdminDoc
+AppCopyright=Copyright (c) 2026 SysAdminDoc and a0s. MIT License.
+AppPublisherURL=https://github.com/SysAdminDoc/ascii-reef
+AppSupportURL=https://github.com/SysAdminDoc/ascii-reef/issues
+AppUpdatesURL=https://github.com/SysAdminDoc/ascii-reef/releases
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName=ASCII Reef
+VersionInfoDescription=ASCII Reef screen saver setup
+; Windows looks for screen savers in System32, so this needs admin rights.
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+; There's nothing to choose: one file goes into System32.
+CreateAppDir=no
+; without an app folder the uninstaller would land in C:\Windows
+UninstallFilesDir={autopf}\ASCII Reef
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableWelcomePage=yes
+WizardStyle=modern dark
+SetupIconFile=..\res\AsciiReef.ico
+UninstallDisplayIcon={sys}\AsciiReef.scr
+UninstallDisplayName=ASCII Reef screen saver
+OutputBaseFilename=AsciiReef-Setup-{#AppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+LicenseFile=..\LICENSE
+; The settings and the log live under the user's own profile.
+UsedUserAreasWarning=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+Source: "..\dist\AsciiReef.scr"; DestDir: "{sys}"; Flags: ignoreversion restartreplace uninsrestartdelete
+
+[Registry]
+; removes the settings on uninstall; never creates the key
+Root: HKCU; Subkey: "Software\AsciiReef"; Flags: uninsdeletekey dontcreatekey
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\AsciiReef"
+
+[Run]
+; The same thing as right-clicking a .scr and choosing Install: Screen Saver
+; Settings opens with ASCII Reef picked. Run as the signed-in user, so the
+; choice lands in their profile.
+Filename: "{sys}\rundll32.exe"; Parameters: "desk.cpl,InstallScreenSaver {sys}\AsciiReef.scr"; Description: "Open Screen Saver Settings with ASCII Reef selected"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
+[Code]
+// Uninstalling: if ASCII Reef is the current screen saver, turn the screen
+// saver setting off instead of leaving it pointing at a missing file.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Current: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if RegQueryStringValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE', Current) then
+      if CompareText(ExtractFileName(Current), 'AsciiReef.scr') = 0 then
+        RegDeleteValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE');
+  end;
+end;
