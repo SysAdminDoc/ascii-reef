@@ -45,6 +45,8 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape).
 
+On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` keeps your settings on battery too.
+
 ## How it works
 
 Everything is drawn into a small depth-buffered rasterizer whose pixels are text cells. A 1080p monitor gets a grid of 214 by 60 characters.

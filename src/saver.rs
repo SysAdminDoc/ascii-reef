@@ -5,9 +5,10 @@
 //!   /w   in an ordinary window, for working on it
 //!
 //! Frames are paced at 30 or 60 per second (the setting) by a high
-//! resolution waitable timer.
+//! resolution waitable timer, at 15 and without music on battery.
 //! The window procedure only records what happened (input, a display
-//! change, the monitors going to sleep) and the loop acts on it.
+//! change, the monitors going to sleep, the power source) and the loop
+//! acts on it.
 
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
@@ -23,9 +24,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
-    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+    GetSystemPowerStatus, RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+    POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS,
 };
-use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Threading::{
     CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
     TIMER_ALL_ACCESS,
@@ -55,6 +57,8 @@ const CLASS: PCWSTR = w!("AsciiReefSaver");
 const MOUSE_SLACK: i32 = 6;
 /// A new scene now and then on a very long run, before its clock loses precision.
 const SCENE_HOURS: f32 = 6.0;
+/// Frames per second on battery.
+const BATTERY_FPS: u32 = 15;
 
 /// What the window procedure tells the loop.
 struct Flags {
@@ -64,6 +68,7 @@ struct Flags {
     grace_until: Cell<Option<Instant>>,
     display_changed: Cell<bool>,
     display_off: Cell<bool>,
+    on_battery: Cell<bool>,
     tearing_down: Cell<bool>,
 }
 
@@ -76,6 +81,7 @@ thread_local! {
             grace_until: Cell::new(None),
             display_changed: Cell::new(false),
             display_off: Cell::new(false),
+            on_battery: Cell::new(false),
             tearing_down: Cell::new(false),
         }
     };
@@ -146,11 +152,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DISPLAYCHANGE => FLAGS.with(|f| f.display_changed.set(true)),
         WM_POWERBROADCAST if wp.0 == PBT_POWERSETTINGCHANGE as usize => {
             let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
-            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && s.DataLength >= 4 {
-                // 0 off, 1 on, 2 dimmed
-                let state = std::ptr::read_unaligned(s.Data.as_ptr() as *const u32);
-                FLAGS.with(|f| f.display_off.set(state == 0));
-                log::info(format!("display state {state}"));
+            if s.DataLength >= 4 {
+                let value = std::ptr::read_unaligned(s.Data.as_ptr() as *const u32);
+                if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    // 0 off, 1 on, 2 dimmed
+                    FLAGS.with(|f| f.display_off.set(value == 0));
+                    log::info(format!("display state {value}"));
+                } else if s.PowerSetting == GUID_ACDC_POWER_SOURCE {
+                    // 0 AC, 1 battery, 2 a UPS or another short-term source
+                    FLAGS.with(|f| f.on_battery.set(value != 0));
+                    log::info(format!("power source {value}"));
+                }
             }
             return LRESULT(1);
         }
@@ -183,14 +195,27 @@ fn random_u64(salt: u64) -> u64 {
 }
 
 /// Frames per second for the loop: the setting, at most 30 in the preview
-/// box, which is too small to show the difference.
-fn frame_rate(setting: u32, preview: bool) -> u32 {
+/// box, which is too small to show the difference, and 15 on battery.
+fn frame_rate(setting: u32, preview: bool, battery: bool) -> u32 {
     let fps = crate::settings::frame_rate_from(setting);
-    if preview {
+    if battery {
+        fps.min(BATTERY_FPS)
+    } else if preview {
         fps.min(30)
     } else {
         fps
     }
+}
+
+/// `ASCIIREEF_BATTERY=1` saves power as if on battery, `0` never does.
+fn battery_override() -> Option<bool> {
+    std::env::var("ASCIIREEF_BATTERY").ok().map(|v| v.trim() != "0")
+}
+
+fn on_battery_now() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // 0 offline, 1 online, 255 unknown
+    unsafe { GetSystemPowerStatus(&mut s) }.is_ok() && s.ACLineStatus == 0
 }
 
 /// Frame times on a fixed grid of 1/fps seconds. A frame moves the scene by
@@ -251,7 +276,9 @@ struct App {
     settings: Settings,
     music: Option<Music>,
     music_wanted: bool,
-    power: Option<HPOWERNOTIFY>,
+    /// true when `ASCIIREEF_BATTERY` decides, so the power source isn't watched
+    battery_forced: bool,
+    power: Vec<HPOWERNOTIFY>,
     seeds: u64,
 }
 
@@ -372,13 +399,17 @@ impl App {
                 self.views.push(View::new(hwnd));
             }
         }
-        if self.power.is_none() && self.mode == Mode::Full {
+        if self.power.is_empty() {
             if let Some(v) = self.views.first() {
                 let h = HANDLE(v.hwnd.0);
-                self.power = unsafe {
-                    RegisterPowerSettingNotification(h, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE)
+                let display = (self.mode == Mode::Full).then_some(&GUID_CONSOLE_DISPLAY_STATE);
+                let source = (!self.battery_forced).then_some(&GUID_ACDC_POWER_SOURCE);
+                for guid in [display, source].into_iter().flatten() {
+                    match unsafe { RegisterPowerSettingNotification(h, guid, DEVICE_NOTIFY_WINDOW_HANDLE) } {
+                        Ok(p) => self.power.push(p),
+                        Err(e) => log::warn(format!("no power notifications for {guid:?}: {e}")),
+                    }
                 }
-                .ok();
             }
         }
         Ok(())
@@ -386,7 +417,7 @@ impl App {
 
     fn destroy_windows(&mut self) {
         FLAGS.with(|f| f.tearing_down.set(true));
-        if let Some(p) = self.power.take() {
+        for p in self.power.drain(..) {
             unsafe {
                 let _ = UnregisterPowerSettingNotification(p);
             }
@@ -553,6 +584,8 @@ pub fn run(mode: Mode) -> i32 {
     }
 
     let settings = Settings::load();
+    let battery_forced = battery_override();
+    FLAGS.with(|f| f.on_battery.set(battery_forced.unwrap_or_else(on_battery_now)));
     let force_warp = std::env::var_os("ASCIIREEF_WARP").is_some();
     let gpu = match Gpu::new(force_warp) {
         Ok(g) => g,
@@ -586,7 +619,8 @@ pub fn run(mode: Mode) -> i32 {
         settings,
         music: None,
         music_wanted: settings.music && !matches!(mode, Mode::Preview(_)),
-        power: None,
+        battery_forced: battery_forced.is_some(),
+        power: Vec::new(),
         seeds: 0,
     };
     if let Err(e) = app.create_windows() {
@@ -613,8 +647,9 @@ pub fn run(mode: Mode) -> i32 {
     };
 
     let preview = matches!(mode, Mode::Preview(_));
-    let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview), Instant::now());
-    log::info(format!("{} frames per second", pacer.fps));
+    let mut battery = FLAGS.with(|f| f.on_battery.get());
+    let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, battery), Instant::now());
+    log::info(format!("{} frames per second{}", pacer.fps, if battery { ", on battery" } else { "" }));
     let started = Instant::now();
     let mut code = 0;
     let mut msg = MSG::default();
@@ -652,6 +687,22 @@ pub fn run(mode: Mode) -> i32 {
                 break 'run;
             }
         }
+        if battery != FLAGS.with(|f| f.on_battery.get()) {
+            battery = !battery;
+            if battery {
+                if let Some(m) = app.music.take() {
+                    m.fade_out(0.4);
+                    // again when the power comes back
+                    app.music_wanted = true;
+                }
+            }
+            pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, battery), Instant::now());
+            log::info(format!(
+                "{}: {} frames per second",
+                if battery { "on battery" } else { "on AC power" },
+                pacer.fps
+            ));
+        }
         let now = Instant::now();
         if now < pacer.next() {
             continue;
@@ -667,7 +718,9 @@ pub fn run(mode: Mode) -> i32 {
             }
             continue;
         }
-        app.start_music_if_wanted();
+        if !battery {
+            app.start_music_if_wanted();
+        }
         if let Some(m) = &mut app.music {
             m.tick();
         }
@@ -695,17 +748,24 @@ mod tests {
 
     #[test]
     fn preview_never_runs_faster_than_30() {
-        assert_eq!(frame_rate(30, false), 30);
-        assert_eq!(frame_rate(60, false), 60);
-        assert_eq!(frame_rate(60, true), 30);
-        assert_eq!(frame_rate(30, true), 30);
-        assert_eq!(frame_rate(144, false), 60);
+        assert_eq!(frame_rate(30, false, false), 30);
+        assert_eq!(frame_rate(60, false, false), 60);
+        assert_eq!(frame_rate(60, true, false), 30);
+        assert_eq!(frame_rate(30, true, false), 30);
+        assert_eq!(frame_rate(144, false, false), 60);
+    }
+
+    #[test]
+    fn battery_runs_at_15() {
+        for (setting, preview) in [(30, false), (60, false), (60, true)] {
+            assert_eq!(frame_rate(setting, preview, true), 15);
+        }
     }
 
     #[test]
     fn a_frame_on_time_is_a_whole_number_of_scene_steps() {
         let step = 1.0f32 / 60.0;
-        for (fps, steps) in [(30u32, 2.0f32), (60, 1.0)] {
+        for (fps, steps) in [(15u32, 4.0f32), (30, 2.0), (60, 1.0)] {
             let mut scene = ReefScene::new(60, 20, 2.0, 7);
             for frame in 0..3000 {
                 let before = scene.time;
@@ -722,7 +782,7 @@ mod tests {
 
     #[test]
     fn frames_on_time_move_exactly_one_frame() {
-        for fps in [30u32, 60] {
+        for fps in [15u32, 30, 60] {
             let t0 = Instant::now();
             let mut p = Pacer::new(fps, t0);
             let interval = 1000.0 / fps as f64;

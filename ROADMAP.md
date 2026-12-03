@@ -1,9 +1,5 @@
 # Roadmap
 
-## Use less power on battery
-
-On a laptop running on battery, drop to about 15 fps and leave the music off. The saver already registers for power notifications (display state), and `GUID_ACDC_POWER_SOURCE` gives the battery switch.
-
 ## Live wallpaper mode
 
 Draw the reef behind the desktop icons (the WorkerW window) with a tray icon to pause or quit. It's the same renderer with a different host window. This is the biggest new feature on the list.
