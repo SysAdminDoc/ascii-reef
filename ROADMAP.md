@@ -1,9 +1,5 @@
 # Roadmap
 
-## Sign the installer and the .scr
-
-SmartScreen stops unsigned downloads, and that warning is where a lot of people give up. SignPath's free plan for open source projects or Azure Artifact Signing would both remove it. This needs a signing account first. After that, `build.ps1` signs both files before Inno packs the installer.
-
 ## Native ARM64 build
 
 Snapdragon laptops run the x64 `.scr` under emulation today. `.cargo/config.toml` already has the static CRT setting for `aarch64-pc-windows-msvc`, so `build.ps1` can build both targets, and the installer can pick the right file with `Check: IsArm64`. It needs a run on real ARM64 hardware before it ships.
