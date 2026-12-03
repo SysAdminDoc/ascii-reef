@@ -1,0 +1,756 @@
+//! The settings window, opened from Screen Saver Settings. Windows version of
+//! the options sheet in Settings.swift: the same three options, saved as
+//! soon as they change, and a Done button.
+//!
+//! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
+//! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
+//! volume, Space to toggle, Enter or Escape to close.
+
+use std::cell::RefCell;
+
+use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, HDC, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::Vector2;
+
+use crate::log;
+use crate::settings::Settings;
+
+const CLASS: PCWSTR = w!("AsciiReefSettings");
+
+// layout, in device independent pixels
+const W: f32 = 380.0;
+const H: f32 = 246.0;
+const PAD: f32 = 28.0;
+const TRACK_L: f32 = 138.0;
+const TRACK_R: f32 = 296.0;
+
+// Catppuccin Mocha, with the clownfish's orange as the accent
+const BASE: u32 = 0x1e1e2e;
+const SURFACE0: u32 = 0x313244;
+const SURFACE1: u32 = 0x45475a;
+const SURFACE2: u32 = 0x585b70;
+const OVERLAY0: u32 = 0x6c7086;
+const OVERLAY1: u32 = 0x7f849c;
+const SUBTEXT: u32 = 0xa6adc8;
+const TEXT: u32 = 0xcdd6f4;
+const RED: u32 = 0xf38ba8;
+const ACCENT: u32 = 0xff7e1a;
+const ACCENT_HOT: u32 = 0xff9640;
+const ACCENT_DOWN: u32 = 0xe66c10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    Music,
+    Volume,
+    Status,
+    Done,
+}
+
+const ORDER: [Item; 4] = [Item::Music, Item::Volume, Item::Status, Item::Done];
+
+fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: l, top: t, right: r, bottom: b }
+}
+
+fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((hex >> 16) & 0xff) as f32 / 255.0,
+        g: ((hex >> 8) & 0xff) as f32 / 255.0,
+        b: (hex & 0xff) as f32 / 255.0,
+        a,
+    }
+}
+
+fn rgb(hex: u32) -> D2D1_COLOR_F {
+    rgba(hex, 1.0)
+}
+
+fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn row(item: Item) -> D2D_RECT_F {
+    match item {
+        Item::Music => rect(16.0, 66.0, W - 16.0, 102.0),
+        Item::Volume => rect(16.0, 102.0, W - 16.0, 138.0),
+        Item::Status => rect(16.0, 138.0, W - 16.0, 174.0),
+        Item::Done => rect(W - PAD - 92.0, H - 22.0 - 34.0, W - PAD, H - 22.0),
+    }
+}
+
+fn mid(r: &D2D_RECT_F) -> f32 {
+    (r.top + r.bottom) / 2.0
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+struct Formats {
+    title: IDWriteTextFormat,
+    body: IDWriteTextFormat,
+    value: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+    button: IDWriteTextFormat,
+    mono: IDWriteTextFormat,
+}
+
+fn format(
+    dw: &IDWriteFactory,
+    family: PCWSTR,
+    weight: DWRITE_FONT_WEIGHT,
+    size: f32,
+    align: DWRITE_TEXT_ALIGNMENT,
+) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let f = dw.CreateTextFormat(
+            family,
+            None::<&IDWriteFontCollection>,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("en-us"),
+        )?;
+        f.SetTextAlignment(align)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        Ok(f)
+    }
+}
+
+impl Formats {
+    fn new(dw: &IDWriteFactory) -> Result<Formats> {
+        let ui = w!("Segoe UI");
+        Ok(Formats {
+            title: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            body: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            value: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 13.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            small: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            button: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            mono: format(dw, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 15.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+        })
+    }
+}
+
+/// What a message handler wants done once the state is no longer borrowed
+/// (these calls send messages of their own).
+enum After {
+    Nothing,
+    Close,
+    Move(RECT),
+}
+
+struct Ui {
+    hwnd: HWND,
+    owner: Option<HWND>,
+    d2d: ID2D1Factory,
+    fonts: Formats,
+    round: ID2D1StrokeStyle,
+    rt: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
+    s: Settings,
+    focus: Item,
+    hover: Option<Item>,
+    pressed: Option<Item>,
+    dragging: bool,
+    keys: bool,
+    tracking: bool,
+    dpi: f32,
+    error: bool,
+    painted: bool,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+impl Ui {
+    fn enabled(&self, item: Item) -> bool {
+        item != Item::Volume || self.s.music
+    }
+
+    fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
+        let x = (lp.0 & 0xffff) as i16 as f32;
+        let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+        let k = 96.0 / self.dpi;
+        (x * k, y * k)
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Item> {
+        ORDER.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y))
+    }
+
+    fn redraw(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn save(&mut self) {
+        match self.s.save() {
+            Ok(()) => self.error = false,
+            Err(e) => {
+                log::error(format!("cannot save the settings: {e}"));
+                self.error = true;
+            }
+        }
+        self.redraw();
+    }
+
+    fn set_volume(&mut self, v: i32) {
+        let v = v.clamp(0, 100) as u32;
+        if v != self.s.volume {
+            self.s.volume = v;
+            self.save();
+        }
+    }
+
+    fn volume_at(&mut self, x: f32) {
+        let k = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+        self.set_volume((k * 100.0).round() as i32);
+    }
+
+    fn activate(&mut self, item: Item) -> After {
+        match item {
+            Item::Music => {
+                self.s.music = !self.s.music;
+                self.save();
+            }
+            Item::Status => {
+                self.s.status_line = !self.s.status_line;
+                self.save();
+            }
+            Item::Done => return After::Close,
+            Item::Volume => {}
+        }
+        After::Nothing
+    }
+
+    fn move_focus(&mut self, step: isize) {
+        let n = ORDER.len() as isize;
+        let mut i = ORDER.iter().position(|&x| x == self.focus).unwrap_or(0) as isize;
+        for _ in 0..n {
+            i = (i + step).rem_euclid(n);
+            if self.enabled(ORDER[i as usize]) {
+                break;
+            }
+        }
+        self.focus = ORDER[i as usize];
+        self.keys = true;
+        self.redraw();
+    }
+
+    fn key(&mut self, vk: VIRTUAL_KEY) -> After {
+        let on_volume = self.focus == Item::Volume && self.s.music;
+        match vk {
+            VK_TAB => {
+                let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.move_focus(if back { -1 } else { 1 });
+            }
+            VK_UP => self.move_focus(-1),
+            VK_DOWN => self.move_focus(1),
+            VK_LEFT if on_volume => self.set_volume(self.s.volume as i32 - 5),
+            VK_RIGHT if on_volume => self.set_volume(self.s.volume as i32 + 5),
+            VK_NEXT if on_volume => self.set_volume(self.s.volume as i32 - 10),
+            VK_PRIOR if on_volume => self.set_volume(self.s.volume as i32 + 10),
+            VK_HOME if on_volume => self.set_volume(0),
+            VK_END if on_volume => self.set_volume(100),
+            VK_SPACE => {
+                self.keys = true;
+                let a = self.activate(self.focus);
+                if self.focus == Item::Music && !self.s.music {
+                    self.redraw();
+                }
+                return a;
+            }
+            VK_RETURN | VK_ESCAPE => return After::Close,
+            _ => return After::Nothing,
+        }
+        self.keys = true;
+        self.redraw();
+        After::Nothing
+    }
+
+    fn target(&mut self) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
+        if let Some(t) = &self.rt {
+            return Ok(t.clone());
+        }
+        // A DC render target draws into whatever device context the paint
+        // message hands over. That's the one Windows redirects for
+        // PrintWindow, magnifiers and Remote Desktop; an HwndRenderTarget
+        // goes around it. Software, since the window is small.
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: self.dpi,
+            dpiY: self.dpi,
+            ..Default::default()
+        };
+        let rt = unsafe { self.d2d.CreateDCRenderTarget(&props)? };
+        unsafe { rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+        let brush = unsafe { rt.CreateSolidColorBrush(&rgb(TEXT), None)? };
+        self.rt = Some((rt.clone(), brush.clone()));
+        Ok((rt, brush))
+    }
+
+    /// Draws the window into `hdc`: the paint DC for WM_PAINT, the caller's
+    /// for WM_PRINTCLIENT.
+    fn paint(&mut self, hdc: HDC) {
+        let (rt, brush) = match self.target() {
+            Ok(t) => t,
+            Err(e) => {
+                log::error(format!("settings window: no render target: {e}"));
+                return;
+            }
+        };
+        let mut rc = RECT::default();
+        let drawn = unsafe { GetClientRect(self.hwnd, &mut rc) }
+            .and_then(|_| unsafe { rt.BindDC(hdc, &rc) })
+            .and_then(|_| self.draw(&rt, &brush));
+        match drawn {
+            Ok(()) => {
+                if !self.painted {
+                    self.painted = true;
+                    log::info(format!("settings window: first paint at {} dpi", self.dpi));
+                }
+            }
+            Err(e) => {
+                if e.code() != D2DERR_RECREATE_TARGET {
+                    log::error(format!("settings window: drawing failed: {e}"));
+                }
+                self.rt = None;
+            }
+        }
+    }
+
+    fn draw(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush) -> Result<()> {
+        let rt = rt.clone();
+        let brush = brush.clone();
+        unsafe { rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+        let text =|s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F| unsafe {
+            brush.SetColor(&c);
+            rt.DrawText(&wide(s), f, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        };
+        let fill = |r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F| unsafe {
+            brush.SetColor(&c);
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
+        };
+        let stroke = |r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F, width: f32| unsafe {
+            brush.SetColor(&c);
+            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush, width, None);
+        };
+        let f = &self.fonts;
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&rgb(BASE)));
+        }
+
+        text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), rgb(TEXT));
+        text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), rgba(ACCENT, 0.85));
+
+        // hover wash behind a row
+        for item in [Item::Music, Item::Volume, Item::Status] {
+            if (self.hover == Some(item) || (self.dragging && item == Item::Volume)) && self.enabled(item) {
+                fill(row(item), 8.0, rgba(SURFACE0, 0.6));
+            }
+        }
+
+        // checkboxes
+        for (item, label, on) in [
+            (Item::Music, "Play ambient music", self.s.music),
+            (Item::Status, "Show the status line", self.s.status_line),
+        ] {
+            let r = row(item);
+            let y = mid(&r);
+            let hot = self.hover == Some(item);
+            let b = rect(PAD, y - 9.0, PAD + 18.0, y + 9.0);
+            if on {
+                fill(b, 4.0, rgb(if hot { ACCENT_HOT } else { ACCENT }));
+                unsafe {
+                    brush.SetColor(&rgb(BASE));
+                    rt.DrawLine(Vector2 { X: PAD + 4.5, Y: y + 0.5 }, Vector2 { X: PAD + 8.0, Y: y + 4.0 }, &brush, 2.0, &self.round);
+                    rt.DrawLine(Vector2 { X: PAD + 8.0, Y: y + 4.0 }, Vector2 { X: PAD + 14.0, Y: y - 3.5 }, &brush, 2.0, &self.round);
+                }
+            } else {
+                fill(b, 4.0, rgb(SURFACE0));
+                stroke(b, 4.0, rgb(if hot { OVERLAY1 } else { SURFACE2 }), 1.5);
+            }
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), rgb(TEXT));
+        }
+
+        // volume
+        {
+            let r = row(Item::Volume);
+            let y = mid(&r);
+            let on = self.s.music;
+            let k = self.s.volume as f32 / 100.0;
+            let x = TRACK_L + k * (TRACK_R - TRACK_L);
+            text("Volume", &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(if on { TEXT } else { OVERLAY0 }));
+            fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, rgb(if on { SURFACE1 } else { SURFACE0 }));
+            fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, rgb(if on { ACCENT } else { SURFACE2 }));
+            let big = on && (self.hover == Some(Item::Volume) || self.dragging);
+            let radius = if big { 9.0 } else { 8.0 };
+            unsafe {
+                let e = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
+                brush.SetColor(&rgb(if on { TEXT } else { SURFACE2 }));
+                rt.FillEllipse(&e, &brush);
+                if on {
+                    brush.SetColor(&rgb(ACCENT));
+                    rt.DrawEllipse(&e, &brush, 2.0, None);
+                }
+            }
+            let pct = format!("{}%", self.s.volume);
+            text(&pct, &f.value, rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom), rgb(if on { SUBTEXT } else { OVERLAY0 }));
+        }
+
+        // Done
+        {
+            let r = row(Item::Done);
+            let hot = self.hover == Some(Item::Done);
+            let down = hot && self.pressed == Some(Item::Done);
+            fill(r, 8.0, rgb(if down { ACCENT_DOWN } else if hot { ACCENT_HOT } else { ACCENT }));
+            text("Done", &f.button, r, rgb(BASE));
+        }
+
+        // footer
+        let r = row(Item::Done);
+        if self.error {
+            text("Couldn't save the settings (see the log)", &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), rgb(RED));
+        } else {
+            let v = format!("Version {}", ascii_reef::VERSION);
+            text(&v, &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), rgb(OVERLAY1));
+        }
+
+        // keyboard focus
+        if self.keys {
+            let r = row(self.focus);
+            if self.focus == Item::Done {
+                stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, rgba(ACCENT, 0.9), 1.5);
+            } else {
+                stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 8.0, rgba(ACCENT, 0.8), 1.5);
+            }
+        }
+
+        unsafe { rt.EndDraw(None, None) }
+    }
+
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<(LRESULT, After)> {
+        let zero = Some((LRESULT(0), After::Nothing));
+        match msg {
+            WM_PRINTCLIENT => {
+                self.paint(HDC(wp.0 as *mut _));
+                zero
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = unsafe { BeginPaint(self.hwnd, &mut ps) };
+                if !hdc.is_invalid() {
+                    self.paint(hdc);
+                }
+                unsafe {
+                    let _ = EndPaint(self.hwnd, &ps);
+                }
+                zero
+            }
+            WM_ERASEBKGND => Some((LRESULT(1), After::Nothing)),
+            WM_DPICHANGED => {
+                self.dpi = (wp.0 & 0xffff) as f32;
+                if let Some((rt, _)) = &self.rt {
+                    unsafe { rt.SetDpi(self.dpi, self.dpi) };
+                }
+                let r = unsafe { *(lp.0 as *const RECT) };
+                Some((LRESULT(0), After::Move(r)))
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = self.to_dip(lp);
+                if !self.tracking {
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        dwHoverTime: 0,
+                    };
+                    self.tracking = unsafe { TrackMouseEvent(&mut t) }.is_ok();
+                }
+                if self.dragging {
+                    self.volume_at(x);
+                }
+                let h = self.hit(x, y);
+                if h != self.hover {
+                    self.hover = h;
+                    self.redraw();
+                }
+                zero
+            }
+            WM_MOUSELEAVE => {
+                self.tracking = false;
+                if self.hover.is_some() {
+                    self.hover = None;
+                    self.redraw();
+                }
+                zero
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = self.to_dip(lp);
+                self.keys = false;
+                if let Some(item) = self.hit(x, y) {
+                    self.focus = item;
+                    self.pressed = Some(item);
+                    unsafe { SetCapture(self.hwnd) };
+                    if item == Item::Volume {
+                        self.dragging = true;
+                        self.volume_at(x);
+                    }
+                }
+                self.redraw();
+                zero
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = self.to_dip(lp);
+                let pressed = self.pressed.take();
+                let was_dragging = std::mem::replace(&mut self.dragging, false);
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.redraw();
+                if !was_dragging {
+                    if let Some(item) = pressed {
+                        if self.hit(x, y) == Some(item) {
+                            let a = self.activate(item);
+                            return Some((LRESULT(0), a));
+                        }
+                    }
+                }
+                zero
+            }
+            WM_CAPTURECHANGED => {
+                self.dragging = false;
+                self.pressed = None;
+                self.redraw();
+                zero
+            }
+            WM_MOUSEWHEEL => {
+                let mut p = POINT { x: (lp.0 & 0xffff) as i16 as i32, y: ((lp.0 >> 16) & 0xffff) as i16 as i32 };
+                unsafe {
+                    let _ = ScreenToClient(self.hwnd, &mut p);
+                }
+                let k = 96.0 / self.dpi;
+                let (x, y) = (p.x as f32 * k, p.y as f32 * k);
+                if self.s.music && inside(&row(Item::Volume), x, y) {
+                    let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32 / 120;
+                    self.set_volume(self.s.volume as i32 + notches * 5);
+                }
+                zero
+            }
+            WM_KEYDOWN => {
+                let a = self.key(VIRTUAL_KEY(wp.0 as u16));
+                Some((LRESULT(0), a))
+            }
+            WM_CLOSE => Some((LRESULT(0), After::Close)),
+            _ => None,
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
+    // a message sent while the state is borrowed (by a call made from a
+    // handler) gets the default treatment
+    let handled = UI.with(|u| match u.try_borrow_mut() {
+        Ok(mut g) => g.as_mut().and_then(|ui| ui.handle(msg, wp, lp)),
+        Err(_) => None,
+    });
+    match handled {
+        Some((r, after)) => {
+            match after {
+                After::Nothing => {}
+                After::Close => close(hwnd),
+                After::Move(rc) => {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rc.left,
+                        rc.top,
+                        rc.right - rc.left,
+                        rc.bottom - rc.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            r
+        }
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn close(hwnd: HWND) {
+    let owner = UI.with(|u| u.borrow().as_ref().and_then(|ui| ui.owner));
+    unsafe {
+        if let Some(o) = owner {
+            // before the window goes, so the owner gets the focus back
+            let _ = EnableWindow(o, true);
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// Where to put the window: over its owner, or in the middle of the
+/// screen the pointer is on. Returns the rectangle and the DPI there.
+fn placement(owner: Option<HWND>) -> (RECT, u32) {
+    unsafe {
+        let mon = match owner {
+            Some(o) => MonitorFromWindow(o, MONITOR_DEFAULTTONEAREST),
+            None => {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+            }
+        };
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let dpi = dx.max(96);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        let mut r = RECT { left: 0, top: 0, right: (W * dpi as f32 / 96.0).round() as i32, bottom: (H * dpi as f32 / 96.0).round() as i32 };
+        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
+        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let area = mi.rcWork;
+        let mut center = RECT::default();
+        let around = match owner {
+            Some(o) if GetWindowRect(o, &mut center).is_ok() => center,
+            _ => area,
+        };
+        let x = ((around.left + around.right) / 2 - ww / 2).clamp(area.left, (area.right - ww).max(area.left));
+        let y = ((around.top + around.bottom) / 2 - wh / 2).clamp(area.top, (area.bottom - wh).max(area.top));
+        (RECT { left: x, top: y, right: x + ww, bottom: y + wh }, dpi)
+    }
+}
+
+fn open(owner: Option<HWND>) -> Result<()> {
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinst,
+        hIcon: icon,
+        hIconSm: icon,
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    if unsafe { RegisterClassExW(&wc) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+
+    let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+    let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let fonts = Formats::new(&dwrite)?;
+    let caps = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_ROUND,
+        endCap: D2D1_CAP_STYLE_ROUND,
+        dashCap: D2D1_CAP_STYLE_FLAT,
+        lineJoin: D2D1_LINE_JOIN_ROUND,
+        miterLimit: 10.0,
+        dashStyle: D2D1_DASH_STYLE_SOLID,
+        dashOffset: 0.0,
+    };
+    let round = unsafe { d2d.CreateStrokeStyle(&caps, None)? };
+
+    let (r, _) = placement(owner);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!("ASCII Reef Settings"),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            owner,
+            None,
+            Some(hinst),
+            None,
+        )?
+    };
+    unsafe {
+        let dark = BOOL(1);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const BOOL as *const _, 4);
+        // COLORREF is 0x00bbggrr
+        let caption: u32 = ((BASE & 0xff) << 16) | (BASE & 0xff00) | ((BASE >> 16) & 0xff);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const _, 4);
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
+    UI.with(|u| {
+        *u.borrow_mut() = Some(Ui {
+            hwnd,
+            owner,
+            d2d,
+            fonts,
+            round,
+            rt: None,
+            s: Settings::load(),
+            focus: Item::Done,
+            hover: None,
+            pressed: None,
+            dragging: false,
+            keys: false,
+            tracking: false,
+            dpi,
+            error: false,
+            painted: false,
+        })
+    });
+    if let Some(o) = owner {
+        unsafe {
+            let _ = EnableWindow(o, false);
+        }
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(hwnd);
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    UI.with(|u| u.borrow_mut().take());
+    Ok(())
+}
+
+pub fn run(owner: Option<HWND>) -> i32 {
+    let owner = owner.filter(|&o| unsafe { IsWindow(Some(o)) }.as_bool());
+    match open(owner) {
+        Ok(()) => 0,
+        Err(e) => {
+            log::error(format!("cannot open the settings window: {e}"));
+            crate::message_box(&format!("ASCII Reef could not open its settings window.\n\n{e}"));
+            1
+        }
+    }
+}

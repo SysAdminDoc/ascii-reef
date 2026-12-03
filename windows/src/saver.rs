@@ -1,0 +1,649 @@
+//! The screen saver itself. Windows version of AsciiReefView.swift:
+//!
+//!   /s   full screen, one window and one fish per monitor, with music
+//!   /p   inside the little preview box of the Screen Saver Settings dialog
+//!   /w   in an ordinary window, for working on it
+//!
+//! Frames are paced at 30 per second by a high resolution waitable timer.
+//! The window procedure only records what happened (input, a display
+//! change, the monitors going to sleep) and the loop acts on it.
+
+use std::cell::Cell;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::time::{Duration, Instant};
+
+use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, GetStockObject, BLACK_BRUSH, HBRUSH, HDC, HMONITOR, MONITORINFO, SC_SCREENSAVE,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::Threading::{
+    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    TIMER_ALL_ACCESS,
+};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use ascii_reef::gpu::{Gpu, Grid, WindowTarget};
+use ascii_reef::ReefScene;
+
+use crate::log;
+use crate::music::Music;
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Full,
+    Preview(HWND),
+    Window,
+}
+
+const CLASS: PCWSTR = w!("AsciiReefSaver");
+const FRAME: Duration = Duration::from_nanos(33_333_333);
+/// How far the mouse may drift before the saver closes, in pixels.
+const MOUSE_SLACK: i32 = 6;
+/// A new scene now and then on a very long run, before its clock loses precision.
+const SCENE_HOURS: f32 = 6.0;
+
+/// What the window procedure tells the loop.
+struct Flags {
+    full: Cell<bool>,
+    window: Cell<bool>,
+    origin: Cell<Option<POINT>>,
+    grace_until: Cell<Option<Instant>>,
+    display_changed: Cell<bool>,
+    display_off: Cell<bool>,
+    tearing_down: Cell<bool>,
+}
+
+thread_local! {
+    static FLAGS: Flags = const {
+        Flags {
+            full: Cell::new(false),
+            window: Cell::new(false),
+            origin: Cell::new(None),
+            grace_until: Cell::new(None),
+            display_changed: Cell::new(false),
+            display_off: Cell::new(false),
+            tearing_down: Cell::new(false),
+        }
+    };
+}
+
+fn in_grace() -> bool {
+    FLAGS.with(|f| f.grace_until.get().is_some_and(|t| Instant::now() < t))
+}
+
+fn grace(d: Duration) {
+    FLAGS.with(|f| f.grace_until.set(Some(Instant::now() + d)));
+}
+
+fn quit(why: &str) {
+    log::info(format!("closing: {why}"));
+    unsafe { PostQuitMessage(0) };
+}
+
+fn cursor() -> Option<POINT> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|_| p)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let (full, window) = FLAGS.with(|f| (f.full.get(), f.window.get()));
+    match msg {
+        WM_SETCURSOR if full => {
+            SetCursor(None);
+            return LRESULT(1);
+        }
+        WM_SYSCOMMAND if full => {
+            let cmd = (wp.0 & 0xFFF0) as u32;
+            if cmd == SC_SCREENSAVE || cmd == SC_NEXTWINDOW || cmd == SC_PREVWINDOW || cmd == SC_KEYMENU {
+                return LRESULT(0);
+            }
+        }
+        WM_ACTIVATEAPP if full && wp.0 == 0 => {
+            if !in_grace() {
+                quit("another program became active");
+            }
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+            if full =>
+        {
+            quit("input");
+            return LRESULT(0);
+        }
+        WM_KEYDOWN if window && wp.0 == VK_ESCAPE.0 as usize => {
+            quit("Escape");
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE if full => {
+            if let Some(now) = cursor() {
+                let moved = FLAGS.with(|f| match f.origin.get() {
+                    None => {
+                        f.origin.set(Some(now));
+                        false
+                    }
+                    Some(o) => (now.x - o.x).abs() > MOUSE_SLACK || (now.y - o.y).abs() > MOUSE_SLACK,
+                });
+                if moved {
+                    quit("mouse moved");
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_DISPLAYCHANGE => FLAGS.with(|f| f.display_changed.set(true)),
+        WM_POWERBROADCAST if wp.0 == PBT_POWERSETTINGCHANGE as usize => {
+            let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
+            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && s.DataLength >= 4 {
+                // 0 off, 1 on, 2 dimmed
+                let state = std::ptr::read_unaligned(s.Data.as_ptr() as *const u32);
+                FLAGS.with(|f| f.display_off.set(state == 0));
+                log::info(format!("display state {state}"));
+            }
+            return LRESULT(1);
+        }
+        WM_CLOSE => {
+            quit("window closed");
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            if !FLAGS.with(|f| f.tearing_down.get()) {
+                // the preview box went away, or the window was destroyed
+                quit("window destroyed");
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// Random seeds without a crate: std seeds its hasher keys from the OS.
+fn random_u64(salt: u64) -> u64 {
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(salt);
+    let mut t = 0i64;
+    unsafe {
+        let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut t);
+    }
+    h.write_i64(t);
+    h.finish()
+}
+
+fn random_seed(salt: u64) -> u64 {
+    // same range as the Swift version: 1...UInt64.max >> 1
+    (random_u64(salt) >> 1).max(1)
+}
+
+struct View {
+    hwnd: HWND,
+    target: Option<WindowTarget>,
+    grid: Grid,
+    scene: Option<ReefScene>,
+    last: Option<Instant>,
+    frames: u64,
+}
+
+impl View {
+    fn new(hwnd: HWND) -> View {
+        View { hwnd, target: None, grid: Grid::new(), scene: None, last: None, frames: 0 }
+    }
+}
+
+struct App {
+    mode: Mode,
+    gpu: Gpu,
+    views: Vec<View>,
+    settings: Settings,
+    music: Option<Music>,
+    music_wanted: bool,
+    power: Option<HPOWERNOTIFY>,
+    seeds: u64,
+}
+
+fn monitor_rects() -> Vec<RECT> {
+    unsafe extern "system" fn each(mon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        let list = &mut *(data.0 as *mut Vec<RECT>);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            list.push(mi.rcMonitor);
+        }
+        TRUE
+    }
+    let mut rects: Vec<RECT> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut rects as *mut Vec<RECT> as isize));
+    }
+    rects
+}
+
+fn dark_title(hwnd: HWND) {
+    let on = BOOL(1);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &on as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+}
+
+impl App {
+    fn create_windows(&mut self) -> Result<()> {
+        let hinst: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+        match self.mode {
+            Mode::Full => {
+                let rects = monitor_rects();
+                for r in &rects {
+                    let hwnd = unsafe {
+                        CreateWindowExW(
+                            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                            CLASS,
+                            w!("ASCII Reef"),
+                            WS_POPUP | WS_VISIBLE,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            None,
+                            None,
+                            Some(hinst),
+                            None,
+                        )?
+                    };
+                    self.views.push(View::new(hwnd));
+                }
+                if let Some(first) = self.views.first() {
+                    unsafe {
+                        let _ = SetForegroundWindow(first.hwnd);
+                    }
+                }
+                log::info(format!("full screen on {} monitor(s): {:?}", rects.len(), rects));
+            }
+            Mode::Preview(parent) => {
+                let mut rc = RECT::default();
+                unsafe {
+                    // Work in the dialog's DPI mode (Windows won't mix modes
+                    // across a parent and child), then measure it in that mode.
+                    SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(parent));
+                    GetClientRect(parent, &mut rc)?;
+                }
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        CLASS,
+                        w!("ASCII Reef"),
+                        WS_CHILD | WS_VISIBLE | WS_DISABLED,
+                        0,
+                        0,
+                        rc.right - rc.left,
+                        rc.bottom - rc.top,
+                        Some(parent),
+                        None,
+                        Some(hinst),
+                        None,
+                    )?
+                };
+                self.views.push(View::new(hwnd));
+                log::info(format!("preview in {:?}, {}x{}", parent, rc.right, rc.bottom));
+            }
+            Mode::Window => {
+                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
+                let (cw, ch) = (1280 * dpi as i32 / 96, 800 * dpi as i32 / 96);
+                let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
+                unsafe {
+                    let _ = AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi);
+                }
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        CLASS,
+                        w!("ASCII Reef"),
+                        WS_OVERLAPPEDWINDOW,
+                        CW_USEDEFAULT,
+                        CW_USEDEFAULT,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        None,
+                        None,
+                        Some(hinst),
+                        None,
+                    )?
+                };
+                dark_title(hwnd);
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+                }
+                self.views.push(View::new(hwnd));
+            }
+        }
+        if self.power.is_none() && self.mode == Mode::Full {
+            if let Some(v) = self.views.first() {
+                let h = HANDLE(v.hwnd.0);
+                self.power =
+                    unsafe { RegisterPowerSettingNotification(h, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) }
+                        .ok();
+            }
+        }
+        Ok(())
+    }
+
+    fn destroy_windows(&mut self) {
+        FLAGS.with(|f| f.tearing_down.set(true));
+        if let Some(p) = self.power.take() {
+            unsafe {
+                let _ = UnregisterPowerSettingNotification(p);
+            }
+        }
+        for v in self.views.drain(..) {
+            drop(v.target);
+            unsafe {
+                let _ = DestroyWindow(v.hwnd);
+            }
+        }
+        FLAGS.with(|f| f.tearing_down.set(false));
+    }
+
+    fn hide_windows(&self) {
+        for v in &self.views {
+            unsafe {
+                let _ = ShowWindow(v.hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    /// One frame on every window. False when the GPU went away.
+    fn frame(&mut self) -> bool {
+        let now = Instant::now();
+        let preview = matches!(self.mode, Mode::Preview(_));
+        for v in &mut self.views {
+            let mut rc = RECT::default();
+            if unsafe { GetClientRect(v.hwnd, &mut rc) }.is_err() {
+                continue;
+            }
+            let (w, h) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+            if w < 16 || h < 16 {
+                continue;
+            }
+            match &mut v.target {
+                None => match WindowTarget::new(&self.gpu, v.hwnd, w, h) {
+                    Ok(t) => v.target = Some(t),
+                    Err(e) => {
+                        log::error(format!("cannot make a swap chain: {e}"));
+                        return false;
+                    }
+                },
+                Some(t) => {
+                    if let Err(e) = t.resize(&self.gpu, w, h) {
+                        log::error(format!("resize to {w}x{h} failed: {e}"));
+                        return false;
+                    }
+                }
+            }
+            let dpi = unsafe { GetDpiForWindow(v.hwnd) };
+            let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+            let resized = match v.grid.layout(&self.gpu, w, h, scale) {
+                Ok(r) => r,
+                Err(e) => {
+                    log::error(format!("layout for {w}x{h} failed: {e}"));
+                    return false;
+                }
+            };
+            let stale = match &v.scene {
+                None => true,
+                Some(s) => s.cols != v.grid.cols || s.rows != v.grid.rows || s.time > SCENE_HOURS * 3600.0,
+            };
+            if resized || stale {
+                self.seeds += 1;
+                let seed = random_seed(self.seeds);
+                v.scene = Some(ReefScene::new(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed));
+                log::info(format!(
+                    "scene {}x{} cells of {}x{} px ({}), seed {seed}",
+                    v.grid.cols, v.grid.rows, v.grid.cell_w, v.grid.cell_h, v.grid.font
+                ));
+            }
+            let (Some(scene), Some(target)) = (&mut v.scene, &v.target) else { continue };
+            let dt = v.last.map_or(1.0 / 30.0, |l| now.duration_since(l).as_secs_f32());
+            v.last = Some(now);
+            // the status line needs room; never in the preview box
+            let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
+            scene.show_hud = self.settings.status_line && !thumbnail && !preview;
+            scene.advance(dt);
+            scene.render();
+            match target.rtv() {
+                Some(rtv) => {
+                    v.grid.draw(&self.gpu, scene, rtv);
+                }
+                None => target.clear(&self.gpu),
+            }
+            if !target.present() {
+                log::warn("the GPU was removed or reset");
+                return false;
+            }
+            v.frames += 1;
+        }
+        true
+    }
+
+    fn start_music_if_wanted(&mut self) {
+        if !self.music_wanted || self.music.is_some() {
+            return;
+        }
+        self.music_wanted = false;
+        self.music = Music::start(self.settings.gain(), random_u64(0x6d75_7369_63));
+    }
+
+    /// Build the device and every swap chain again after a device loss.
+    fn recover(&mut self) -> bool {
+        for v in &mut self.views {
+            v.target = None;
+            v.grid = Grid::new();
+            v.last = None;
+        }
+        match Gpu::new(false) {
+            Ok(g) => {
+                log::info(format!("new device: {} ({})", g.adapter, g.kind));
+                self.gpu = g;
+                true
+            }
+            Err(e) => {
+                log::error(format!("cannot get the GPU back: {e}"));
+                false
+            }
+        }
+    }
+}
+
+fn register_class() -> Result<()> {
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+    let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(1 as *const u16)) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinst,
+        hIcon: icon,
+        hIconSm: icon,
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
+        hbrBackground: HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    if unsafe { RegisterClassExW(&wc) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+pub fn run(mode: Mode) -> i32 {
+    let full = mode == Mode::Full;
+    FLAGS.with(|f| {
+        f.full.set(full);
+        f.window.set(mode == Mode::Window);
+    });
+
+    if full {
+        // the system can start a second copy; one is enough
+        let m = unsafe { CreateMutexW(None, false, w!("Local\\AsciiReef.Saver")) };
+        if m.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            log::info("already running");
+            return 0;
+        }
+        // keep the handle open for the life of the process
+        std::mem::forget(m);
+    }
+    if let Mode::Preview(parent) = mode {
+        if !unsafe { IsWindow(Some(parent)) }.as_bool() {
+            log::warn(format!("preview window {parent:?} does not exist"));
+            return 1;
+        }
+    }
+
+    let settings = Settings::load();
+    let force_warp = std::env::var_os("ASCIIREEF_WARP").is_some();
+    let gpu = match Gpu::new(force_warp) {
+        Ok(g) => g,
+        Err(e) => {
+            log::error(format!("no Direct3D 11 device: {e}"));
+            return 1;
+        }
+    };
+    log::info(format!(
+        "start {:?}, {} ({}), settings {:?}, version {}",
+        mode,
+        gpu.adapter,
+        gpu.kind,
+        settings,
+        ascii_reef::VERSION
+    ));
+    if let Err(e) = register_class() {
+        log::error(format!("RegisterClassEx failed: {e}"));
+        return 1;
+    }
+    if full {
+        FLAGS.with(|f| f.origin.set(cursor()));
+        unsafe { ShowCursor(false) };
+    }
+    grace(Duration::from_millis(1500));
+
+    let mut app = App {
+        mode,
+        gpu,
+        views: Vec::new(),
+        settings,
+        music: None,
+        music_wanted: settings.music && !matches!(mode, Mode::Preview(_)),
+        power: None,
+        seeds: 0,
+    };
+    if let Err(e) = app.create_windows() {
+        log::error(format!("cannot create the window: {e}"));
+        app.destroy_windows();
+        return 1;
+    }
+    if app.views.is_empty() {
+        log::error("no monitors to draw on");
+        return 1;
+    }
+
+    let timer = unsafe {
+        CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))
+    };
+    let timer = match timer {
+        Ok(t) => t,
+        Err(e) => {
+            log::error(format!("no timer: {e}"));
+            app.destroy_windows();
+            return 1;
+        }
+    };
+
+    let started = Instant::now();
+    let mut next = Instant::now();
+    let mut code = 0;
+    let mut msg = MSG::default();
+    'run: loop {
+        let wait = next.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            // negative: relative, in 100 ns units
+            let due = -((wait.as_nanos() / 100) as i64).max(1);
+            unsafe {
+                let _ = SetWaitableTimer(timer, &due, 0, None, None, false);
+                MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                break 'run;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if let Mode::Preview(parent) = mode {
+            if !unsafe { IsWindow(Some(parent)) }.as_bool() {
+                break 'run;
+            }
+        }
+        if full && FLAGS.with(|f| f.display_changed.replace(false)) {
+            log::info("displays changed; making the windows again");
+            grace(Duration::from_millis(1500));
+            app.destroy_windows();
+            if let Err(e) = app.create_windows() {
+                log::error(format!("cannot create the windows again: {e}"));
+                code = 1;
+                break 'run;
+            }
+        }
+        let now = Instant::now();
+        if now < next {
+            continue;
+        }
+        next += FRAME;
+        if next < now {
+            // fell behind (the machine was busy or asleep): don't try to catch up
+            next = now + FRAME;
+        }
+        if FLAGS.with(|f| f.display_off.get()) {
+            continue;
+        }
+        if !app.frame() {
+            if !app.recover() {
+                code = 1;
+                break 'run;
+            }
+            continue;
+        }
+        app.start_music_if_wanted();
+        if let Some(m) = &mut app.music {
+            m.tick();
+        }
+    }
+
+    // the screen comes back at once; the music fades out behind it
+    app.hide_windows();
+    let frames: Vec<u64> = app.views.iter().map(|v| v.frames).collect();
+    let secs = started.elapsed().as_secs_f64();
+    if let Some(m) = app.music.take() {
+        log::info(format!("music at {:.1} s, playing {}", m.position(), m.is_playing()));
+        m.fade_out(0.4);
+    }
+    app.destroy_windows();
+    unsafe {
+        let _ = CloseHandle(timer);
+    }
+    log::info(format!("stopped after {secs:.1} s, frames per window {frames:?}"));
+    code
+}

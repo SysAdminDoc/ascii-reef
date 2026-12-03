@@ -1,0 +1,55 @@
+//! Prints frames of the scene as text plus exact state, in the same format as
+//! parity/main.swift, so the port can be compared with the Swift original.
+//!
+//!   cargo run --release --example dump -- 190x62 2 7 1,5,14.5
+
+use ascii_reef::ReefScene;
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() < 4 {
+        eprintln!("usage: dump COLSxROWS ASPECT SEED T1,T2,...");
+        std::process::exit(2);
+    }
+    let (cols, rows) = args[0].split_once('x').expect("COLSxROWS");
+    let cols: usize = cols.parse().unwrap();
+    let rows: usize = rows.parse().unwrap();
+    let aspect: f32 = args[1].parse().unwrap();
+    let seed: u64 = args[2].parse().unwrap();
+    let mut times: Vec<f32> = args[3].split(',').map(|t| t.parse().unwrap()).collect();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    let mut scene = ReefScene::new(cols, rows, aspect, seed);
+    println!("grid {}x{} seed {}", scene.cols, scene.rows, seed);
+    let mut now: f32 = 0.0;
+    for (i, t) in times.into_iter().enumerate() {
+        while now < t {
+            scene.advance(1.0 / 30.0);
+            now += 1.0 / 30.0;
+            scene.render();
+        }
+        scene.render();
+        let f = &scene.fish;
+        println!("frame {} time {:x}", i, scene.time.to_bits());
+        println!(
+            "fish {:x} {:x} {:x} yaw {:x} speed {:x} hz {:x}",
+            f.pos.x.to_bits(),
+            f.pos.y.to_bits(),
+            f.pos.z.to_bits(),
+            f.yaw.to_bits(),
+            f.speed.to_bits(),
+            f.hz.to_bits()
+        );
+        println!("chars {} cells {:x} glow {:x}", scene.char_count, fnv(&scene.cells), fnv(&scene.glow));
+        print!("{}", scene.text());
+    }
+}
