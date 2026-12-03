@@ -1,10 +1,11 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
 //! the options sheet in Settings.swift: its three options plus the frame
-//! rate, saved as soon as they change, and a Done button.
+//! rate, the colors and the character size, saved as soon as they change,
+//! and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
-//! volume and the choices, Space to toggle, Enter or Escape to close.
+//! sliders and the choices, Space to toggle, Enter or Escape to close.
 
 use std::cell::RefCell;
 
@@ -26,20 +27,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
+use ascii_reef::gpu::Theme;
+
 use crate::log;
-use crate::settings::{Settings, FRAME_RATES};
+use crate::settings::{char_size_from, Settings, CHAR_SIZES, FRAME_RATES};
 
 const CLASS: PCWSTR = w!("AsciiReefSettings");
 
 // layout, in device independent pixels
-const W: f32 = 420.0;
+const W: f32 = 440.0;
 const PAD: f32 = 28.0;
-const TRACK_L: f32 = 166.0;
-const TRACK_R: f32 = 336.0;
+const TRACK_L: f32 = 180.0;
+const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 4] = [Item::Music, Item::Volume, Item::Status, Item::Rate];
+const ROWS: [Item; 6] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
@@ -62,10 +65,12 @@ enum Item {
     Volume,
     Status,
     Rate,
+    Colors,
+    Size,
     Done,
 }
 
-const ORDER: [Item; 5] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Done];
+const ORDER: [Item; 7] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size, Item::Done];
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
@@ -182,7 +187,8 @@ struct Ui {
     /// the segment of a choice row under the mouse
     hover_segment: Option<usize>,
     pressed: Option<Item>,
-    dragging: bool,
+    /// the slider following the mouse
+    dragging: Option<Item>,
     keys: bool,
     tracking: bool,
     dpi: f32,
@@ -227,34 +233,81 @@ impl Ui {
         self.redraw();
     }
 
-    fn set_volume(&mut self, v: i32) {
-        let v = v.clamp(0, 100) as u32;
-        if v != self.s.volume {
-            self.s.volume = v;
-            self.save();
+    /// A slider row's value and range, or None for other rows.
+    fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
+        match item {
+            Item::Volume => Some((self.s.volume as i32, 0, 100)),
+            Item::Size => Some((self.s.char_size as i32, *CHAR_SIZES.start() as i32, *CHAR_SIZES.end() as i32)),
+            _ => None,
         }
     }
 
-    fn volume_at(&mut self, x: f32) {
-        let k = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
-        self.set_volume((k * 100.0).round() as i32);
+    /// How far a slider moves for Left and Right (and a wheel notch), and
+    /// for Page Up and Page Down.
+    fn steps(item: Item) -> (i32, i32) {
+        if item == Item::Size {
+            (10, 25)
+        } else {
+            (5, 10)
+        }
+    }
+
+    fn set_slider(&mut self, item: Item, v: i32) {
+        match item {
+            Item::Volume => {
+                let v = v.clamp(0, 100) as u32;
+                if v != self.s.volume {
+                    self.s.volume = v;
+                    self.save();
+                }
+            }
+            Item::Size => {
+                let v = char_size_from(v.max(0) as u32);
+                if v != self.s.char_size {
+                    self.s.char_size = v;
+                    self.save();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The slider value under `x`; the character size moves in 5% steps.
+    fn slider_at(&mut self, item: Item, x: f32) {
+        if let Some((_, lo, hi)) = self.slider(item) {
+            let k = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+            let v = lo as f32 + k * (hi - lo) as f32;
+            let snap = if item == Item::Size { 5.0 } else { 1.0 };
+            self.set_slider(item, ((v / snap).round() * snap) as i32);
+        }
     }
 
     /// The selected segment of a choice row, and how many it has.
     fn choice(&self, item: Item) -> (usize, usize) {
         match item {
             Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
+            Item::Colors => (self.s.theme.index() as usize, Theme::ALL.len()),
             _ => (0, 0),
         }
     }
 
     fn choose(&mut self, item: Item, i: usize) {
-        if item == Item::Rate {
-            let r = FRAME_RATES[i.min(FRAME_RATES.len() - 1)];
-            if r != self.s.frame_rate {
-                self.s.frame_rate = r;
-                self.save();
+        match item {
+            Item::Rate => {
+                let r = FRAME_RATES[i.min(FRAME_RATES.len() - 1)];
+                if r != self.s.frame_rate {
+                    self.s.frame_rate = r;
+                    self.save();
+                }
             }
+            Item::Colors => {
+                let t = Theme::ALL[i.min(Theme::ALL.len() - 1)];
+                if t != self.s.theme {
+                    self.s.theme = t;
+                    self.save();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -273,12 +326,12 @@ impl Ui {
                 self.s.status_line = !self.s.status_line;
                 self.save();
             }
-            Item::Rate => {
+            Item::Rate | Item::Colors => {
                 let (i, n) = self.choice(item);
                 self.choose(item, (i + 1) % n);
             }
             Item::Done => return After::Close,
-            Item::Volume => {}
+            Item::Volume | Item::Size => {}
         }
         After::Nothing
     }
@@ -298,8 +351,12 @@ impl Ui {
     }
 
     fn key(&mut self, vk: VIRTUAL_KEY) -> After {
-        let on_volume = self.focus == Item::Volume && self.s.music;
-        let (chosen, choices) = self.choice(self.focus);
+        let item = self.focus;
+        let slider = self.slider(item).filter(|_| self.enabled(item));
+        let on_slider = slider.is_some();
+        let (v, lo, hi) = slider.unwrap_or_default();
+        let (small, page) = Ui::steps(item);
+        let (chosen, choices) = self.choice(item);
         let on_choice = choices > 0;
         match vk {
             VK_TAB => {
@@ -308,12 +365,12 @@ impl Ui {
             }
             VK_UP => self.move_focus(-1),
             VK_DOWN => self.move_focus(1),
-            VK_LEFT if on_volume => self.set_volume(self.s.volume as i32 - 5),
-            VK_RIGHT if on_volume => self.set_volume(self.s.volume as i32 + 5),
-            VK_NEXT if on_volume => self.set_volume(self.s.volume as i32 - 10),
-            VK_PRIOR if on_volume => self.set_volume(self.s.volume as i32 + 10),
-            VK_HOME if on_volume => self.set_volume(0),
-            VK_END if on_volume => self.set_volume(100),
+            VK_LEFT if on_slider => self.set_slider(item, v - small),
+            VK_RIGHT if on_slider => self.set_slider(item, v + small),
+            VK_NEXT if on_slider => self.set_slider(item, v - page),
+            VK_PRIOR if on_slider => self.set_slider(item, v + page),
+            VK_HOME if on_slider => self.set_slider(item, lo),
+            VK_END if on_slider => self.set_slider(item, hi),
             VK_LEFT if on_choice => self.choose(self.focus, chosen.saturating_sub(1)),
             VK_RIGHT if on_choice => self.choose(self.focus, chosen + 1),
             VK_HOME if on_choice => self.choose(self.focus, 0),
@@ -418,7 +475,7 @@ impl Ui {
 
         // hover wash behind a row
         for item in ROWS {
-            if (self.hover == Some(item) || (self.dragging && item == Item::Volume)) && self.enabled(item) {
+            if (self.hover == Some(item) || self.dragging == Some(item)) && self.enabled(item) {
                 fill(row(item), 8.0, rgba(SURFACE0, 0.6));
             }
         }
@@ -458,22 +515,28 @@ impl Ui {
             text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), rgb(TEXT));
         }
 
-        // volume
-        {
-            let r = row(Item::Volume);
+        // sliders
+        for (item, label) in [(Item::Volume, "Volume"), (Item::Size, "Character size")] {
+            let Some((v, lo, hi)) = self.slider(item) else { continue };
+            let r = row(item);
             let y = mid(&r);
-            let on = self.s.music;
-            let k = self.s.volume as f32 / 100.0;
-            let x = TRACK_L + k * (TRACK_R - TRACK_L);
+            let on = self.enabled(item);
+            let at = |v: i32| TRACK_L + (v - lo) as f32 / (hi - lo) as f32 * (TRACK_R - TRACK_L);
+            let x = at(v);
             text(
-                "Volume",
+                label,
                 &f.body,
                 rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom),
                 rgb(if on { TEXT } else { OVERLAY0 }),
             );
             fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, rgb(if on { SURFACE1 } else { SURFACE0 }));
             fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, rgb(if on { ACCENT } else { SURFACE2 }));
-            let big = on && (self.hover == Some(Item::Volume) || self.dragging);
+            if item == Item::Size {
+                // a mark at the usual size
+                let m = at(Settings::default().char_size as i32);
+                fill(rect(m - 1.0, y + 5.0, m + 1.0, y + 10.0), 1.0, rgb(OVERLAY0));
+            }
+            let big = on && (self.hover == Some(item) || self.dragging == Some(item));
             let radius = if big { 9.0 } else { 8.0 };
             unsafe {
                 let e = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
@@ -484,7 +547,7 @@ impl Ui {
                     rt.DrawEllipse(&e, &brush, 2.0, None);
                 }
             }
-            let pct = format!("{}%", self.s.volume);
+            let pct = format!("{v}%");
             text(
                 &pct,
                 &f.value,
@@ -493,14 +556,15 @@ impl Ui {
             );
         }
 
-        // frame rate
-        {
-            let item = Item::Rate;
+        // choices
+        let rates: Vec<String> = FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect();
+        let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
+        for (item, label, names) in [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes)] {
             let r = row(item);
-            text("Frame rate", &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(TEXT));
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(TEXT));
             let (chosen, n) = self.choice(item);
             fill(segment(item, 0, 1), 7.0, rgb(SURFACE0));
-            for (i, fps) in FRAME_RATES.iter().enumerate() {
+            for (i, name) in names.iter().enumerate() {
                 let s = segment(item, i, n);
                 let inner = rect(s.left + 3.0, s.top + 3.0, s.right - 3.0, s.bottom - 3.0);
                 let hot = self.hover == Some(item) && self.hover_segment == Some(i);
@@ -509,7 +573,7 @@ impl Ui {
                 } else if hot {
                     fill(inner, 5.0, rgb(SURFACE1));
                 }
-                text(&format!("{fps} fps"), &f.choice, s, rgb(if i == chosen { BASE } else { SUBTEXT }));
+                text(name, &f.choice, s, rgb(if i == chosen { BASE } else { SUBTEXT }));
             }
         }
 
@@ -597,8 +661,8 @@ impl Ui {
                     };
                     self.tracking = unsafe { TrackMouseEvent(&mut t) }.is_ok();
                 }
-                if self.dragging {
-                    self.volume_at(x);
+                if let Some(item) = self.dragging {
+                    self.slider_at(item, x);
                 }
                 let h = self.hit(x, y);
                 let hs = h.and_then(|item| self.segment_at(item, x, y));
@@ -625,9 +689,9 @@ impl Ui {
                     self.focus = item;
                     self.pressed = Some(item);
                     unsafe { SetCapture(self.hwnd) };
-                    if item == Item::Volume {
-                        self.dragging = true;
-                        self.volume_at(x);
+                    if self.slider(item).is_some() {
+                        self.dragging = Some(item);
+                        self.slider_at(item, x);
                     }
                 }
                 self.redraw();
@@ -636,7 +700,7 @@ impl Ui {
             WM_LBUTTONUP => {
                 let (x, y) = self.to_dip(lp);
                 let pressed = self.pressed.take();
-                let was_dragging = std::mem::replace(&mut self.dragging, false);
+                let was_dragging = self.dragging.take().is_some();
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -656,7 +720,7 @@ impl Ui {
                 zero
             }
             WM_CAPTURECHANGED => {
-                self.dragging = false;
+                self.dragging = None;
                 self.pressed = None;
                 self.redraw();
                 zero
@@ -668,9 +732,10 @@ impl Ui {
                 }
                 let k = 96.0 / self.dpi;
                 let (x, y) = (p.x as f32 * k, p.y as f32 * k);
-                if self.s.music && inside(&row(Item::Volume), x, y) {
+                let under = ROWS.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y));
+                if let Some((item, (v, _, _))) = under.and_then(|i| self.slider(i).map(|s| (i, s))) {
                     let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32 / 120;
-                    self.set_volume(self.s.volume as i32 + notches * 5);
+                    self.set_slider(item, v + notches * Ui::steps(item).0);
                 }
                 zero
             }
@@ -836,7 +901,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
             hover: None,
             hover_segment: None,
             pressed: None,
-            dragging: false,
+            dragging: None,
             keys: false,
             tracking: false,
             dpi,

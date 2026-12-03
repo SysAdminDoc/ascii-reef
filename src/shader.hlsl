@@ -1,6 +1,6 @@
 // Direct3D 11 version of the original saver's Metal shader:
 // one full-screen pass that looks every pixel up in a glyph atlas and adds a
-// soft glow.
+// soft glow, then optionally turns it all into one phosphor color.
 
 cbuffer Uniforms : register(b0) {
     float ox, oy;      // top-left corner of the grid, pixels
@@ -10,6 +10,7 @@ cbuffer Uniforms : register(b0) {
     float time;
     float glowAmount;
     float pad0, pad1;
+    float4 tint;       // rgb and 1 for one phosphor color, all 0 for the reef's own
 };
 
 Texture2D<float4> cells : register(t0);
@@ -45,6 +46,12 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
             float a = atlas.Load(int3(gi * int(cw) + lp.x, lp.y, 0)).r;
             col = lerp(col, c.rgb, a);
         }
+    }
+    if (tint.a > 0.5) {
+        // brightness from the reef's colors, lifted a little so the orange
+        // reads well while the white stripes stay brighter; hue from the tint
+        float l = dot(col, float3(0.2126, 0.7152, 0.0722));
+        col = tint.rgb * pow(max(l, 0.0), 0.75);
     }
     return float4(col, 1.0);
 }

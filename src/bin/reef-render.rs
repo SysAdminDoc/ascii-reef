@@ -3,6 +3,7 @@
 //!
 //!   reef-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
 //!               [--out frame.png] [--text] [--no-hud] [--debug] [--warp]
+//!               [--theme reef|green|amber|white] [--char-size 50..200]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 
 use std::io::Write;
@@ -10,7 +11,7 @@ use std::process::exit;
 use std::time::Instant;
 
 use ascii_reef::core::PI;
-use ascii_reef::gpu::{Gpu, Grid, Offscreen};
+use ascii_reef::gpu::{Gpu, Grid, Offscreen, Theme};
 use ascii_reef::ReefScene;
 
 fn fail(msg: &str) -> ! {
@@ -45,6 +46,8 @@ fn main() {
     let mut debug = false;
     let mut warp = false;
     let mut video: Option<(f64, f64, f64)> = None;
+    let mut theme = Theme::Reef;
+    let mut char_size = 100u32;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -66,6 +69,14 @@ fn main() {
             "--no-hud" => hud = false,
             "--debug" => debug = true,
             "--warp" => warp = true,
+            "--theme" => {
+                let v = value();
+                theme = Theme::from_name(&v).unwrap_or_else(|| {
+                    eprintln!("unknown theme {v} (reef, green, amber or white)");
+                    exit(2);
+                });
+            }
+            "--char-size" => char_size = value().parse().unwrap_or(100),
             "--video" => {
                 // start,duration,fps: raw BGRA frames on standard output, for ffmpeg
                 let p: Vec<f64> = value().split(',').filter_map(|s| s.parse().ok()).collect();
@@ -88,7 +99,7 @@ fn main() {
     let pw = (width as f64 * scale) as u32;
     let ph = (height as f64 * scale) as u32;
     let mut grid = Grid::new();
-    grid.layout(&gpu, pw, ph, scale).unwrap_or_else(|e| fail(&format!("layout failed: {e}")));
+    grid.layout(&gpu, pw, ph, scale, char_size as f64 / 100.0).unwrap_or_else(|e| fail(&format!("layout failed: {e}")));
     let mut scene = ReefScene::new(grid.cols, grid.rows, grid.cell_aspect(), seed);
     scene.show_hud = hud;
     eprintln!(
@@ -109,7 +120,7 @@ fn main() {
         for _ in 0..(length * fps).round() as usize {
             scene.advance(step);
             scene.render();
-            if !grid.draw(&gpu, &scene, target.rtv()) {
+            if !grid.draw(&gpu, &scene, theme, target.rtv()) {
                 fail("draw failed");
             }
             let pixels = target.read(&gpu).unwrap_or_else(|e| fail(&format!("readback failed: {e}")));
@@ -156,7 +167,7 @@ fn main() {
             println!("{}", scene.text());
             continue;
         }
-        if !grid.draw(&gpu, &scene, target.rtv()) {
+        if !grid.draw(&gpu, &scene, theme, target.rtv()) {
             fail("draw failed");
         }
         let pixels = target.read(&gpu).unwrap_or_else(|e| fail(&format!("readback failed: {e}")));

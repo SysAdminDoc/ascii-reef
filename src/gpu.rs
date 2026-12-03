@@ -27,6 +27,53 @@ const SHADER: &str = include_str!("shader.hlsl");
 /// How strong the halo around the characters is (the Metal renderer's 0.34).
 const GLOW: f32 = 0.34;
 
+/// The picture's colors: the reef's own, or one phosphor color, the way an
+/// old monochrome terminal would show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Reef,
+    Green,
+    Amber,
+    White,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 4] = [Theme::Reef, Theme::Green, Theme::Amber, Theme::White];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::Reef => "Reef",
+            Theme::Green => "Green",
+            Theme::Amber => "Amber",
+            Theme::White => "White",
+        }
+    }
+
+    /// The stored number; anything unknown is the reef's own colors.
+    pub fn from_index(i: u32) -> Theme {
+        Theme::ALL.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u32 {
+        Theme::ALL.iter().position(|&t| t == self).unwrap_or(0) as u32
+    }
+
+    pub fn from_name(s: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(s))
+    }
+
+    /// For the shader: the phosphor's color and 1, or all 0 for the reef's own colors.
+    fn tint(self) -> [f32; 4] {
+        match self {
+            Theme::Reef => [0.0; 4],
+            Theme::Green => [0.30, 1.0, 0.45, 1.0],
+            Theme::Amber => [1.0, 0.68, 0.12, 1.0],
+            Theme::White => [0.92, 0.95, 1.0, 1.0],
+        }
+    }
+}
+
 /// The device and everything every target shares.
 pub struct Gpu {
     pub device: ID3D11Device,
@@ -158,7 +205,7 @@ impl Gpu {
         unsafe { device.CreateRasterizerState(&rd, Some(&mut raster))? };
 
         let bd = D3D11_BUFFER_DESC {
-            ByteWidth: 48,
+            ByteWidth: 64,
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
             ..Default::default()
@@ -236,6 +283,8 @@ pub struct Grid {
     pub target_w: u32,
     pub target_h: u32,
     pub font: String,
+    /// the character size setting, 1.0 for the usual cells
+    size: f64,
     origin_x: f32,
     origin_y: f32,
     atlas: Option<ID3D11ShaderResourceView>,
@@ -259,6 +308,7 @@ impl Grid {
             target_w: 0,
             target_h: 0,
             font: String::new(),
+            size: 1.0,
             origin_x: 0.0,
             origin_y: 0.0,
             atlas: None,
@@ -276,23 +326,26 @@ impl Grid {
     }
 
     /// Choose a cell size for a target of the given size in pixels and build
-    /// the atlas for it. `scale` is the display scale (1.0 at 96 dpi).
+    /// the atlas for it. `scale` is the display scale (1.0 at 96 dpi) and
+    /// `size` the character size setting (0.5 to 2.0, 1.0 for about 60 rows).
     /// Returns false if nothing changed.
-    pub fn layout(&mut self, gpu: &Gpu, w: u32, h: u32, scale: f64) -> Result<bool> {
+    pub fn layout(&mut self, gpu: &Gpu, w: u32, h: u32, scale: f64, size: f64) -> Result<bool> {
         if w < 16 || h < 16 {
             return Ok(false);
         }
-        if w == self.target_w && h == self.target_h && self.atlas.is_some() {
+        let size = if size.is_finite() { size.clamp(0.5, 2.0) } else { 1.0 };
+        if w == self.target_w && h == self.target_h && size == self.size && self.atlas.is_some() {
             return Ok(false);
         }
         self.target_w = w;
         self.target_h = h;
+        self.size = size;
         let s = scale.max(1.0);
         let (wf, hf) = (w as f64, h as f64);
         let (w_pt, h_pt) = (wf / s, hf / s);
         // at least ~110 columns and ~60 rows, whichever asks for smaller cells
         let cw_pt = (w_pt / 110.0).min(h_pt / 60.0 / 2.0);
-        let cw = ((cw_pt * s).round() as u32).max(4);
+        let cw = ((cw_pt * s * size).round() as u32).max(4);
         let ch = cw * 2;
         let changed = cw != self.cell_w || self.atlas.is_none();
         self.cell_w = cw;
@@ -315,7 +368,7 @@ impl Grid {
     }
 
     /// Draw one frame of `scene`, which must have been built for this grid.
-    pub fn draw(&self, gpu: &Gpu, scene: &ReefScene, rtv: &ID3D11RenderTargetView) -> bool {
+    pub fn draw(&self, gpu: &Gpu, scene: &ReefScene, theme: Theme, rtv: &ID3D11RenderTargetView) -> bool {
         let (Some(atlas), Some((ct, cs)), Some((gt, gs))) = (&self.atlas, &self.cells, &self.glow) else {
             return false;
         };
@@ -323,7 +376,8 @@ impl Grid {
             return false;
         }
         let pitch = (self.cols * 4) as u32;
-        let u: [f32; 12] = [
+        let tint = theme.tint();
+        let u: [f32; 16] = [
             self.origin_x,
             self.origin_y,
             self.cell_w as f32,
@@ -336,6 +390,10 @@ impl Grid {
             GLOW,
             0.0,
             0.0,
+            tint[0],
+            tint[1],
+            tint[2],
+            tint[3],
         ];
         let ctx = &gpu.ctx;
         unsafe {

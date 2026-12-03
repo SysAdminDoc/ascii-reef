@@ -489,7 +489,8 @@ impl App {
             }
             let dpi = unsafe { GetDpiForWindow(v.hwnd) };
             let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-            let resized = match v.grid.layout(&self.gpu, w, h, scale) {
+            let size = self.settings.char_size as f64 / 100.0;
+            let resized = match v.grid.layout(&self.gpu, w, h, scale, size) {
                 Ok(r) => r,
                 Err(e) => {
                     log::error(format!("layout for {w}x{h} failed: {e}"));
@@ -517,7 +518,7 @@ impl App {
             scene.render();
             match target.rtv() {
                 Some(rtv) => {
-                    v.grid.draw(&self.gpu, scene, rtv);
+                    v.grid.draw(&self.gpu, scene, self.settings.theme, rtv);
                 }
                 None => target.clear(&self.gpu),
             }

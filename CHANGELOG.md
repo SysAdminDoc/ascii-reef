@@ -5,6 +5,7 @@
 - The README opens by crediting a0s, who created the original ASCII Reef for macOS, with links to their profile and repo.
 - A frame rate option in Settings: 30 frames per second as before, or 60 for smoother motion. The preview box stays at 30.
 - Motion is steadier at either rate. Frames keep to a fixed schedule and each one moves the scene by a whole frame, so small timer delays no longer make it skip or hold a step now and then. A PC that can't keep up still moves the fish at its real speed.
+- Two look options in Settings. **Colors** keeps the reef's own colors or shows the whole picture in green, amber or white phosphor. **Character size** goes from 50% (finer detail on a large monitor) to 200% (fewer, bigger characters). `reef-render` takes `--theme` and `--char-size` to match.
 - On battery the screen saver draws 15 frames per second and leaves the music off, then goes back to your settings once the PC is plugged in. `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` turns it off.
 - Uninstalling clears the screen saver setting even when Screen Saver Settings saved it as a short path (`ASCIIR~1.SCR`), which it usually does. Before, Windows could be left pointing at the removed file.
 - A native ARM64 build, `AsciiReef-arm64.scr`, for Snapdragon and other ARM PCs, which ran the x64 file under emulation before. The installer picks the right one on its own.
