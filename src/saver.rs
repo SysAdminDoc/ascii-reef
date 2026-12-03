@@ -59,8 +59,10 @@ const MOUSE_SLACK: i32 = 6;
 const SCENE_HOURS: f32 = 6.0;
 /// Frames per second on battery.
 const BATTERY_FPS: u32 = 15;
-/// The most scene time one frame catches up, in seconds.
-const MAX_CATCH_UP: f64 = 0.25;
+/// The most scene time one frame catches up, in seconds, rounded up to whole
+/// slots: a frame that takes a quarter second still moves in real time, with
+/// room to spare for the rounding.
+const MAX_CATCH_UP: f64 = 0.3;
 
 /// What the window procedure tells the loop.
 struct Flags {
@@ -817,10 +819,20 @@ mod tests {
 
     #[test]
     fn a_slow_machine_still_moves_in_real_time() {
-        // frames that take longer than the rate allows, on battery (15) and on AC
-        for (fps, frame_ms) in
-            [(15u32, 70.0), (15, 80.0), (15, 100.0), (15, 200.0), (30, 40.0), (30, 100.0), (60, 25.0)]
-        {
+        // frames that take longer than the rate allows, on battery (15) and on AC,
+        // down to a little under 4 frames per second at every rate
+        for (fps, frame_ms) in [
+            (15u32, 70.0),
+            (15, 80.0),
+            (15, 100.0),
+            (15, 200.0),
+            (15, 260.0),
+            (30, 40.0),
+            (30, 100.0),
+            (30, 260.0),
+            (60, 25.0),
+            (60, 260.0),
+        ] {
             let t0 = Instant::now();
             let mut p = Pacer::new(fps, t0);
             let mut scene = ReefScene::new(60, 20, 2.0, 7);
@@ -848,7 +860,7 @@ mod tests {
         let t0 = Instant::now();
         let mut p = Pacer::new(60, t0);
         let now = t0 + ms(10_000.0);
-        assert_eq!(p.frame(now), 15, "a quarter second at 60 fps");
+        assert_eq!(p.frame(now), 18, "0.3 s at 60 fps");
         assert!(p.next() > now);
         assert_eq!(p.frame(p.next()), 1);
     }
