@@ -8,6 +8,7 @@
 - On battery the screen saver draws 15 frames per second and leaves the music off, then goes back to your settings once the PC is plugged in. `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` turns it off.
 - Uninstalling clears the screen saver setting even when Screen Saver Settings saved it as a short path (`ASCIIR~1.SCR`), which it usually does. Before, Windows could be left pointing at the removed file.
 - A native ARM64 build, `AsciiReef-arm64.scr`, for Snapdragon and other ARM PCs, which ran the x64 file under emulation before. The installer picks the right one on its own.
+- The demo GIF at the top of the README is 3.4 MB instead of 5.4 MB, and its finer dithering looks closer to the real thing.
 - Every push to GitHub now checks formatting with `cargo fmt`, runs `cargo clippy` with warnings treated as errors and runs the unit tests on Windows.
 
 ## v1.0.0 - 2026-12-03
