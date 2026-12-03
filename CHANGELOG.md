@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The README opens by crediting a0s, who created the original ASCII Reef for macOS, with links to their profile and repo.
+- Every push to GitHub now checks formatting with `cargo fmt`, runs `cargo clippy` with warnings treated as errors and runs the unit tests on Windows.
 
 ## v1.0.0 - 2026-12-03
 

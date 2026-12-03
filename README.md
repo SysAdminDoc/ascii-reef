@@ -8,6 +8,7 @@
 ![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-orange)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+[![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
 
 A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the way characters are picked and the music are all a0s's design.
 
@@ -85,6 +86,8 @@ That leaves `AsciiReef.scr` and `AsciiReef-Setup-1.0.0.exe` in `dist`. Add `-NoI
 | `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
+
+Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub. The parity check needs Swift, so it only runs locally.
 
 ## If something goes wrong
 

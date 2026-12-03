@@ -20,10 +20,6 @@ Draw the reef behind the desktop icons (the WorkerW window) with a tray icon to 
 
 Color themes (today's reef colors, green phosphor, amber, plain white) and a character size slider for large monitors, where the cells currently scale with DPI only.
 
-## Test workflow
-
-A GitHub Actions workflow that runs `cargo fmt --check`, `cargo clippy` and `cargo test` on Windows for every push. It doesn't build or publish anything. The parity test needs the Swift toolchain, so it stays local.
-
 ## Lighter README demo
 
 `docs/demo.gif` is 5.4 MB. Fewer colors or a shorter clip would make the README load faster on slow connections.
