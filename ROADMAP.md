@@ -11,7 +11,3 @@ Color themes (today's reef colors, green phosphor, amber, plain white) and a cha
 ## Lighter README demo
 
 `docs/demo.gif` is 5.4 MB. Fewer colors or a shorter clip would make the README load faster on slow connections.
-
-## Uninstall can leave the screen saver setting behind
-
-Screen Saver Settings saves the chosen file as an 8.3 short path (`...\ASCIIR~1.SCR`), but the uninstaller only clears `SCRNSAVE.EXE` when the file name reads `AsciiReef.scr`. So uninstalling can leave Windows pointing at a file that's gone. The check should also compare against `GetShortName` of the installed file.

@@ -67,6 +67,16 @@ Filename: "{sys}\rundll32.exe"; Parameters: "desk.cpl,InstallScreenSaver {sys}\A
 [Code]
 // Uninstalling: if ASCII Reef is the current screen saver, turn the screen
 // saver setting off instead of leaving it pointing at a missing file.
+// Screen Saver Settings saves the 8.3 short path (...\ASCIIR~1.SCR), so
+// compare short paths as well. usUninstall comes before any file is
+// removed, so the installed file's short name still resolves (64-bit
+// install mode turns off WOW64 redirection for GetShortName).
+function IsAsciiReef(Path: String): Boolean;
+begin
+  Result := (CompareText(ExtractFileName(Path), 'AsciiReef.scr') = 0) or
+    (CompareText(GetShortName(Path), GetShortName(ExpandConstant('{sys}\AsciiReef.scr'))) = 0);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Current: String;
@@ -74,7 +84,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     if RegQueryStringValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE', Current) then
-      if CompareText(ExtractFileName(Current), 'AsciiReef.scr') = 0 then
+      if IsAsciiReef(Current) then
         RegDeleteValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE');
   end;
 end;
