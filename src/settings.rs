@@ -1,5 +1,5 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
-//! Same three options and defaults as the original macOS saver.
+//! The original macOS saver's three options and defaults, plus the frame rate.
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -17,11 +17,26 @@ pub struct Settings {
     pub volume: u32,
     /// the status line in the top left corner
     pub status_line: bool,
+    /// frames per second, one of FRAME_RATES
+    pub frame_rate: u32,
+}
+
+/// The frame rates to choose from. The scene steps at 60 Hz, so a faster
+/// loop would only draw the same picture again.
+pub const FRAME_RATES: [u32; 2] = [30, 60];
+
+/// The stored value as one of FRAME_RATES (the nearest).
+pub fn frame_rate_from(v: u32) -> u32 {
+    if v >= 45 {
+        60
+    } else {
+        30
+    }
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { music: true, volume: 60, status_line: true }
+        Settings { music: true, volume: 60, status_line: true, frame_rate: 30 }
     }
 }
 
@@ -49,6 +64,7 @@ impl Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
             volume: read_dword(w!("Volume")).map_or(d.volume, |v| v.min(100)),
             status_line: read_dword(w!("StatusLine")).map_or(d.status_line, |v| v != 0),
+            frame_rate: read_dword(w!("FrameRate")).map_or(d.frame_rate, frame_rate_from),
         }
     }
 
@@ -77,6 +93,7 @@ impl Settings {
             (w!("Music"), self.music as u32),
             (w!("Volume"), self.volume.min(100)),
             (w!("StatusLine"), self.status_line as u32),
+            (w!("FrameRate"), frame_rate_from(self.frame_rate)),
         ];
         let mut result = Ok(());
         for (name, v) in values {
@@ -89,5 +106,22 @@ impl Settings {
             let _ = RegCloseKey(key);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_rate_snaps_to_a_choice() {
+        assert_eq!(frame_rate_from(30), 30);
+        assert_eq!(frame_rate_from(60), 60);
+        assert_eq!(frame_rate_from(0), 30);
+        assert_eq!(frame_rate_from(44), 30);
+        assert_eq!(frame_rate_from(45), 60);
+        assert_eq!(frame_rate_from(144), 60);
+        assert_eq!(frame_rate_from(u32::MAX), 60);
+        assert!(FRAME_RATES.contains(&Settings::default().frame_rate));
     }
 }

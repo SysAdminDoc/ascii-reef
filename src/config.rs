@@ -1,10 +1,10 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
-//! the options sheet in Settings.swift: the same three options, saved as
-//! soon as they change, and a Done button.
+//! the options sheet in Settings.swift: its three options plus the frame
+//! rate, saved as soon as they change, and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
-//! volume, Space to toggle, Enter or Escape to close.
+//! volume and the choices, Space to toggle, Enter or Escape to close.
 
 use std::cell::RefCell;
 
@@ -27,16 +27,20 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
 use crate::log;
-use crate::settings::Settings;
+use crate::settings::{Settings, FRAME_RATES};
 
 const CLASS: PCWSTR = w!("AsciiReefSettings");
 
 // layout, in device independent pixels
-const W: f32 = 380.0;
-const H: f32 = 246.0;
+const W: f32 = 420.0;
 const PAD: f32 = 28.0;
-const TRACK_L: f32 = 138.0;
-const TRACK_R: f32 = 296.0;
+const TRACK_L: f32 = 166.0;
+const TRACK_R: f32 = 336.0;
+const ROW_TOP: f32 = 66.0;
+const ROW_H: f32 = 36.0;
+/// The option rows, top to bottom.
+const ROWS: [Item; 4] = [Item::Music, Item::Volume, Item::Status, Item::Rate];
+const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
 const BASE: u32 = 0x1e1e2e;
@@ -57,10 +61,11 @@ enum Item {
     Music,
     Volume,
     Status,
+    Rate,
     Done,
 }
 
-const ORDER: [Item; 4] = [Item::Music, Item::Volume, Item::Status, Item::Done];
+const ORDER: [Item; 5] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Done];
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
@@ -84,12 +89,19 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 fn row(item: Item) -> D2D_RECT_F {
-    match item {
-        Item::Music => rect(16.0, 66.0, W - 16.0, 102.0),
-        Item::Volume => rect(16.0, 102.0, W - 16.0, 138.0),
-        Item::Status => rect(16.0, 138.0, W - 16.0, 174.0),
-        Item::Done => rect(W - PAD - 92.0, H - 22.0 - 34.0, W - PAD, H - 22.0),
+    if item == Item::Done {
+        return rect(W - PAD - 92.0, H - 22.0 - 34.0, W - PAD, H - 22.0);
     }
+    let k = ROWS.iter().position(|&i| i == item).unwrap_or(0) as f32;
+    rect(16.0, ROW_TOP + ROW_H * k, W - 16.0, ROW_TOP + ROW_H * (k + 1.0))
+}
+
+/// Segment `i` of `n` in a choice row; `segment(item, 0, 1)` is the whole control.
+fn segment(item: Item, i: usize, n: usize) -> D2D_RECT_F {
+    let y = mid(&row(item));
+    let w = (W - PAD - TRACK_L) / n as f32;
+    let l = TRACK_L + w * i as f32;
+    rect(l, y - 13.0, l + w, y + 13.0)
 }
 
 fn mid(r: &D2D_RECT_F) -> f32 {
@@ -106,6 +118,7 @@ struct Formats {
     value: IDWriteTextFormat,
     small: IDWriteTextFormat,
     button: IDWriteTextFormat,
+    choice: IDWriteTextFormat,
     mono: IDWriteTextFormat,
 }
 
@@ -142,6 +155,7 @@ impl Formats {
             value: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 13.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             small: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             button: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            choice: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             mono: format(dw, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 15.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
         })
     }
@@ -165,6 +179,8 @@ struct Ui {
     s: Settings,
     focus: Item,
     hover: Option<Item>,
+    /// the segment of a choice row under the mouse
+    hover_segment: Option<usize>,
     pressed: Option<Item>,
     dragging: bool,
     keys: bool,
@@ -224,6 +240,29 @@ impl Ui {
         self.set_volume((k * 100.0).round() as i32);
     }
 
+    /// The selected segment of a choice row, and how many it has.
+    fn choice(&self, item: Item) -> (usize, usize) {
+        match item {
+            Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
+            _ => (0, 0),
+        }
+    }
+
+    fn choose(&mut self, item: Item, i: usize) {
+        if item == Item::Rate {
+            let r = FRAME_RATES[i.min(FRAME_RATES.len() - 1)];
+            if r != self.s.frame_rate {
+                self.s.frame_rate = r;
+                self.save();
+            }
+        }
+    }
+
+    fn segment_at(&self, item: Item, x: f32, y: f32) -> Option<usize> {
+        let (_, n) = self.choice(item);
+        (0..n).find(|&i| inside(&segment(item, i, n), x, y))
+    }
+
     fn activate(&mut self, item: Item) -> After {
         match item {
             Item::Music => {
@@ -233,6 +272,10 @@ impl Ui {
             Item::Status => {
                 self.s.status_line = !self.s.status_line;
                 self.save();
+            }
+            Item::Rate => {
+                let (i, n) = self.choice(item);
+                self.choose(item, (i + 1) % n);
             }
             Item::Done => return After::Close,
             Item::Volume => {}
@@ -256,6 +299,8 @@ impl Ui {
 
     fn key(&mut self, vk: VIRTUAL_KEY) -> After {
         let on_volume = self.focus == Item::Volume && self.s.music;
+        let (chosen, choices) = self.choice(self.focus);
+        let on_choice = choices > 0;
         match vk {
             VK_TAB => {
                 let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -269,6 +314,10 @@ impl Ui {
             VK_PRIOR if on_volume => self.set_volume(self.s.volume as i32 + 10),
             VK_HOME if on_volume => self.set_volume(0),
             VK_END if on_volume => self.set_volume(100),
+            VK_LEFT if on_choice => self.choose(self.focus, chosen.saturating_sub(1)),
+            VK_RIGHT if on_choice => self.choose(self.focus, chosen + 1),
+            VK_HOME if on_choice => self.choose(self.focus, 0),
+            VK_END if on_choice => self.choose(self.focus, choices - 1),
             VK_SPACE => {
                 self.keys = true;
                 let a = self.activate(self.focus);
@@ -368,7 +417,7 @@ impl Ui {
         text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), rgba(ACCENT, 0.85));
 
         // hover wash behind a row
-        for item in [Item::Music, Item::Volume, Item::Status] {
+        for item in ROWS {
             if (self.hover == Some(item) || (self.dragging && item == Item::Volume)) && self.enabled(item) {
                 fill(row(item), 8.0, rgba(SURFACE0, 0.6));
             }
@@ -442,6 +491,26 @@ impl Ui {
                 rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom),
                 rgb(if on { SUBTEXT } else { OVERLAY0 }),
             );
+        }
+
+        // frame rate
+        {
+            let item = Item::Rate;
+            let r = row(item);
+            text("Frame rate", &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(TEXT));
+            let (chosen, n) = self.choice(item);
+            fill(segment(item, 0, 1), 7.0, rgb(SURFACE0));
+            for (i, fps) in FRAME_RATES.iter().enumerate() {
+                let s = segment(item, i, n);
+                let inner = rect(s.left + 3.0, s.top + 3.0, s.right - 3.0, s.bottom - 3.0);
+                let hot = self.hover == Some(item) && self.hover_segment == Some(i);
+                if i == chosen {
+                    fill(inner, 5.0, rgb(if hot { ACCENT_HOT } else { ACCENT }));
+                } else if hot {
+                    fill(inner, 5.0, rgb(SURFACE1));
+                }
+                text(&format!("{fps} fps"), &f.choice, s, rgb(if i == chosen { BASE } else { SUBTEXT }));
+            }
         }
 
         // Done
@@ -532,8 +601,10 @@ impl Ui {
                     self.volume_at(x);
                 }
                 let h = self.hit(x, y);
-                if h != self.hover {
+                let hs = h.and_then(|item| self.segment_at(item, x, y));
+                if h != self.hover || hs != self.hover_segment {
                     self.hover = h;
+                    self.hover_segment = hs;
                     self.redraw();
                 }
                 zero
@@ -542,6 +613,7 @@ impl Ui {
                 self.tracking = false;
                 if self.hover.is_some() {
                     self.hover = None;
+                    self.hover_segment = None;
                     self.redraw();
                 }
                 zero
@@ -572,6 +644,10 @@ impl Ui {
                 if !was_dragging {
                     if let Some(item) = pressed {
                         if self.hit(x, y) == Some(item) {
+                            if let Some(i) = self.segment_at(item, x, y) {
+                                self.choose(item, i);
+                                return zero;
+                            }
                             let a = self.activate(item);
                             return Some((LRESULT(0), a));
                         }
@@ -758,6 +834,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
             s: Settings::load(),
             focus: Item::Done,
             hover: None,
+            hover_segment: None,
             pressed: None,
             dragging: false,
             keys: false,

@@ -1,9 +1,5 @@
 # Roadmap
 
-## Frame rate option
-
-The frame loop is fixed at 30 fps, but the simulation steps by elapsed time, so 60 fps (or the monitor's refresh rate) only needs a setting and a timer change. High refresh displays would get smoother motion. The parity test uses fixed steps and won't notice.
-
 ## Use less power on battery
 
 On a laptop running on battery, drop to about 15 fps and leave the music off. The saver already registers for power notifications (display state), and `GUID_ACDC_POWER_SOURCE` gives the battery switch.

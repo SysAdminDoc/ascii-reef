@@ -32,11 +32,12 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 ## Options
 
-**Settings...** in that window has three options:
+**Settings...** in that window has these options:
 
 - **Play ambient music.** On by default. The small preview box never plays it.
 - **Volume.**
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995` readout in the top left corner.
+- **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 
 <p align="center">
   <img src="docs/settings.png" width="380" alt="ASCII Reef settings: Play ambient music on, volume at 60 percent, Show the status line on, and a Done button">
@@ -57,7 +58,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, springs back and moves out of the fish's way. |
 | `src/scene.rs` | Light shafts, sand, drifting specks, bubbles and sea fans, plus the step that turns shaded cells into characters. |
 | `src/gpu.rs`, `src/shader.hlsl` | One full-screen Direct3D 11 pass that looks each pixel up in a DirectWrite glyph atlas (`src/atlas.rs`) and adds a soft glow. |
-| `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the 30 fps frame loop. |
+| `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
 | `src/config.rs` | The settings window. |
 
 A frame of the simulation takes about 1 ms of CPU.

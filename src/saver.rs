@@ -4,7 +4,8 @@
 //!   /p   inside the little preview box of the Screen Saver Settings dialog
 //!   /w   in an ordinary window, for working on it
 //!
-//! Frames are paced at 30 per second by a high resolution waitable timer.
+//! Frames are paced at 30 or 60 per second (the setting) by a high
+//! resolution waitable timer.
 //! The window procedure only records what happened (input, a display
 //! change, the monitors going to sleep) and the loop acts on it.
 
@@ -50,7 +51,6 @@ pub enum Mode {
 }
 
 const CLASS: PCWSTR = w!("AsciiReefSaver");
-const FRAME: Duration = Duration::from_nanos(33_333_333);
 /// How far the mouse may drift before the saver closes, in pixels.
 const MOUSE_SLACK: i32 = 6;
 /// A new scene now and then on a very long run, before its clock loses precision.
@@ -182,6 +182,49 @@ fn random_u64(salt: u64) -> u64 {
     h.finish()
 }
 
+/// Frames per second for the loop: the setting, at most 30 in the preview
+/// box, which is too small to show the difference.
+fn frame_rate(setting: u32, preview: bool) -> u32 {
+    let fps = crate::settings::frame_rate_from(setting);
+    if preview {
+        fps.min(30)
+    } else {
+        fps
+    }
+}
+
+/// Frame times on a fixed grid of 1/fps seconds. A frame moves the scene by
+/// the grid slots that passed since the last one, counted to the nearest
+/// slot: exactly one on a frame that's on time, timer jitter or not, so the
+/// scene's fixed 60 Hz step lands the same way every frame (measured times
+/// would give 1 or 3 steps now and then instead of 2, a visible stutter). A
+/// machine that can't keep up still moves the scene in real time, to within
+/// half a frame.
+struct Pacer {
+    fps: u32,
+    epoch: Instant,
+    slot: u64,
+}
+
+impl Pacer {
+    fn new(fps: u32, now: Instant) -> Pacer {
+        Pacer { fps, epoch: now, slot: 0 }
+    }
+
+    /// When the next frame is due.
+    fn next(&self) -> Instant {
+        self.epoch + Duration::from_secs_f64((self.slot + 1) as f64 / self.fps as f64)
+    }
+
+    /// A frame drawn at `now`: how far to move the scene, in seconds.
+    fn frame(&mut self, now: Instant) -> f32 {
+        let slot = (now.saturating_duration_since(self.epoch).as_secs_f64() * self.fps as f64).round() as u64;
+        let slots = slot.saturating_sub(self.slot).max(1);
+        self.slot += slots;
+        slots as f32 * (1.0 / self.fps as f32)
+    }
+}
+
 fn random_seed(salt: u64) -> u64 {
     // same range as the Swift version: 1...UInt64.max >> 1
     (random_u64(salt) >> 1).max(1)
@@ -192,13 +235,12 @@ struct View {
     target: Option<WindowTarget>,
     grid: Grid,
     scene: Option<ReefScene>,
-    last: Option<Instant>,
     frames: u64,
 }
 
 impl View {
     fn new(hwnd: HWND) -> View {
-        View { hwnd, target: None, grid: Grid::new(), scene: None, last: None, frames: 0 }
+        View { hwnd, target: None, grid: Grid::new(), scene: None, frames: 0 }
     }
 }
 
@@ -366,9 +408,9 @@ impl App {
         }
     }
 
-    /// One frame on every window. False when the GPU went away.
-    fn frame(&mut self) -> bool {
-        let now = Instant::now();
+    /// One frame on every window, `dt` seconds after the last one. False
+    /// when the GPU went away.
+    fn frame(&mut self, dt: f32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
         for v in &mut self.views {
             let mut rc = RECT::default();
@@ -417,8 +459,6 @@ impl App {
                 ));
             }
             let (Some(scene), Some(target)) = (&mut v.scene, &v.target) else { continue };
-            let dt = v.last.map_or(1.0 / 30.0, |l| now.duration_since(l).as_secs_f32());
-            v.last = Some(now);
             // the status line needs room; never in the preview box
             let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
@@ -452,7 +492,6 @@ impl App {
         for v in &mut self.views {
             v.target = None;
             v.grid = Grid::new();
-            v.last = None;
         }
         match Gpu::new(false) {
             Ok(g) => {
@@ -573,12 +612,14 @@ pub fn run(mode: Mode) -> i32 {
         }
     };
 
+    let preview = matches!(mode, Mode::Preview(_));
+    let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview), Instant::now());
+    log::info(format!("{} frames per second", pacer.fps));
     let started = Instant::now();
-    let mut next = Instant::now();
     let mut code = 0;
     let mut msg = MSG::default();
     'run: loop {
-        let wait = next.saturating_duration_since(Instant::now());
+        let wait = pacer.next().saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             // negative: relative, in 100 ns units
             let due = -((wait.as_nanos() / 100) as i64).max(1);
@@ -612,18 +653,14 @@ pub fn run(mode: Mode) -> i32 {
             }
         }
         let now = Instant::now();
-        if now < next {
+        if now < pacer.next() {
             continue;
         }
-        next += FRAME;
-        if next < now {
-            // fell behind (the machine was busy or asleep): don't try to catch up
-            next = now + FRAME;
-        }
+        let dt = pacer.frame(now);
         if FLAGS.with(|f| f.display_off.get()) {
             continue;
         }
-        if !app.frame() {
+        if !app.frame(dt) {
             if !app.recover() {
                 code = 1;
                 break 'run;
@@ -650,4 +687,80 @@ pub fn run(mode: Mode) -> i32 {
     }
     log::info(format!("stopped after {secs:.1} s, frames per window {frames:?}"));
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_never_runs_faster_than_30() {
+        assert_eq!(frame_rate(30, false), 30);
+        assert_eq!(frame_rate(60, false), 60);
+        assert_eq!(frame_rate(60, true), 30);
+        assert_eq!(frame_rate(30, true), 30);
+        assert_eq!(frame_rate(144, false), 60);
+    }
+
+    #[test]
+    fn a_frame_on_time_is_a_whole_number_of_scene_steps() {
+        let step = 1.0f32 / 60.0;
+        for (fps, steps) in [(30u32, 2.0f32), (60, 1.0)] {
+            let mut scene = ReefScene::new(60, 20, 2.0, 7);
+            for frame in 0..3000 {
+                let before = scene.time;
+                scene.advance(1.0 / fps as f32);
+                let n = ((scene.time - before) / step).round();
+                assert_eq!(n, steps, "{fps} fps, frame {frame}");
+            }
+        }
+    }
+
+    fn ms(t: f64) -> Duration {
+        Duration::from_secs_f64(t / 1000.0)
+    }
+
+    #[test]
+    fn frames_on_time_move_exactly_one_frame() {
+        for fps in [30u32, 60] {
+            let t0 = Instant::now();
+            let mut p = Pacer::new(fps, t0);
+            let interval = 1000.0 / fps as f64;
+            for k in 1..5000u64 {
+                // the timer wakes up 1% to 45% of a frame late
+                let late = interval * (0.01 + 0.44 * ((k * 7919 % 13) as f64 / 12.0));
+                let now = t0 + ms(k as f64 * interval + late);
+                assert!(now >= p.next(), "{fps} fps frame {k} drawn before it was due");
+                assert_eq!(p.frame(now), 1.0 / fps as f32, "{fps} fps frame {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slow_machine_still_moves_in_real_time() {
+        // every frame takes 40 ms at 30 fps
+        let t0 = Instant::now();
+        let mut p = Pacer::new(30, t0);
+        let mut now = t0;
+        let mut moved = 0.0f64;
+        for _ in 0..1000 {
+            now = (now + ms(40.0)).max(p.next());
+            let dt = p.frame(now) as f64;
+            assert!(dt <= 2.0 / 30.0 + 1e-6, "one frame moved {dt} s");
+            moved += dt;
+            let real = now.duration_since(t0).as_secs_f64();
+            assert!((moved - real).abs() <= 0.5 / 30.0 + 1e-6, "scene {moved} s, real {real} s");
+            assert!(p.next() > now, "the next frame is already due");
+        }
+    }
+
+    #[test]
+    fn after_a_stall_the_next_frame_is_in_the_future() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(60, t0);
+        let now = t0 + ms(10_000.0);
+        let dt = p.frame(now);
+        assert!(dt > 9.9, "moved {dt} s; the scene caps it at 0.1");
+        assert!(p.next() > now);
+    }
 }
