@@ -1,0 +1,28 @@
+ASCII Reef for Windows
+Copyright (c) 2026 SysAdminDoc and a0s. MIT License, see LICENSE.
+
+ASCII Reef builds on other people's work.
+
+ASCII Reef for macOS, by a0s
+  https://github.com/a0s/ascii-reef (MIT License)
+  The fish, the anemone, the way characters are picked and the music are
+  a0s's design. The simulation here is a Rust port of their Swift code.
+
+The look follows the ASCII aquarium clips posted by @ascii.lab.
+
+Draw Behind Desktop Icons in Windows 8+, by Gerald Degeneve (CodeProject, 2014)
+  https://www.codeproject.com/Articles/856020/Draw-Behind-Desktop-Icons-in-Windows-plus
+  How the live wallpaper gets a window behind the desktop icons (the 0x052C
+  message to Progman and the WorkerW window it makes). The approach only,
+  no code.
+
+Lively Wallpaper, by rocksdanister
+  https://github.com/rocksdanister/lively (GPL-3.0)
+  How the desktop windows are laid out on Windows 11 24H2 and later, and
+  Microsoft's advice for drawing there, as its WinDesktopCore.cs describes
+  them. The approach only, no code.
+
+win32-darkmode, by ysc3839
+  https://github.com/ysc3839/win32-darkmode (MIT License)
+  The uxtheme calls (SetPreferredAppMode and FlushMenuThemes by ordinal)
+  that give the tray menu a dark look.

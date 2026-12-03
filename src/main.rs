@@ -4,7 +4,8 @@
 //!   /s           run full screen
 //!   /p <hwnd>    draw inside the preview box of Screen Saver Settings
 //!   /c[:<hwnd>]  show the settings window (no arguments does the same)
-//! and, for working on it, /w runs it in an ordinary window.
+//! Besides those, /wallpaper draws the reef behind the desktop icons, and /w
+//! runs it in an ordinary window for working on it.
 
 #![windows_subsystem = "windows"]
 
@@ -13,6 +14,7 @@ mod log;
 mod music;
 mod saver;
 mod settings;
+mod wallpaper;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +49,10 @@ fn hwnd(s: &str) -> Option<HWND> {
 fn parse(args: &[String]) -> Command {
     let Some(first) = args.first() else { return Command::Config(None) };
     let a = first.trim_start_matches(['/', '-']);
+    // a whole word, before the first letter decides (it starts like /w)
+    if a.eq_ignore_ascii_case("wallpaper") {
+        return Command::Saver(saver::Mode::Wallpaper);
+    }
     let mut chars = a.chars();
     let letter = chars.next().map(|c| c.to_ascii_lowercase());
     // the window handle comes as /p:1234 or /p 1234
@@ -75,7 +81,8 @@ pub fn message_box(text: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = parse(&args);
-    let interactive = matches!(cmd, Command::Config(_));
+    // the user started these, so a crash says so; the screen saver stays quiet
+    let interactive = matches!(cmd, Command::Config(_) | Command::Saver(saver::Mode::Wallpaper));
     SHOW_ERRORS.store(interactive, Ordering::Relaxed);
 
     // A crash goes to the log, never to a Windows error dialog sitting on
@@ -134,5 +141,16 @@ mod tests {
         assert_eq!(p(&["/c", "5678"]), Command::Config(Some(h(5678))));
         assert_eq!(p(&["/a", "99"]), Command::Nothing);
         assert_eq!(p(&["/w"]), Command::Saver(saver::Mode::Window));
+    }
+
+    #[test]
+    fn the_wallpaper_switch_is_a_whole_word() {
+        assert_eq!(p(&["/wallpaper"]), Command::Saver(saver::Mode::Wallpaper));
+        assert_eq!(p(&["-Wallpaper"]), Command::Saver(saver::Mode::Wallpaper));
+        assert_eq!(p(&["/WALLPAPER"]), Command::Saver(saver::Mode::Wallpaper));
+        // anything else starting with w is still the window
+        assert_eq!(p(&["/w"]), Command::Saver(saver::Mode::Window));
+        assert_eq!(p(&["/window"]), Command::Saver(saver::Mode::Window));
+        assert_eq!(p(&["/wall"]), Command::Saver(saver::Mode::Window));
     }
 }

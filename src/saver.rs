@@ -1,8 +1,9 @@
 //! The screen saver itself. Windows version of AsciiReefView.swift:
 //!
-//!   /s   full screen, one window and one fish per monitor, with music
-//!   /p   inside the little preview box of the Screen Saver Settings dialog
-//!   /w   in an ordinary window, for working on it
+//!   /s          full screen, one window and one fish per monitor, with music
+//!   /p          inside the little preview box of the Screen Saver Settings dialog
+//!   /w          in an ordinary window, for working on it
+//!   /wallpaper  behind the desktop icons, with a tray icon (wallpaper.rs)
 //!
 //! Frames are paced at 30 or 60 per second (the setting) by a high
 //! resolution waitable timer, at 15 and without music on battery.
@@ -44,12 +45,14 @@ use ascii_reef::ReefScene;
 use crate::log;
 use crate::music::Music;
 use crate::settings::Settings;
+use crate::wallpaper::{self, Desktop, Wallpaper};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Full,
     Preview(HWND),
     Window,
+    Wallpaper,
 }
 
 const CLASS: PCWSTR = w!("AsciiReefSaver");
@@ -74,6 +77,9 @@ struct Flags {
     display_off: Cell<bool>,
     on_battery: Cell<bool>,
     tearing_down: Cell<bool>,
+    wallpaper: Cell<bool>,
+    /// a wallpaper window was destroyed from outside (Explorer went away)
+    lost: Cell<bool>,
 }
 
 thread_local! {
@@ -87,6 +93,8 @@ thread_local! {
             display_off: Cell::new(false),
             on_battery: Cell::new(false),
             tearing_down: Cell::new(false),
+            wallpaper: Cell::new(false),
+            lost: Cell::new(false),
         }
     };
 }
@@ -99,9 +107,37 @@ fn grace(d: Duration) {
     FLAGS.with(|f| f.grace_until.set(Some(Instant::now() + d)));
 }
 
-fn quit(why: &str) {
+pub(crate) fn quit(why: &str) {
     log::info(format!("closing: {why}"));
     unsafe { PostQuitMessage(0) };
+}
+
+/// Display changes and power notifications, for the saver's windows and the
+/// wallpaper's tray window alike.
+pub(crate) unsafe fn shared_message(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    match msg {
+        WM_DISPLAYCHANGE => {
+            FLAGS.with(|f| f.display_changed.set(true));
+            None
+        }
+        WM_POWERBROADCAST if wp.0 == PBT_POWERSETTINGCHANGE as usize => {
+            let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
+            if s.DataLength >= 4 {
+                let value = std::ptr::read_unaligned(s.Data.as_ptr() as *const u32);
+                if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    // 0 off, 1 on, 2 dimmed
+                    FLAGS.with(|f| f.display_off.set(value == 0));
+                    log::info(format!("display state {value}"));
+                } else if s.PowerSetting == GUID_ACDC_POWER_SOURCE {
+                    // 0 AC, 1 battery, 2 a UPS or another short-term source
+                    FLAGS.with(|f| f.on_battery.set(value != 0));
+                    log::info(format!("power source {value}"));
+                }
+            }
+            Some(LRESULT(1))
+        }
+        _ => None,
+    }
 }
 
 fn cursor() -> Option<POINT> {
@@ -153,35 +189,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
-        WM_DISPLAYCHANGE => FLAGS.with(|f| f.display_changed.set(true)),
-        WM_POWERBROADCAST if wp.0 == PBT_POWERSETTINGCHANGE as usize => {
-            let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
-            if s.DataLength >= 4 {
-                let value = std::ptr::read_unaligned(s.Data.as_ptr() as *const u32);
-                if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
-                    // 0 off, 1 on, 2 dimmed
-                    FLAGS.with(|f| f.display_off.set(value == 0));
-                    log::info(format!("display state {value}"));
-                } else if s.PowerSetting == GUID_ACDC_POWER_SOURCE {
-                    // 0 AC, 1 battery, 2 a UPS or another short-term source
-                    FLAGS.with(|f| f.on_battery.set(value != 0));
-                    log::info(format!("power source {value}"));
-                }
-            }
-            return LRESULT(1);
-        }
         WM_CLOSE => {
-            quit("window closed");
+            // a wallpaper window closes only with the program (the tray's Quit)
+            if !FLAGS.with(|f| f.wallpaper.get()) {
+                quit("window closed");
+            }
             return LRESULT(0);
         }
         WM_DESTROY => {
             if !FLAGS.with(|f| f.tearing_down.get()) {
-                // the preview box went away, or the window was destroyed
-                quit("window destroyed");
+                if FLAGS.with(|f| f.wallpaper.get()) {
+                    // Explorer's desktop went away with it; attach again
+                    FLAGS.with(|f| f.lost.set(true));
+                } else {
+                    // the preview box went away, or the window was destroyed
+                    quit("window destroyed");
+                }
             }
             return LRESULT(0);
         }
         _ => {}
+    }
+    if let Some(r) = shared_message(msg, wp, lp) {
+        return r;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
@@ -281,11 +311,26 @@ struct View {
     grid: Grid,
     scene: Option<ReefScene>,
     frames: u64,
+    /// the monitor's DPI when the window can't tell (0: ask the window)
+    dpi: u32,
+    /// the monitor, in screen coordinates (wallpaper)
+    screen: RECT,
+    /// hidden behind a maximized or full-screen window, so not drawn
+    covered: bool,
 }
 
 impl View {
     fn new(hwnd: HWND) -> View {
-        View { hwnd, target: None, grid: Grid::new(), scene: None, frames: 0 }
+        View {
+            hwnd,
+            target: None,
+            grid: Grid::new(),
+            scene: None,
+            frames: 0,
+            dpi: 0,
+            screen: RECT::default(),
+            covered: false,
+        }
     }
 }
 
@@ -300,6 +345,7 @@ struct App {
     battery_forced: bool,
     power: Vec<HPOWERNOTIFY>,
     seeds: u64,
+    wall: Option<Wallpaper>,
 }
 
 fn monitor_rects() -> Vec<RECT> {
@@ -316,6 +362,10 @@ fn monitor_rects() -> Vec<RECT> {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut rects as *mut Vec<RECT> as isize));
     }
     rects
+}
+
+fn window_alive(h: HWND) -> bool {
+    unsafe { IsWindow(Some(h)) }.as_bool()
 }
 
 fn dark_title(hwnd: HWND) {
@@ -418,11 +468,14 @@ impl App {
                 }
                 self.views.push(View::new(hwnd));
             }
+            Mode::Wallpaper => self.attach(hinst),
         }
         if self.power.is_empty() {
-            if let Some(v) = self.views.first() {
-                let h = HANDLE(v.hwnd.0);
-                let display = (self.mode == Mode::Full).then_some(&GUID_CONSOLE_DISPLAY_STATE);
+            // the wallpaper's windows come and go with Explorer; its tray window stays
+            let owner = self.wall.as_ref().map(|w| w.tray).or(self.views.first().map(|v| v.hwnd));
+            if let Some(owner) = owner {
+                let h = HANDLE(owner.0);
+                let display = matches!(self.mode, Mode::Full | Mode::Wallpaper).then_some(&GUID_CONSOLE_DISPLAY_STATE);
                 let source = (!self.battery_forced).then_some(&GUID_ACDC_POWER_SOURCE);
                 for guid in [display, source].into_iter().flatten() {
                     match unsafe { RegisterPowerSettingNotification(h, guid, DEVICE_NOTIFY_WINDOW_HANDLE) } {
@@ -436,12 +489,16 @@ impl App {
     }
 
     fn destroy_windows(&mut self) {
-        FLAGS.with(|f| f.tearing_down.set(true));
         for p in self.power.drain(..) {
             unsafe {
                 let _ = UnregisterPowerSettingNotification(p);
             }
         }
+        self.drop_views();
+    }
+
+    fn drop_views(&mut self) {
+        FLAGS.with(|f| f.tearing_down.set(true));
         for v in self.views.drain(..) {
             drop(v.target);
             unsafe {
@@ -449,6 +506,118 @@ impl App {
             }
         }
         FLAGS.with(|f| f.tearing_down.set(false));
+    }
+
+    /// Wallpaper: a window behind the desktop icons on every monitor. Without
+    /// Explorer's desktop there are no windows, and the loop tries again.
+    fn attach(&mut self, hinst: HINSTANCE) {
+        let Some(wall) = &mut self.wall else { return };
+        let Some(desk) = Desktop::find() else { return };
+        // work in Explorer's DPI mode, as the preview does in the dialog's
+        unsafe {
+            SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(desk.parent()));
+        }
+        let rects = monitor_rects();
+        // a window create_view destroys itself after a failure isn't a lost desktop
+        FLAGS.with(|f| f.tearing_down.set(true));
+        for r in &rects {
+            match desk.create_view(hinst, CLASS, *r) {
+                Ok(hwnd) => {
+                    let mut v = View::new(hwnd);
+                    v.dpi = wallpaper::monitor_dpi(r);
+                    v.screen = *r;
+                    self.views.push(v);
+                }
+                Err(e) => log::warn(format!("cannot put a window behind the icons on {r:?}: {e}")),
+            }
+        }
+        FLAGS.with(|f| f.tearing_down.set(false));
+        log::info(format!(
+            "wallpaper ({:?} desktop) on {} of {} monitor(s): {:?}",
+            desk.layout,
+            self.views.len(),
+            rects.len(),
+            rects
+        ));
+        if self.views.len() < rects.len() {
+            wall.retry.failed(Instant::now());
+            log::info(format!("trying the missing monitors again in {} s", wall.retry.wait().as_secs()));
+        } else {
+            wall.retry.succeeded();
+        }
+        wall.ever_attached |= !self.views.is_empty();
+        wall.desktop = Some(desk);
+    }
+
+    fn detach(&mut self) {
+        let frames: Vec<u64> = self.views.iter().map(|v| v.frames).collect();
+        self.drop_views();
+        if let Some(d) = self.wall.as_mut().and_then(|w| w.desktop.take()) {
+            d.detached();
+            log::info(format!("detached after frames per window {frames:?}"));
+        }
+    }
+
+    /// Nothing to draw: no desktop, paused, locked, the displays off, or every monitor covered.
+    fn wallpaper_idle(&self) -> bool {
+        self.views.is_empty()
+            || wallpaper::paused()
+            || FLAGS.with(|f| f.display_off.get())
+            || self.views.iter().all(|v| v.covered)
+    }
+
+    /// The wallpaper's housekeeping: settings changes, Explorer restarts,
+    /// display changes and covered monitors. Returns the frame rate to use.
+    fn wallpaper_tick(&mut self, hinst: HINSTANCE, battery: bool) -> u32 {
+        let now = Instant::now();
+        let Some(wall) = &mut self.wall else { return frame_rate(self.settings.frame_rate, false, battery) };
+        if wall.settings_changed() {
+            let s = Settings::load();
+            if s != self.settings {
+                log::info(format!("settings changed: {s:?}"));
+                self.settings = s;
+            }
+        }
+        let due = wallpaper::take_check_now() | (now >= wall.next_check);
+        let gone = due && !(wall.desktop.is_some_and(|d| d.alive()) && self.views.iter().all(|v| window_alive(v.hwnd)));
+        let retry = due && !gone && wall.retry.due(now);
+        let told = FLAGS.with(|f| f.lost.replace(false) | f.display_changed.replace(false));
+        if told || gone || retry {
+            let had = !self.views.is_empty();
+            if told {
+                log::info("the desktop changed; attaching again");
+            } else if retry {
+                log::info("some monitors have no window; attaching again");
+            }
+            self.detach();
+            self.attach(hinst);
+            if had && self.views.is_empty() {
+                log::info("waiting for Explorer's desktop");
+            }
+        }
+        if due {
+            let monitors: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
+            let covered = if monitors.is_empty() { Vec::new() } else { wallpaper::covered(&monitors) };
+            for (i, (v, c)) in self.views.iter_mut().zip(covered).enumerate() {
+                if v.covered != c {
+                    log::info(format!("monitor {i} {}", if c { "covered; not drawing it" } else { "uncovered" }));
+                    v.covered = c;
+                }
+                // a new scale in Display settings comes without a display change
+                let dpi = wallpaper::monitor_dpi(&v.screen);
+                if dpi != 0 && dpi != v.dpi {
+                    log::info(format!("monitor {i} DPI {} -> {dpi}", v.dpi));
+                    v.dpi = dpi;
+                }
+            }
+            let wall = self.wall.as_mut().expect("wallpaper");
+            if let Some(d) = &wall.desktop {
+                d.keep_order();
+            }
+            wall.keep_icon();
+            wall.schedule_check(now);
+        }
+        frame_rate(self.settings.frame_rate, false, battery)
     }
 
     fn hide_windows(&self) {
@@ -464,6 +633,9 @@ impl App {
     fn frame(&mut self, step: f32, steps: u32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
         for v in &mut self.views {
+            if v.covered {
+                continue;
+            }
             let mut rc = RECT::default();
             if unsafe { GetClientRect(v.hwnd, &mut rc) }.is_err() {
                 continue;
@@ -487,7 +659,7 @@ impl App {
                     }
                 }
             }
-            let dpi = unsafe { GetDpiForWindow(v.hwnd) };
+            let dpi = if v.dpi != 0 { v.dpi } else { unsafe { GetDpiForWindow(v.hwnd) } };
             let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
             let size = self.settings.char_size as f64 / 100.0;
             let resized = match v.grid.layout(&self.gpu, w, h, scale, size) {
@@ -580,17 +752,35 @@ fn register_class() -> Result<()> {
     Ok(())
 }
 
+/// A start-up failure: logged, and shown when the user started the wallpaper.
+fn fatal(mode: Mode, text: String) -> i32 {
+    log::error(&text);
+    if mode == Mode::Wallpaper {
+        crate::message_box(&format!("ASCII Reef can't start the wallpaper.\n\n{text}"));
+    }
+    1
+}
+
 pub fn run(mode: Mode) -> i32 {
     let full = mode == Mode::Full;
+    let wallpaper = mode == Mode::Wallpaper;
     FLAGS.with(|f| {
         f.full.set(full);
         f.window.set(mode == Mode::Window);
+        f.wallpaper.set(wallpaper);
     });
 
-    if full {
-        // the system can start a second copy; one is enough
-        let m = unsafe { CreateMutexW(None, false, w!("Local\\AsciiReef.Saver")) };
-        if m.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    if full || wallpaper {
+        // the system can start a second screen saver, and a second wallpaper
+        // would draw over the first; one is enough
+        let name = if full { w!("Local\\AsciiReef.Saver") } else { w!("Local\\AsciiReef.Wallpaper") };
+        let m = unsafe { CreateMutexW(None, false, name) };
+        let running = match &m {
+            Ok(_) => (unsafe { GetLastError() }) == ERROR_ALREADY_EXISTS,
+            // made by a copy running as administrator: this one may not open it
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        if running {
             log::info("already running");
             return 0;
         }
@@ -610,10 +800,7 @@ pub fn run(mode: Mode) -> i32 {
     let force_warp = std::env::var_os("ASCIIREEF_WARP").is_some();
     let gpu = match Gpu::new(force_warp) {
         Ok(g) => g,
-        Err(e) => {
-            log::error(format!("no Direct3D 11 device: {e}"));
-            return 1;
-        }
+        Err(e) => return fatal(mode, format!("no Direct3D 11 device: {e}")),
     };
     log::info(format!(
         "start {:?}, {} ({}), settings {:?}, version {}",
@@ -624,8 +811,7 @@ pub fn run(mode: Mode) -> i32 {
         ascii_reef::VERSION
     ));
     if let Err(e) = register_class() {
-        log::error(format!("RegisterClassEx failed: {e}"));
-        return 1;
+        return fatal(mode, format!("RegisterClassEx failed: {e}"));
     }
     if full {
         FLAGS.with(|f| f.origin.set(cursor()));
@@ -639,19 +825,35 @@ pub fn run(mode: Mode) -> i32 {
         views: Vec::new(),
         settings,
         music: None,
-        music_wanted: settings.music && !matches!(mode, Mode::Preview(_)),
+        // a wallpaper that plays music all day would be too much
+        music_wanted: settings.music && matches!(mode, Mode::Full | Mode::Window),
         battery_forced: battery_forced.is_some(),
         power: Vec::new(),
         seeds: 0,
+        wall: None,
+    };
+    if wallpaper {
+        match Wallpaper::start() {
+            Ok(w) => app.wall = Some(w),
+            Err(e) => return fatal(mode, format!("cannot make the tray icon's window: {e}")),
+        }
+    }
+    let close = |mut app: App| {
+        app.destroy_windows();
+        if let Some(w) = app.wall.take() {
+            w.end();
+        }
     };
     if let Err(e) = app.create_windows() {
-        log::error(format!("cannot create the window: {e}"));
-        app.destroy_windows();
-        return 1;
+        close(app);
+        return fatal(mode, format!("cannot create the window: {e}"));
     }
     if app.views.is_empty() {
-        log::error("no monitors to draw on");
-        return 1;
+        if !wallpaper {
+            log::error("no monitors to draw on");
+            return 1;
+        }
+        log::info("no Explorer desktop to draw on yet; trying again every second");
     }
 
     let timer = unsafe {
@@ -661,12 +863,12 @@ pub fn run(mode: Mode) -> i32 {
     let timer = match timer {
         Ok(t) => t,
         Err(e) => {
-            log::error(format!("no timer: {e}"));
-            app.destroy_windows();
-            return 1;
+            close(app);
+            return fatal(mode, format!("no timer: {e}"));
         }
     };
 
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None) }.map(Into::into).unwrap_or_default();
     let preview = matches!(mode, Mode::Preview(_));
     let mut battery = FLAGS.with(|f| f.on_battery.get());
     let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, battery), Instant::now());
@@ -674,14 +876,23 @@ pub fn run(mode: Mode) -> i32 {
     let started = Instant::now();
     let mut code = 0;
     let mut msg = MSG::default();
+    // wallpaper: nothing to draw, so wake up only for the next look around
+    let mut idle = false;
     'run: loop {
-        let wait = pacer.next().saturating_duration_since(Instant::now());
+        let next = match &app.wall {
+            Some(w) if idle => w.next_check,
+            _ => pacer.next(),
+        };
+        let wait = next.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             // negative: relative, in 100 ns units
             let due = -((wait.as_nanos() / 100) as i64).max(1);
+            let settings_event = app.wall.as_ref().and_then(|w| w.settings_event());
+            let handles = [timer, settings_event.unwrap_or_default()];
+            let count = if settings_event.is_some() { 2 } else { 1 };
             unsafe {
                 let _ = SetWaitableTimer(timer, &due, 0, None, None, false);
-                MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MsgWaitForMultipleObjectsEx(Some(&handles[..count]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -724,6 +935,29 @@ pub fn run(mode: Mode) -> i32 {
                 pacer.fps
             ));
         }
+        if wallpaper {
+            let fps = app.wallpaper_tick(hinst, battery);
+            if app.wall.as_ref().is_some_and(|w| w.gave_up()) {
+                code = fatal(
+                    mode,
+                    "There's no Windows desktop to draw on. The wallpaper needs Explorer as the shell.".into(),
+                );
+                break 'run;
+            }
+            if app.wallpaper_idle() {
+                if !idle {
+                    log::info("nothing to draw; waiting");
+                    idle = true;
+                }
+                continue;
+            }
+            if idle || fps != pacer.fps {
+                log::info(format!("drawing at {fps} frames per second"));
+                idle = false;
+                pacer = Pacer::new(fps, Instant::now());
+                continue;
+            }
+        }
         let now = Instant::now();
         if now < pacer.next() {
             continue;
@@ -755,7 +989,9 @@ pub fn run(mode: Mode) -> i32 {
         log::info(format!("music at {:.1} s, playing {}", m.position(), m.is_playing()));
         m.fade_out(0.4);
     }
-    app.destroy_windows();
+    // the desktop's own wallpaper shows again
+    app.detach();
+    close(app);
     unsafe {
         let _ = CloseHandle(timer);
     }

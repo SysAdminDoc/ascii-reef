@@ -20,11 +20,11 @@ Nothing in it is a video. The fish and the anemone are simulated every frame, dr
 
 ## Install
 
-Download `AsciiReef-Setup-1.0.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
+Download `AsciiReef-Setup-1.0.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
 
 You can skip the installer, too. Download `AsciiReef.scr` from the same release (`AsciiReef-arm64.scr` on a Snapdragon or other ARM PC), right-click it and choose **Install**.
 
-It needs 64-bit Windows 10 or 11 on an Intel, AMD or ARM processor. The installer picks the native build for your PC. To remove it, uninstall **ASCII Reef screen saver** in **Settings → Apps → Installed apps**. If it was your screen saver, Windows goes back to having none.
+It needs 64-bit Windows 10 or 11 on an Intel, AMD or ARM processor. The installer picks the native build for your PC. To remove it, uninstall **ASCII Reef** in **Settings → Apps → Installed apps**. If it was your screen saver, Windows goes back to having none. A running wallpaper closes, and it won't start with Windows anymore.
 
 ## Turn it on
 
@@ -45,9 +45,22 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play ambient music on, volume at 60 percent, Show the status line on, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">
 </p>
 
-They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape).
+They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape).
 
 On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` keeps your settings on battery too.
+
+## Live wallpaper
+
+The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. It never plays music. A monitor that a maximized or full-screen window covers stops drawing until you can see it again. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
+
+Right-click its tray icon for these:
+
+- **Pause** freezes the picture where it is.
+- **Settings...** opens the same settings as the screen saver.
+- **Start with Windows** brings it back each time you sign in. You can also turn that off on Task Manager's **Startup apps** page. It's grayed out when the wallpaper runs from `AsciiReef.scr`, because Windows always starts a `.scr` file as a screen saver and drops anything after its name.
+- **Quit**.
+
+If Explorer restarts, the wallpaper waits for the new desktop and carries on.
 
 ## How it works
 
@@ -63,6 +76,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | `src/scene.rs` | Light shafts, sand, drifting specks, bubbles and sea fans, plus the step that turns shaded cells into characters. |
 | `src/gpu.rs`, `src/shader.hlsl` | One full-screen Direct3D 11 pass that looks each pixel up in a DirectWrite glyph atlas (`src/atlas.rs`) and adds a soft glow. A phosphor color is applied there too. |
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
+| `src/wallpaper.rs` | The live wallpaper. It finds the window behind the desktop icons, runs the tray icon and Start with Windows, and notices covered monitors. |
 | `src/config.rs` | The settings window. |
 
 A frame of the simulation takes about 1 ms of CPU. At the 50% character size there are up to four times as many cells, and it takes about 2.5 ms.
@@ -88,6 +102,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /s` | full screen, the way Windows starts it |
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
+| `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
 | `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green` and `--char-size 150` match the options |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
@@ -101,6 +116,8 @@ ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the 
 ## Credits
 
 ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows. The look follows the ASCII aquarium clips posted by @ascii.lab.
+
+The live wallpaper gets behind the desktop icons the way Gerald Degeneve described in [Draw Behind Desktop Icons in Windows 8+](https://www.codeproject.com/Articles/856020/Draw-Behind-Desktop-Icons-in-Windows-plus) and the way [Lively Wallpaper](https://github.com/rocksdanister/lively) does it on Windows 11 24H2. Its dark tray menu uses the uxtheme calls written up in [ysc3839/win32-darkmode](https://github.com/ysc3839/win32-darkmode).
 
 ## License
 

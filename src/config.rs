@@ -32,7 +32,7 @@ use ascii_reef::gpu::Theme;
 use crate::log;
 use crate::settings::{char_size_from, Settings, CHAR_SIZES, FRAME_RATES};
 
-const CLASS: PCWSTR = w!("AsciiReefSettings");
+pub(crate) const CLASS: PCWSTR = w!("AsciiReefSettings");
 
 // layout, in device independent pixels
 const W: f32 = 440.0;

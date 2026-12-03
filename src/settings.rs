@@ -10,7 +10,7 @@ use windows::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD,
 };
 
-const KEY: PCWSTR = w!("Software\\AsciiReef");
+pub(crate) const KEY: PCWSTR = w!("Software\\AsciiReef");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
