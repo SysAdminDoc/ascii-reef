@@ -1,0 +1,71 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Builds ASCII Reef for Windows: dist\AsciiReef.scr and dist\AsciiReef-Setup-<version>.exe.
+
+.DESCRIPTION
+    Release build with cargo, then the installer with Inno Setup 6 (ISCC).
+    Old files in dist\ are deleted first. Pass -NoInstaller to stop after the
+    .scr. Set ISCC to the compiler's path if it isn't in a standard place.
+#>
+param(
+    [switch]$NoInstaller
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$dist = Join-Path $root 'dist'
+
+function Invoke-Native {
+    # cargo and ISCC report progress on stderr; only the exit code matters
+    $exe = $args[0]
+    $rest = @($args | Select-Object -Skip 1)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $exe @rest
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    if ($code -ne 0) { throw "$exe exited with $code" }
+}
+
+$cargoToml = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
+if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'No version in Cargo.toml' }
+$version = $Matches[1]
+Write-Host "ASCII Reef $version"
+
+if (Test-Path -LiteralPath $dist) {
+    Get-ChildItem -LiteralPath $dist -File | Remove-Item -Force
+} else {
+    New-Item -ItemType Directory -Path $dist | Out-Null
+}
+
+Push-Location $root
+try {
+    Invoke-Native cargo build --release --locked --bin AsciiReef
+} finally {
+    Pop-Location
+}
+
+$scr = Join-Path $dist 'AsciiReef.scr'
+Copy-Item -LiteralPath (Join-Path $root 'target\release\AsciiReef.exe') -Destination $scr
+Write-Host "built $scr"
+
+if (-not $NoInstaller) {
+    $candidates = @(
+        $env:ISCC,
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    $iscc = @($candidates)[0]
+    if (-not $iscc) {
+        throw 'Inno Setup 6 not found. Install it (winget install JRSoftware.InnoSetup) or set ISCC to ISCC.exe.'
+    }
+    Invoke-Native $iscc /Q "/DAppVersion=$version" "/O$dist" (Join-Path $root 'installer\AsciiReef.iss')
+    Write-Host "built $(Join-Path $dist "AsciiReef-Setup-$version.exe")"
+}
+
+Get-ChildItem -LiteralPath $dist -File | ForEach-Object {
+    $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    '{0}  {1}  ({2:N0} bytes)' -f $hash, $_.Name, $_.Length
+}
