@@ -1,12 +1,14 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Builds ASCII Reef for Windows: dist\AsciiReef.scr and dist\AsciiReef-Setup-<version>.exe.
+    Builds ASCII Reef for Windows: dist\AsciiReef.scr (x64),
+    dist\AsciiReef-arm64.scr and dist\AsciiReef-Setup-<version>.exe.
 
 .DESCRIPTION
-    Release build with cargo, then the installer with Inno Setup 6 (ISCC).
-    Old files in dist\ are deleted first. Pass -NoInstaller to stop after the
-    .scr. Set ISCC to the compiler's path if it isn't in a standard place.
+    Release builds with cargo for x64 and ARM64, then the installer with
+    Inno Setup 6 (ISCC). Old files in dist\ are deleted first. Pass
+    -NoInstaller to stop after the .scr files. Set ISCC to the compiler's
+    path if it isn't in a standard place.
 #>
 param(
     [switch]$NoInstaller
@@ -39,16 +41,40 @@ if (Test-Path -LiteralPath $dist) {
     New-Item -ItemType Directory -Path $dist | Out-Null
 }
 
+# x64, and native ARM64 for Snapdragon PCs (which would otherwise run the
+# x64 file under emulation). The installer picks the right one.
+$targets = @(
+    @{ Triple = 'x86_64-pc-windows-msvc'; File = 'AsciiReef.scr' },
+    @{ Triple = 'aarch64-pc-windows-msvc'; File = 'AsciiReef-arm64.scr' }
+)
+$installed = @(& rustup target list --installed)
+foreach ($t in $targets) {
+    if ($installed -notcontains $t.Triple) {
+        throw "The Rust target $($t.Triple) is missing. Add it with: rustup target add $($t.Triple)"
+    }
+}
+
 Push-Location $root
 try {
-    Invoke-Native cargo build --release --locked --bin AsciiReef
+    foreach ($t in $targets) {
+        try {
+            Invoke-Native cargo build --release --locked --bin AsciiReef --target $t.Triple
+        } catch {
+            if ($t.Triple -like 'aarch64*') {
+                throw "$_. The ARM64 build also needs the MSVC ARM64 build tools (Visual Studio Installer, Individual components: MSVC Build Tools for ARM64)."
+            }
+            throw
+        }
+    }
 } finally {
     Pop-Location
 }
 
-$scr = Join-Path $dist 'AsciiReef.scr'
-Copy-Item -LiteralPath (Join-Path $root 'target\release\AsciiReef.exe') -Destination $scr
-Write-Host "built $scr"
+foreach ($t in $targets) {
+    $scr = Join-Path $dist $t.File
+    Copy-Item -LiteralPath (Join-Path $root "target\$($t.Triple)\release\AsciiReef.exe") -Destination $scr
+    Write-Host "built $scr"
+}
 
 if (-not $NoInstaller) {
     $candidates = @(

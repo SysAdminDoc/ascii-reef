@@ -1,7 +1,7 @@
 ; ASCII Reef installer.
 ; build.ps1 compiles this after the release build:
 ;   ISCC /DAppVersion=1.0.0 /O..\dist installer\AsciiReef.iss
-; It expects dist\AsciiReef.scr next to it.
+; It expects dist\AsciiReef.scr (x64) and dist\AsciiReef-arm64.scr.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -22,8 +22,9 @@ VersionInfoProductName=ASCII Reef
 VersionInfoDescription=ASCII Reef screen saver setup
 ; Windows looks for screen savers in System32, so this needs admin rights.
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; x64 PCs, and ARM64 PCs, which get their own native build
+ArchitecturesAllowed=x64compatible or arm64
+ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0
 ; There's nothing to choose: one file goes into System32.
 CreateAppDir=no
@@ -47,7 +48,8 @@ UsedUserAreasWarning=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "..\dist\AsciiReef.scr"; DestDir: "{sys}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "..\dist\AsciiReef.scr"; DestDir: "{sys}"; Flags: ignoreversion restartreplace uninsrestartdelete; Check: not IsArm64
+Source: "..\dist\AsciiReef-arm64.scr"; DestDir: "{sys}"; DestName: "AsciiReef.scr"; Flags: ignoreversion restartreplace uninsrestartdelete; Check: IsArm64
 
 [Registry]
 ; removes the settings on uninstall; never creates the key

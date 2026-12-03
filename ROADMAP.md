@@ -1,9 +1,5 @@
 # Roadmap
 
-## Native ARM64 build
-
-Snapdragon laptops run the x64 `.scr` under emulation today. `.cargo/config.toml` already has the static CRT setting for `aarch64-pc-windows-msvc`, so `build.ps1` can build both targets, and the installer can pick the right file with `Check: IsArm64`. It needs a run on real ARM64 hardware before it ships.
-
 ## Frame rate option
 
 The frame loop is fixed at 30 fps, but the simulation steps by elapsed time, so 60 fps (or the monitor's refresh rate) only needs a setting and a timer change. High refresh displays would get smoother motion. The parity test uses fixed steps and won't notice.
@@ -23,3 +19,7 @@ Color themes (today's reef colors, green phosphor, amber, plain white) and a cha
 ## Lighter README demo
 
 `docs/demo.gif` is 5.4 MB. Fewer colors or a shorter clip would make the README load faster on slow connections.
+
+## Uninstall can leave the screen saver setting behind
+
+Screen Saver Settings saves the chosen file as an 8.3 short path (`...\ASCIIR~1.SCR`), but the uninstaller only clears `SCRNSAVE.EXE` when the file name reads `AsciiReef.scr`. So uninstalling can leave Windows pointing at a file that's gone. The check should also compare against `GetShortName` of the installed file.

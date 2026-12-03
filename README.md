@@ -7,7 +7,7 @@
 
 ![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-orange)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
 
 A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the way characters are picked and the music are all a0s's design.
@@ -22,9 +22,9 @@ Nothing in it is a video. The fish and the anemone are simulated every frame, dr
 
 Download `AsciiReef-Setup-1.0.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
 
-You can skip the installer, too. Download `AsciiReef.scr` from the same release, right-click it and choose **Install**.
+You can skip the installer, too. Download `AsciiReef.scr` from the same release (`AsciiReef-arm64.scr` on a Snapdragon or other ARM PC), right-click it and choose **Install**.
 
-It needs 64-bit Windows 10 or 11. To remove it, uninstall **ASCII Reef screen saver** in **Settings → Apps → Installed apps**. If it was your screen saver, Windows goes back to having none.
+It needs 64-bit Windows 10 or 11 on an Intel, AMD or ARM processor. The installer picks the native build for your PC. To remove it, uninstall **ASCII Reef screen saver** in **Settings → Apps → Installed apps**. If it was your screen saver, Windows goes back to having none.
 
 ## Turn it on
 
@@ -70,13 +70,13 @@ A frame of the simulation takes about 1 ms of CPU.
 
 ## Build
 
-You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) as well.
+You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The ARM64 build needs `rustup target add aarch64-pc-windows-msvc` and the MSVC ARM64 build tools, which the Visual Studio Installer lists under Individual components. The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) as well.
 
 ```powershell
 .\build.ps1
 ```
 
-That leaves `AsciiReef.scr` and `AsciiReef-Setup-1.0.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr`.
+That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.0.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr` files.
 
 | Command | Result |
 | --- | --- |
