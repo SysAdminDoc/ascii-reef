@@ -689,7 +689,9 @@ impl Ui {
                     self.focus = item;
                     self.pressed = Some(item);
                     unsafe { SetCapture(self.hwnd) };
-                    if self.slider(item).is_some() {
+                    // on the track or its knob; a click on the label or the
+                    // value only focuses the row
+                    if self.slider(item).is_some() && (TRACK_L - 12.0..=TRACK_R + 12.0).contains(&x) {
                         self.dragging = Some(item);
                         self.slider_at(item, x);
                     }

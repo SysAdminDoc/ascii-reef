@@ -39,7 +39,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995` readout in the top left corner.
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
-- **Character size.** At 100% about 60 rows of text fill any screen. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor.
+- **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. Characters never get narrower than 4 pixels, so on a small screen the lowest settings can look the same.
 
 <p align="center">
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play ambient music on, volume at 60 percent, Show the status line on, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">
@@ -65,7 +65,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
 | `src/config.rs` | The settings window. |
 
-A frame of the simulation takes about 1 ms of CPU. At the 50% character size there are four times as many cells, and it takes about 2.5 ms.
+A frame of the simulation takes about 1 ms of CPU. At the 50% character size there are up to four times as many cells, and it takes about 2.5 ms.
 
 ## The music
 

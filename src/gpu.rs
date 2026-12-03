@@ -273,6 +273,20 @@ impl Gpu {
     }
 }
 
+/// The cell width in pixels for a target of `w` by `h` pixels at display
+/// scale `scale` and character size `size` (0.5 to 2.0); cells are twice as
+/// tall. About 110 columns and 60 rows at the usual size, whichever asks for
+/// smaller cells, and never under 4 pixels. That floor grows with a bigger
+/// character size, so the preview box, which is always at the floor, still
+/// shows bigger characters.
+pub fn cell_width(w: u32, h: u32, scale: f64, size: f64) -> u32 {
+    let s = scale.max(1.0);
+    let (w_pt, h_pt) = (w as f64 / s, h as f64 / s);
+    let cw_pt = (w_pt / 110.0).min(h_pt / 60.0 / 2.0);
+    let least = (4.0 * size.max(1.0)).round() as u32;
+    ((cw_pt * s * size).round() as u32).max(least)
+}
+
 /// The character grid for one target: cell size, layout and the textures
 /// that go with them.
 pub struct Grid {
@@ -340,12 +354,8 @@ impl Grid {
         self.target_w = w;
         self.target_h = h;
         self.size = size;
-        let s = scale.max(1.0);
         let (wf, hf) = (w as f64, h as f64);
-        let (w_pt, h_pt) = (wf / s, hf / s);
-        // at least ~110 columns and ~60 rows, whichever asks for smaller cells
-        let cw_pt = (w_pt / 110.0).min(h_pt / 60.0 / 2.0);
-        let cw = ((cw_pt * s * size).round() as u32).max(4);
+        let cw = cell_width(w, h, scale, size);
         let ch = cw * 2;
         let changed = cw != self.cell_w || self.atlas.is_none();
         self.cell_w = cw;
@@ -550,5 +560,24 @@ impl Offscreen {
             gpu.ctx.Unmap(&self.staging, 0);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_width_follows_the_character_size() {
+        // a 1080p monitor at 96 dpi: 9 px cells at the usual size (214 x 60)
+        assert_eq!(cell_width(1920, 1080, 1.0, 1.0), 9);
+        assert_eq!(cell_width(1920, 1080, 1.0, 2.0), 18);
+        assert_eq!(cell_width(1920, 1080, 1.0, 1.5), 14);
+        // the preview box sits at the 4 px floor, but bigger sizes still show
+        assert_eq!(cell_width(152, 112, 1.0, 1.0), 4);
+        assert_eq!(cell_width(152, 112, 1.0, 0.5), 4);
+        assert_eq!(cell_width(152, 112, 1.0, 1.5), 6);
+        assert_eq!(cell_width(152, 112, 1.0, 2.0), 8);
+        assert_eq!(cell_width(152, 112, 1.25, 2.0), 8);
     }
 }

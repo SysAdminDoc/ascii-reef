@@ -76,7 +76,13 @@ fn main() {
                     exit(2);
                 });
             }
-            "--char-size" => char_size = value().parse().unwrap_or(100),
+            "--char-size" => {
+                let v = value();
+                char_size = v.parse().ok().filter(|n| (50..=200).contains(n)).unwrap_or_else(|| {
+                    eprintln!("--char-size takes a whole percent from 50 to 200, not {v}");
+                    exit(2);
+                });
+            }
             "--video" => {
                 // start,duration,fps: raw BGRA frames on standard output, for ffmpeg
                 let p: Vec<f64> = value().split(',').filter_map(|s| s.parse().ok()).collect();
