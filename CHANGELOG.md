@@ -12,6 +12,7 @@
 - Uninstalling clears the screen saver setting even when Screen Saver Settings saved it as a short path (`ASCIIR~1.SCR`), which it usually does. Before, Windows could be left pointing at the removed file. It does this for every signed-in user, not only the account that approved the uninstall, and it leaves alone an `AsciiReef.scr` you keep in another folder.
 - A native ARM64 build, `AsciiReef-arm64.scr`, for Snapdragon and other ARM PCs, which ran the x64 file under emulation before. The installer picks the right one on its own.
 - The demo GIF at the top of the README is 3.4 MB instead of 5.4 MB, and its finer dithering looks closer to the real thing.
+- The README screenshots are smaller. The reef shot went from 1.7 MB to 1.5 MB without a single pixel changing, and the Settings shot from 20 KB to 6 KB.
 - Every push to GitHub now checks formatting with `cargo fmt`, runs `cargo clippy` with warnings treated as errors and runs the unit tests on Windows.
 
 ## v1.0.0 - 2026-12-03
