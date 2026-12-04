@@ -1,0 +1,141 @@
+# Checks a draft release on a real ARM64 Windows 11 machine before it's
+# published. Nothing is built here: it downloads the draft's own files,
+# checks them against SHA256SUMS, installs silently, runs the screen saver
+# (/s, /p, /c) and the live wallpaper natively, then uninstalls. Logs and
+# screenshots are kept as the run's artifact. Started by hand with the tag.
+name: ARM64 release check
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the draft release to check, for example v1.1.0
+        required: true
+
+permissions:
+  contents: write # draft releases are visible only with write access
+
+jobs:
+  arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      ASCIIREEF_DEBUG: "1"
+    steps:
+      - name: Download the draft release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $all = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          $rel = $all | Where-Object tag_name -eq $env:TAG | Select-Object -First 1
+          if (-not $rel) { throw "no release tagged $env:TAG" }
+          "release '$($rel.name)', draft $($rel.draft), $($rel.assets.Count) assets"
+          New-Item -ItemType Directory dl, out | Out-Null
+          foreach ($a in $rel.assets) {
+            curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' -o "dl/$($a.name)" "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($a.id)"
+            if ($LASTEXITCODE) { throw "download of $($a.name) failed" }
+          }
+          foreach ($line in Get-Content dl/SHA256SUMS) {
+            $hash, $name = $line -split ' \*', 2
+            $got = (Get-FileHash "dl/$name" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $hash) { throw "$name does not match SHA256SUMS" }
+            "$name matches SHA256SUMS"
+          }
+
+      - name: Install, run and uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:TAG.TrimStart('v')
+          $fails = [Collections.Generic.List[string]]::new()
+          function Fail([string] $why) { Write-Host "::error::$why"; $fails.Add($why) }
+          function Machine([string] $path) {
+            $b = [IO.File]::ReadAllBytes($path)
+            '{0:X4}' -f [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4)
+          }
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ProcMachine {
+              [StructLayout(LayoutKind.Sequential)]
+              struct Info { public ushort Machine; public ushort Reserved; public uint Attributes; }
+              [DllImport("kernel32.dll", SetLastError = true)]
+              static extern bool GetProcessInformation(IntPtr process, int infoClass, out Info info, int size);
+              // ProcessMachineTypeInfo (9): AA64 when the process runs natively on ARM64, 8664 under x64 emulation
+              public static string Of(IntPtr process) {
+                  Info i;
+                  if (!GetProcessInformation(process, 9, out i, Marshal.SizeOf(typeof(Info))))
+                      return "error " + Marshal.GetLastWin32Error();
+                  return i.Machine.ToString("X4");
+              }
+          }
+          '@
+          function Shot([string] $name) {
+            try {
+              $r = [Windows.Forms.SystemInformation]::VirtualScreen
+              $bmp = [Drawing.Bitmap]::new($r.Width, $r.Height)
+              $g = [Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+              $bmp.Save("out/$name.png", [Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+            } catch { "screenshot $name failed: $_" }
+          }
+          $log = Join-Path $env:LOCALAPPDATA 'AsciiReef\AsciiReef.log'
+          function Run([string] $name, [string] $exe, [string] $arguments, [int] $seconds, [string[]] $expect) {
+            if (Test-Path $log) { Remove-Item $log }
+            $psi = [Diagnostics.ProcessStartInfo]::new($exe, $arguments)
+            $psi.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($psi)
+            for ($i = 0; $i -lt $seconds * 10; $i++) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+            $m = if ($p.HasExited) { "exited early with $($p.ExitCode)" } else { [ProcMachine]::Of($p.Handle) }
+            "$name process machine: $m"
+            if ($m -ne 'AA64') { Fail "$name is not running as native ARM64 ($m)" }
+            Shot $name
+            if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit(10000) | Out-Null }
+            $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+            Set-Content "out/$name.log" $text
+            Write-Host "::group::$name log"; $text; Write-Host '::endgroup::'
+            foreach ($e in $expect) { if ($text -notmatch $e) { Fail "$name log has no line matching '$e'" } }
+            if ($text -match '\] ERROR |crash:') { Fail "$name logged an error or a crash" }
+          }
+
+          $setup = Get-Item "dl/AsciiReef-Setup-$version.exe"
+          $scr = "$env:WINDIR\System32\AsciiReef.scr"
+          $exe = "$env:ProgramFiles\ASCII Reef\AsciiReef.exe"
+          "downloaded AsciiReef-arm64.scr is $(Machine dl/AsciiReef-arm64.scr), AsciiReef.scr is $(Machine dl/AsciiReef.scr)"
+          if ((Machine dl/AsciiReef-arm64.scr) -ne 'AA64') { Fail 'AsciiReef-arm64.scr is not an ARM64 file' }
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$PWD\out\setup.log" -Wait -PassThru
+          "setup exit $($p.ExitCode)"
+          if ($p.ExitCode) { throw "setup exited $($p.ExitCode)" }
+          try {
+            foreach ($f in $scr, $exe) {
+              $m = Machine $f
+              "$f is $m"
+              if ($m -ne 'AA64') { Fail "the installer put a $m file at $f on an ARM64 PC" }
+            }
+            Run 'saver' $scr '/s' 12 @("version $([regex]::Escape($version))", 'full screen on \d+ monitor', 'scene \d+x\d+ cells')
+            $form = [Windows.Forms.Form]::new()
+            $form.ClientSize = [Drawing.Size]::new(280, 210)
+            $form.Text = 'preview parent'
+            $form.Show()
+            Run 'preview' $scr "/p $($form.Handle.ToInt64())" 6 @('preview in', 'scene \d+x\d+ cells')
+            $form.Close()
+            Run 'settings' $scr '/c' 5 @('settings window: first paint')
+            Run 'wallpaper' $exe '/wallpaper' 12 @("version $([regex]::Escape($version))", 'wallpaper \(\w+ desktop\) on [1-9]', 'scene \d+x\d+ cells')
+          } finally {
+            $u = Start-Process "$env:ProgramFiles\ASCII Reef\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+            for ($i = 0; $i -lt 120 -and ((Test-Path $scr) -or (Test-Path $exe)); $i++) { Start-Sleep -Milliseconds 500 }
+            "uninstall exit $($u.ExitCode); left behind: $((Test-Path $scr) -or (Test-Path $exe))"
+            if ((Test-Path $scr) -or (Test-Path $exe)) { Fail 'the uninstaller left files behind' }
+          }
+          if ($fails.Count) { throw "$($fails.Count) check(s) failed:`n$($fails -join "`n")" }
+          'ARM64 release check: PASS'
+
+      - name: Keep the logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-release-check
+          path: out/
+          if-no-files-found: ignore
