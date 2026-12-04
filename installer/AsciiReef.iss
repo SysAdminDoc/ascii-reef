@@ -1,6 +1,6 @@
 ; ASCII Reef installer.
 ; build.ps1 compiles this after the release build:
-;   ISCC /DAppVersion=1.0.0 /O..\dist installer\AsciiReef.iss
+;   ISCC /DAppVersion=1.1.0 /O..\dist installer\AsciiReef.iss
 ; It expects dist\AsciiReef.scr (x64) and dist\AsciiReef-arm64.scr.
 
 #ifndef AppVersion

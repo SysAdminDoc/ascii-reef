@@ -1,6 +1,6 @@
 [package]
 name = "ascii-reef"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "ASCII Reef: a Windows screen saver with a clownfish and its anemone drawn in text characters"
