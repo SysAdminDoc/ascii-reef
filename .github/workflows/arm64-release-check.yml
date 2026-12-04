@@ -88,7 +88,9 @@ jobs:
               [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
               [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
               [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
-              // Visible, uncloaked top-level windows that cover the whole primary monitor, as "pid|class|title".
+              [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+              public static bool Hide(long hwnd) { return ShowWindow(new IntPtr(hwnd), 0); }
+              // Visible, uncloaked top-level windows that cover the whole primary monitor, as "hwnd|pid|class|title".
               public static List<string> Find(int width, int height) {
                   var found = new List<string>();
                   EnumWindows((hwnd, lparam) => {
@@ -103,26 +105,36 @@ jobs:
                       GetWindowText(hwnd, title, 256);
                       uint processId;
                       GetWindowThreadProcessId(hwnd, out processId);
-                      found.Add(processId + "|" + cls + "|" + title);
+                      found.Add(hwnd.ToInt64() + "|" + processId + "|" + cls + "|" + title);
                       return true;
                   }, IntPtr.Zero);
                   return found;
               }
           }
           '@
-          # A fresh runner session can open on Windows' first sign-in privacy
-          # screen, a full-screen window the wallpaper rightly treats as a
-          # cover. Close whatever covers the desktop, system processes aside.
+          # A fresh runner session opens on Windows' first sign-in privacy
+          # screen: Explorer's full-screen Shell_OOBEProxy window with the
+          # Cloud Experience Host drawing the page. The wallpaper rightly
+          # treats it as a cover and draws nothing, so stop the page's
+          # processes and hide the proxy (Explorer keeps running). Any other
+          # cover is closed unless a system process owns it.
           function Clear-Covers {
             $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
             $keep = 'explorer', 'dwm', 'csrss', 'winlogon', 'pwsh', 'powershell', 'Runner.Worker', 'Runner.Listener', 'AsciiReef'
+            Get-Process WWAHost, CloudExperienceHostBroker, UserOOBEBroker -ErrorAction SilentlyContinue | ForEach-Object {
+              "stopping $($_.ProcessName) ($($_.Id))"
+              Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            }
             for ($round = 0; $round -lt 4; $round++) {
-              $list = @([Covers]::Find($screen.Width, $screen.Height) | Where-Object { ($_ -split '\|', 3)[1] -notmatch '^(Progman|WorkerW|Shell_TrayWnd)$|^AsciiReef' })
+              $list = @([Covers]::Find($screen.Width, $screen.Height) | Where-Object { ($_ -split '\|', 4)[2] -notmatch '^(Progman|WorkerW|Shell_TrayWnd)$|^AsciiReef' })
               if (-not $list.Count) { 'nothing covers the desktop'; return }
               foreach ($w in $list) {
-                $procId, $cls, $title = $w -split '\|', 3
+                $hwnd, $procId, $cls, $title = $w -split '\|', 4
                 $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
-                if ($proc -and $keep -notcontains $proc.ProcessName) {
+                if ($cls -eq 'Shell_OOBEProxy') {
+                  "covering window $cls '$title' belongs to $($proc.ProcessName) ($procId); hiding it"
+                  [Covers]::Hide([long] $hwnd) | Out-Null
+                } elseif ($proc -and $keep -notcontains $proc.ProcessName) {
                   "covering window $cls '$title' belongs to $($proc.ProcessName) ($procId); closing it"
                   Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
                 } else {
