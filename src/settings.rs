@@ -1,6 +1,6 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
 //! The original macOS saver's three options and defaults, plus the frame
-//! rate, the colors and the character size.
+//! rate, the colors, the character size and music on the live wallpaper.
 
 use ascii_reef::gpu::Theme;
 
@@ -14,9 +14,12 @@ pub(crate) const KEY: PCWSTR = w!("Software\\AsciiReef");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    /// play the ambient loop
+    /// play the ambient loop in the screen saver
     pub music: bool,
-    /// 0..=100
+    /// play it on the live wallpaper too; off by default, since the
+    /// wallpaper runs all day
+    pub wallpaper_music: bool,
+    /// 0..=100, for both
     pub volume: u32,
     /// the status line in the top left corner
     pub status_line: bool,
@@ -50,7 +53,15 @@ pub fn frame_rate_from(v: u32) -> u32 {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { music: true, volume: 60, status_line: true, frame_rate: 30, theme: Theme::Reef, char_size: 100 }
+        Settings {
+            music: true,
+            wallpaper_music: false,
+            volume: 60,
+            status_line: true,
+            frame_rate: 30,
+            theme: Theme::Reef,
+            char_size: 100,
+        }
     }
 }
 
@@ -76,6 +87,7 @@ impl Settings {
         let d = Settings::default();
         Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
+            wallpaper_music: read_dword(w!("WallpaperMusic")).map_or(d.wallpaper_music, |v| v != 0),
             volume: read_dword(w!("Volume")).map_or(d.volume, |v| v.min(100)),
             status_line: read_dword(w!("StatusLine")).map_or(d.status_line, |v| v != 0),
             frame_rate: read_dword(w!("FrameRate")).map_or(d.frame_rate, frame_rate_from),
@@ -107,6 +119,7 @@ impl Settings {
         }
         let values = [
             (w!("Music"), self.music as u32),
+            (w!("WallpaperMusic"), self.wallpaper_music as u32),
             (w!("Volume"), self.volume.min(100)),
             (w!("StatusLine"), self.status_line as u32),
             (w!("FrameRate"), frame_rate_from(self.frame_rate)),
@@ -156,5 +169,14 @@ mod tests {
         assert_eq!(Theme::from_index(4), Theme::Reef);
         assert_eq!(Theme::from_index(u32::MAX), Theme::Reef);
         assert_eq!(Settings::default().theme, Theme::Reef);
+    }
+
+    #[test]
+    fn music_defaults() {
+        // the screen saver keeps the original's music on; a wallpaper that
+        // runs all day starts quiet
+        let d = Settings::default();
+        assert!(d.music);
+        assert!(!d.wallpaper_music);
     }
 }

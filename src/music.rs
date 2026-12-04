@@ -209,6 +209,26 @@ impl Music {
         !self.failed && self.playing_since.is_some() && unsafe { !self.engine.IsPaused().as_bool() }
     }
 
+    /// The engine reported an error or wouldn't play; it stays silent.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Still loading (for its first 10 s) or fading in: `tick` wants to be
+    /// called often, even when nothing is drawn.
+    pub fn settling(&self) -> bool {
+        !self.failed
+            && match self.playing_since {
+                None => self.created.elapsed() < Duration::from_secs(10),
+                Some(since) => since.elapsed().as_secs_f64() < FADE_IN,
+            }
+    }
+
+    /// A new volume (0.0..=1.0), reached at the next `tick`.
+    pub fn set_volume(&mut self, volume: f64) {
+        self.target = volume.clamp(0.0, 1.0);
+    }
+
     /// Seconds into the file, for the log.
     pub fn position(&self) -> f64 {
         unsafe { self.engine.GetCurrentTime() }

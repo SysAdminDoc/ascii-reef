@@ -42,7 +42,8 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 6] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size];
+const ROWS: [Item; 7] =
+    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
@@ -62,6 +63,7 @@ const ACCENT_DOWN: u32 = 0xe66c10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
     Music,
+    WallMusic,
     Volume,
     Status,
     Rate,
@@ -70,7 +72,8 @@ enum Item {
     Done,
 }
 
-const ORDER: [Item; 7] = [Item::Music, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size, Item::Done];
+const ORDER: [Item; 8] =
+    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size, Item::Done];
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
@@ -202,7 +205,7 @@ thread_local! {
 
 impl Ui {
     fn enabled(&self, item: Item) -> bool {
-        item != Item::Volume || self.s.music
+        item != Item::Volume || self.s.music || self.s.wallpaper_music
     }
 
     fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
@@ -322,6 +325,10 @@ impl Ui {
                 self.s.music = !self.s.music;
                 self.save();
             }
+            Item::WallMusic => {
+                self.s.wallpaper_music = !self.s.wallpaper_music;
+                self.save();
+            }
             Item::Status => {
                 self.s.status_line = !self.s.status_line;
                 self.save();
@@ -378,7 +385,7 @@ impl Ui {
             VK_SPACE => {
                 self.keys = true;
                 let a = self.activate(self.focus);
-                if self.focus == Item::Music && !self.s.music {
+                if matches!(self.focus, Item::Music | Item::WallMusic) {
                     self.redraw();
                 }
                 return a;
@@ -482,7 +489,8 @@ impl Ui {
 
         // checkboxes
         for (item, label, on) in [
-            (Item::Music, "Play ambient music", self.s.music),
+            (Item::Music, "Play music in the screen saver", self.s.music),
+            (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
             (Item::Status, "Show the status line", self.s.status_line),
         ] {
             let r = row(item);
@@ -744,6 +752,19 @@ impl Ui {
             WM_KEYDOWN => {
                 let a = self.key(VIRTUAL_KEY(wp.0 as u16));
                 Some((LRESULT(0), a))
+            }
+            WM_ACTIVATE => {
+                // the wallpaper's tray menu may have changed a setting while
+                // this window was open; show it, and don't save over it
+                if (wp.0 & 0xffff) as u32 != WA_INACTIVE {
+                    let now = Settings::load();
+                    if now != self.s {
+                        self.s = now;
+                        self.redraw();
+                    }
+                }
+                // the default handling still gives the window the focus
+                None
             }
             WM_CLOSE => Some((LRESULT(0), After::Close)),
             _ => None,

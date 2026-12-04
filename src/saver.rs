@@ -3,7 +3,8 @@
 //!   /s          full screen, one window and one fish per monitor, with music
 //!   /p          inside the little preview box of the Screen Saver Settings dialog
 //!   /w          in an ordinary window, for working on it
-//!   /wallpaper  behind the desktop icons, with a tray icon (wallpaper.rs)
+//!   /wallpaper  behind the desktop icons, with a tray icon (wallpaper.rs),
+//!               and music when its own setting is on
 //!
 //! Frames are paced at 30 or 60 per second (the setting) by a high
 //! resolution waitable timer, at 15 and without music on battery.
@@ -45,7 +46,7 @@ use ascii_reef::ReefScene;
 use crate::log;
 use crate::music::Music;
 use crate::settings::Settings;
-use crate::wallpaper::{self, Desktop, Wallpaper};
+use crate::wallpaper::{self, Desktop, Retry, Wallpaper};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -66,6 +67,34 @@ const BATTERY_FPS: u32 = 15;
 /// slots: a frame that takes a quarter second still moves in real time, with
 /// room to spare for the rounding.
 const MAX_CATCH_UP: f64 = 0.3;
+/// The wallpaper's music tries again this long after it failed (no audio
+/// device, say), then twice as long each time, up to MUSIC_RETRY_MOST.
+const MUSIC_RETRY_FIRST: Duration = Duration::from_secs(10);
+const MUSIC_RETRY_MOST: Duration = Duration::from_secs(600);
+/// How often the idle wallpaper wakes while its music loads or fades in.
+const MUSIC_STEP: Duration = Duration::from_millis(33);
+
+/// Why the wallpaper's music shouldn't play right now, or None when it may.
+/// `busy` is the last look at the screen's reason (something full screen).
+fn music_rest(
+    on: bool,
+    battery: bool,
+    paused: bool,
+    display_off: bool,
+    busy: Option<&'static str>,
+) -> Option<&'static str> {
+    if !on {
+        Some("off in Settings")
+    } else if battery {
+        Some("on battery")
+    } else if paused {
+        Some("the wallpaper is paused, or the session is locked or in the background")
+    } else if display_off {
+        Some("the displays are off")
+    } else {
+        busy
+    }
+}
 
 /// What the window procedure tells the loop.
 struct Flags {
@@ -341,6 +370,12 @@ struct App {
     settings: Settings,
     music: Option<Music>,
     music_wanted: bool,
+    /// wallpaper: why its music should rest, from the last look at the screen
+    busy: Option<&'static str>,
+    /// wallpaper: when to try the music again after it failed
+    music_retry: Retry,
+    /// wallpaper: why the music rests, as last logged
+    music_quiet: Option<&'static str>,
     /// true when `ASCIIREEF_BATTERY` decides, so the power source isn't watched
     battery_forced: bool,
     power: Vec<HPOWERNOTIFY>,
@@ -597,8 +632,9 @@ impl App {
         }
         if due {
             let monitors: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
-            let covered = if monitors.is_empty() { Vec::new() } else { wallpaper::covered(&monitors) };
-            for (i, (v, c)) in self.views.iter_mut().zip(covered).enumerate() {
+            let look = wallpaper::look(&monitors);
+            self.busy = look.busy;
+            for (i, (v, c)) in self.views.iter_mut().zip(look.covered).enumerate() {
                 if v.covered != c {
                     log::info(format!("monitor {i} {}", if c { "covered; not drawing it" } else { "uncovered" }));
                     v.covered = c;
@@ -701,6 +737,46 @@ impl App {
             v.frames += 1;
         }
         true
+    }
+
+    /// The wallpaper's music, every time round the loop: on while Settings
+    /// say so and nothing asks for quiet, faded out when something does,
+    /// tried again later when it fails.
+    fn wallpaper_music(&mut self, battery: bool) {
+        let now = Instant::now();
+        let display_off = FLAGS.with(|f| f.display_off.get());
+        let rest = music_rest(self.settings.wallpaper_music, battery, wallpaper::paused(), display_off, self.busy);
+        if rest != self.music_quiet {
+            if let Some(why) = rest {
+                log::info(format!("music: resting, {why}"));
+            }
+            self.music_quiet = rest;
+        }
+        if rest.is_some() {
+            if let Some(m) = self.music.take() {
+                m.fade_out(0.4);
+            }
+            // a later start shouldn't wait out an old failure
+            self.music_retry.succeeded();
+            return;
+        }
+        if let Some(m) = &mut self.music {
+            if !m.failed() {
+                m.set_volume(self.settings.gain());
+                m.tick();
+                return;
+            }
+            self.music = None;
+        } else if !self.music_retry.waiting(now) {
+            self.music = Music::start(self.settings.gain(), random_u64(0x6d_75_73_69_63));
+            if self.music.is_some() {
+                return;
+            }
+        } else {
+            return;
+        }
+        self.music_retry.failed(now);
+        log::info(format!("music: trying again in {} s", self.music_retry.wait().as_secs()));
     }
 
     fn start_music_if_wanted(&mut self) {
@@ -825,8 +901,11 @@ pub fn run(mode: Mode) -> i32 {
         views: Vec::new(),
         settings,
         music: None,
-        // a wallpaper that plays music all day would be too much
+        // the wallpaper has its own setting and wallpaper_music decides
         music_wanted: settings.music && matches!(mode, Mode::Full | Mode::Window),
+        busy: None,
+        music_retry: Retry::new(MUSIC_RETRY_FIRST, MUSIC_RETRY_MOST),
+        music_quiet: None,
         battery_forced: battery_forced.is_some(),
         power: Vec::new(),
         seeds: 0,
@@ -879,8 +958,10 @@ pub fn run(mode: Mode) -> i32 {
     // wallpaper: nothing to draw, so wake up only for the next look around
     let mut idle = false;
     'run: loop {
-        let next = match &app.wall {
-            Some(w) if idle => w.next_check,
+        let next = match (&app.wall, &app.music) {
+            // a fade in behind a maximized window still goes smoothly
+            (Some(w), Some(m)) if idle && m.settling() => w.next_check.min(Instant::now() + MUSIC_STEP),
+            (Some(w), _) if idle => w.next_check,
             _ => pacer.next(),
         };
         let wait = next.saturating_duration_since(Instant::now());
@@ -921,7 +1002,8 @@ pub fn run(mode: Mode) -> i32 {
         }
         if battery != FLAGS.with(|f| f.on_battery.get()) {
             battery = !battery;
-            if battery {
+            // the wallpaper's music rests on battery in wallpaper_music
+            if battery && !wallpaper {
                 if let Some(m) = app.music.take() {
                     m.fade_out(0.4);
                     // again when the power comes back
@@ -944,6 +1026,8 @@ pub fn run(mode: Mode) -> i32 {
                 );
                 break 'run;
             }
+            // before the idle check: the music plays on behind maximized windows
+            app.wallpaper_music(battery);
             if app.wallpaper_idle() {
                 if !idle {
                     log::info("nothing to draw; waiting");
@@ -973,11 +1057,13 @@ pub fn run(mode: Mode) -> i32 {
             }
             continue;
         }
-        if !battery {
-            app.start_music_if_wanted();
-        }
-        if let Some(m) = &mut app.music {
-            m.tick();
+        if !wallpaper {
+            if !battery {
+                app.start_music_if_wanted();
+            }
+            if let Some(m) = &mut app.music {
+                m.tick();
+            }
         }
     }
 
@@ -1017,6 +1103,19 @@ mod tests {
         for (setting, preview) in [(30, false), (60, false), (60, true)] {
             assert_eq!(frame_rate(setting, preview, true), 15);
         }
+    }
+
+    #[test]
+    fn the_wallpaper_music_plays_only_when_on_and_nothing_wants_quiet() {
+        assert_eq!(music_rest(true, false, false, false, None), None);
+        assert_eq!(music_rest(false, false, false, false, None), Some("off in Settings"));
+        assert_eq!(music_rest(true, true, false, false, None), Some("on battery"));
+        assert!(music_rest(true, false, true, false, None).is_some_and(|w| w.contains("paused")));
+        assert_eq!(music_rest(true, false, false, true, None), Some("the displays are off"));
+        let game = Some("a full-screen app is running");
+        assert_eq!(music_rest(true, false, false, false, game), game);
+        // the setting wins over everything, so the log says what to change
+        assert_eq!(music_rest(false, true, true, true, game), Some("off in Settings"));
     }
 
     #[test]

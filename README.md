@@ -34,15 +34,16 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 **Settings...** in that window has these options:
 
-- **Play ambient music.** On by default. The small preview box never plays it.
-- **Volume.**
+- **Play music in the screen saver.** On by default. The small preview box never plays it.
+- **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
+- **Volume.** One level for both.
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995` readout in the top left corner.
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. Characters never get narrower than 4 pixels, so on a small screen the lowest settings can look the same.
 
 <p align="center">
-  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play ambient music on, volume at 60 percent, Show the status line on, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">
+  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, volume at 60 percent, Show the status line on, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">
 </p>
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape).
@@ -51,11 +52,14 @@ On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves
 
 ## Live wallpaper
 
-The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. It never plays music. A monitor that a maximized or full-screen window covers stops drawing until you can see it again. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
+The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. A monitor that a maximized or full-screen window covers stops drawing until you can see it again. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
+
+The wallpaper is quiet until you turn on **Play music on the wallpaper** in Settings or **Music** in its tray menu. Then the screen saver's music plays at the same volume and keeps going behind your windows, maximized ones included. It fades out when a game or a video goes full screen, and stays off while the wallpaper is paused or the displays are asleep.
 
 Right-click its tray icon for these:
 
 - **Pause** freezes the picture where it is.
+- **Music** turns the wallpaper's music on or off.
 - **Settings...** opens the same settings as the screen saver.
 - **Start with Windows** brings it back each time you sign in. You can also turn that off on Task Manager's **Startup apps** page. It's grayed out when the wallpaper runs from `AsciiReef.scr`, because Windows always starts a `.scr` file as a screen saver and drops anything after its name.
 - **Quit**.

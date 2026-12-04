@@ -1,6 +1,6 @@
 //! Live wallpaper (/wallpaper): the reef drawn behind the desktop icons, one
-//! window and one fish per monitor, with a tray icon to pause it, open
-//! Settings, start it with Windows or quit.
+//! window and one fish per monitor, with a tray icon to pause it, turn its
+//! music on or off, open Settings, start it with Windows or quit.
 //!
 //! Getting behind the icons follows Gerald Degeneve's "Draw Behind Desktop
 //! Icons in Windows 8+" (CodeProject, 2014) and the desktop code of Lively
@@ -53,12 +53,13 @@ use windows::Win32::UI::Controls::{LoadIconMetric, LIM_SMALL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, QUNS_PRESENTATION_MODE,
-    QUNS_RUNNING_D3D_FULL_SCREEN,
+    NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, QUNS_NOT_PRESENT,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::log;
+use crate::settings::Settings;
 
 /// The hidden window that owns the tray icon and hears the broadcasts.
 pub const TRAY_CLASS: PCWSTR = w!("AsciiReefWallpaper");
@@ -69,6 +70,7 @@ pub const ID_PAUSE: u32 = 1;
 pub const ID_SETTINGS: u32 = 2;
 pub const ID_STARTUP: u32 = 3;
 pub const ID_QUIT: u32 = 4;
+pub const ID_MUSIC: u32 = 5;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const APPROVED_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
@@ -145,26 +147,44 @@ fn session_state() -> (bool, bool) {
     }
 }
 
-/// When to try again after some monitors got no window: never while every
-/// monitor has one, sooner after the first failure, later after each next.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// When to try again after something failed: never while it works, `first`
+/// after the first failure, twice as long after each next, up to `most`.
+/// The default is for monitors that got no window.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Retry {
+    first: Duration,
+    most: Duration,
     wait: Duration,
     at: Option<Instant>,
 }
 
+impl Default for Retry {
+    fn default() -> Retry {
+        Retry::new(RETRY_FIRST, RETRY_MOST)
+    }
+}
+
 impl Retry {
+    pub const fn new(first: Duration, most: Duration) -> Retry {
+        Retry { first, most, wait: Duration::ZERO, at: None }
+    }
+
     pub fn failed(&mut self, now: Instant) {
-        self.wait = if self.wait.is_zero() { RETRY_FIRST } else { (self.wait * 2).min(RETRY_MOST) };
+        self.wait = if self.wait.is_zero() { self.first } else { (self.wait * 2).min(self.most) };
         self.at = Some(now + self.wait);
     }
 
     pub fn succeeded(&mut self) {
-        *self = Retry::default();
+        *self = Retry::new(self.first, self.most);
     }
 
     pub fn due(&self, now: Instant) -> bool {
         self.at.is_some_and(|t| now >= t)
+    }
+
+    /// A failure is waiting out its time.
+    pub fn waiting(&self, now: Instant) -> bool {
+        self.at.is_some_and(|t| now < t)
     }
 
     pub fn wait(&self) -> Duration {
@@ -389,6 +409,13 @@ fn is_covered(monitor: &RECT, covers: &[Cover]) -> bool {
     covers.iter().any(|c| c.zoomed_on.as_ref() == Some(monitor) || contains(&c.rect, monitor))
 }
 
+/// A window that isn't maximized fills the whole monitor, taskbar and all:
+/// a game, a video or a slide show. With the taskbar set to hide, a
+/// maximized window fills it too, so those don't count.
+fn is_full_screen(monitor: &RECT, covers: &[Cover]) -> bool {
+    covers.iter().any(|c| c.zoomed_on.is_none() && contains(&c.rect, monitor))
+}
+
 /// A layered window made fully see-through (alpha 0) hides nothing.
 fn invisible_layered(h: HWND, ex: u32) -> bool {
     if ex & WS_EX_LAYERED.0 == 0 {
@@ -455,18 +482,33 @@ fn covers() -> Vec<Cover> {
     list
 }
 
-/// Which of `monitors` can't be seen: a maximized or full-screen window is
-/// on it, or a full-screen Direct3D game or presentation runs.
-pub fn covered(monitors: &[RECT]) -> Vec<bool> {
-    let all = matches!(
-        unsafe { SHQueryUserNotificationState() },
-        Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE)
-    );
-    if all {
-        return vec![true; monitors.len()];
+/// What a look at the screen found.
+pub struct Look {
+    /// One per monitor: it can't be seen, since a maximized or full-screen
+    /// window is on it, or a full-screen Direct3D game or presentation runs.
+    pub covered: Vec<bool>,
+    /// Why the wallpaper's music should rest: something full screen is up,
+    /// a screen saver runs or nobody is at this session.
+    pub busy: Option<&'static str>,
+}
+
+pub fn look(monitors: &[RECT]) -> Look {
+    let state = unsafe { SHQueryUserNotificationState() }.ok();
+    // Not QUNS_BUSY: it's all a process off the input desktop ever gets, and
+    // the scan below finds full-screen windows on these monitors itself.
+    let busy = match state {
+        Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) => Some("a full-screen app is running"),
+        Some(QUNS_NOT_PRESENT) => Some("a screen saver is running or nobody is at this session"),
+        _ => None,
+    };
+    if matches!(state, Some(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)) {
+        return Look { covered: vec![true; monitors.len()], busy };
     }
-    let list = covers();
-    monitors.iter().map(|m| is_covered(m, &list)).collect()
+    let list = if monitors.is_empty() { Vec::new() } else { covers() };
+    let covered = monitors.iter().map(|m| is_covered(m, &list)).collect();
+    let busy =
+        busy.or_else(|| monitors.iter().any(|m| is_full_screen(m, &list)).then_some("a full-screen window is open"));
+    Look { covered, busy }
 }
 
 // ---- Start with Windows ----
@@ -564,6 +606,23 @@ fn toggle_startup() {
 
 // ---- the tray ----
 
+/// Saved like any other setting, so the change reaches the loop through the
+/// registry watch, and Settings shows it too.
+fn toggle_music() {
+    let mut s = Settings::load();
+    s.wallpaper_music = !s.wallpaper_music;
+    match s.save() {
+        Ok(()) => log::info(if s.wallpaper_music { "music on from the tray" } else { "music off from the tray" }),
+        Err(e) => {
+            log::error(format!("cannot change the music setting: {e}"));
+            crate::message_box(&format!(
+                "ASCII Reef could not turn the music {}.\n\n{e}",
+                if s.wallpaper_music { "on" } else { "off" }
+            ));
+        }
+    }
+}
+
 fn open_settings() {
     if let Ok(h) = unsafe { FindWindowW(crate::config::CLASS, PCWSTR::null()) } {
         if !h.is_invalid() {
@@ -643,6 +702,8 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     let startup = can && exe.as_deref().is_some_and(starts_with_windows);
     unsafe {
         let _ = AppendMenuW(menu, MF_STRING | check(TRAY.with(|t| t.paused.get())), ID_PAUSE as usize, w!("Pause"));
+        let music = Settings::load().wallpaper_music;
+        let _ = AppendMenuW(menu, MF_STRING | check(music), ID_MUSIC as usize, w!("Music"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
         let grayed = if can { MF_ENABLED } else { MF_GRAYED };
         let _ = AppendMenuW(menu, MF_STRING | check(startup) | grayed, ID_STARTUP as usize, w!("Start with Windows"));
@@ -669,6 +730,7 @@ fn command(hwnd: HWND, id: u32) {
             log::info(if now { "paused from the tray" } else { "resumed from the tray" });
             show_icon(hwnd);
         }
+        ID_MUSIC => toggle_music(),
         ID_SETTINGS => open_settings(),
         ID_STARTUP => toggle_startup(),
         ID_QUIT => crate::saver::quit("Quit in the tray menu"),
@@ -992,6 +1054,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_full_screen_window_quiets_the_music() {
+        let left = r(-1536, 0, 0, 864);
+        let main = r(0, 0, 2560, 1440);
+        // maximized: covered, but people work like that, so the music plays on
+        let maximized = Cover { rect: r(-8, -8, 2568, 1400), zoomed_on: Some(main) };
+        assert!(!is_full_screen(&main, &[maximized]));
+        // maximized with the taskbar set to hide fills the monitor; still not full screen
+        let maximized_tall = Cover { rect: r(-8, -8, 2568, 1448), zoomed_on: Some(main) };
+        assert!(!is_full_screen(&main, &[maximized_tall]));
+        // a game or a video in full screen, on either monitor
+        let full = Cover { rect: main, zoomed_on: None };
+        assert!(is_full_screen(&main, &[full]) && !is_full_screen(&left, &[full]));
+        let video = Cover { rect: left, zoomed_on: None };
+        assert!(is_full_screen(&left, &[maximized, video]));
+        // a big ordinary window leaves the taskbar or an edge showing
+        let big = Cover { rect: r(0, 0, 2560, 1400), zoomed_on: None };
+        assert!(!is_full_screen(&main, &[big]));
+        assert!(!is_full_screen(&main, &[]));
+    }
+
+    #[test]
     fn start_with_windows_runs_the_exe_with_the_wallpaper_switch() {
         let exe = Path::new(r"C:\Program Files\ASCII Reef\AsciiReef.exe");
         assert_eq!(run_command(exe), r#""C:\Program Files\ASCII Reef\AsciiReef.exe" /wallpaper"#);
@@ -1037,5 +1120,23 @@ mod tests {
         assert!(!retry.due(t0 + Duration::from_secs(3600)));
         retry.failed(t0);
         assert_eq!(retry.wait(), RETRY_FIRST, "a success starts the waits over");
+    }
+
+    #[test]
+    fn a_retry_keeps_its_own_waits() {
+        let t0 = Instant::now();
+        let mut retry = Retry::new(Duration::from_secs(10), Duration::from_secs(600));
+        assert!(!retry.waiting(t0), "nothing failed, nothing to wait for");
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            retry.failed(t0);
+            waits.push(retry.wait().as_secs());
+        }
+        assert_eq!(waits, [10, 20, 40, 80, 160, 320, 600, 600]);
+        assert!(retry.waiting(t0 + Duration::from_secs(599)) && !retry.waiting(t0 + Duration::from_secs(600)));
+        retry.succeeded();
+        assert!(!retry.waiting(t0));
+        retry.failed(t0);
+        assert_eq!(retry.wait().as_secs(), 10, "a success keeps the first wait, not the default's");
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The live wallpaper can play the music too. Turn on **Play music on the wallpaper** in Settings, or **Music** in the wallpaper's tray menu. It's off by default and uses the screen saver's volume. The music keeps going behind maximized windows and fades out when a game or a video goes full screen. It also stays quiet on battery or while the wallpaper is paused. The screen saver's checkbox is now called **Play music in the screen saver**.
+
 ## v1.1.0 - 2026-12-03
 
 The reef can now run as a live wallpaper behind your desktop icons, and ARM PCs get a native build.
