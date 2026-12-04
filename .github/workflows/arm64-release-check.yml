@@ -71,6 +71,68 @@ jobs:
               }
           }
           '@
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class Covers {
+              [StructLayout(LayoutKind.Sequential)]
+              struct RECT { public int Left, Top, Right, Bottom; }
+              delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
+              [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lparam);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+              [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+              [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+              [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+              [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+              // Visible, uncloaked top-level windows that cover the whole primary monitor, as "pid|class|title".
+              public static List<string> Find(int width, int height) {
+                  var found = new List<string>();
+                  EnumWindows((hwnd, lparam) => {
+                      if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+                      int cloaked;
+                      if (DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+                      RECT r;
+                      if (!GetWindowRect(hwnd, out r) || r.Left > 0 || r.Top > 0 || r.Right < width || r.Bottom < height) return true;
+                      var cls = new StringBuilder(256);
+                      GetClassName(hwnd, cls, 256);
+                      var title = new StringBuilder(256);
+                      GetWindowText(hwnd, title, 256);
+                      uint processId;
+                      GetWindowThreadProcessId(hwnd, out processId);
+                      found.Add(processId + "|" + cls + "|" + title);
+                      return true;
+                  }, IntPtr.Zero);
+                  return found;
+              }
+          }
+          '@
+          # A fresh runner session can open on Windows' first sign-in privacy
+          # screen, a full-screen window the wallpaper rightly treats as a
+          # cover. Close whatever covers the desktop, system processes aside.
+          function Clear-Covers {
+            $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $keep = 'explorer', 'dwm', 'csrss', 'winlogon', 'pwsh', 'powershell', 'Runner.Worker', 'Runner.Listener', 'AsciiReef'
+            for ($round = 0; $round -lt 4; $round++) {
+              $list = @([Covers]::Find($screen.Width, $screen.Height) | Where-Object { ($_ -split '\|', 3)[1] -notmatch '^(Progman|WorkerW|Shell_TrayWnd)$|^AsciiReef' })
+              if (-not $list.Count) { 'nothing covers the desktop'; return }
+              foreach ($w in $list) {
+                $procId, $cls, $title = $w -split '\|', 3
+                $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+                if ($proc -and $keep -notcontains $proc.ProcessName) {
+                  "covering window $cls '$title' belongs to $($proc.ProcessName) ($procId); closing it"
+                  Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+                } else {
+                  "covering window $cls '$title' belongs to $($proc.ProcessName) ($procId); left alone"
+                }
+              }
+              Start-Sleep -Seconds 3
+            }
+            'the desktop is still covered after 4 rounds'
+          }
           function Shot([string] $name) {
             try {
               $r = [Windows.Forms.SystemInformation]::VirtualScreen
@@ -114,6 +176,8 @@ jobs:
               "$f is $m"
               if ($m -ne 'AA64') { Fail "the installer put a $m file at $f on an ARM64 PC" }
             }
+            Clear-Covers
+            Shot 'desktop'
             Run 'saver' $scr '/s' 12 @("version $([regex]::Escape($version))", 'full screen on \d+ monitor', 'scene \d+x\d+ cells')
             $form = [Windows.Forms.Form]::new()
             $form.ClientSize = [Drawing.Size]::new(280, 210)
@@ -122,6 +186,7 @@ jobs:
             Run 'preview' $scr "/p $($form.Handle.ToInt64())" 6 @('preview in', 'scene \d+x\d+ cells')
             $form.Close()
             Run 'settings' $scr '/c' 5 @('settings window: first paint')
+            Clear-Covers
             Run 'wallpaper' $exe '/wallpaper' 12 @("version $([regex]::Escape($version))", 'wallpaper \(\w+ desktop\) on [1-9]', 'scene \d+x\d+ cells')
           } finally {
             $u = Start-Process "$env:ProgramFiles\ASCII Reef\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
