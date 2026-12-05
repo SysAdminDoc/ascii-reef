@@ -14,11 +14,14 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient, HDC,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
+    ScreenToClient, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -60,6 +63,158 @@ const ACCENT: u32 = 0xff7e1a;
 const ACCENT_HOT: u32 = 0xff9640;
 const ACCENT_DOWN: u32 = 0xe66c10;
 
+/// What each part of the window is drawn in: the dark theme above, or the
+/// system's colors when a Windows contrast theme is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Palette {
+    contrast: bool,
+    back: D2D1_COLOR_F,
+    text: D2D1_COLOR_F,
+    /// slider values and the choices not picked
+    quiet: D2D1_COLOR_F,
+    /// anything turned off, and the mark at the usual size
+    dim: D2D1_COLOR_F,
+    footer: D2D1_COLOR_F,
+    error: D2D1_COLOR_F,
+    logo: D2D1_COLOR_F,
+    /// behind the row under the mouse
+    wash: D2D1_COLOR_F,
+    /// behind a choice under the mouse
+    hot: D2D1_COLOR_F,
+    /// an empty checkbox and the strip behind the choices
+    field: D2D1_COLOR_F,
+    edge: D2D1_COLOR_F,
+    edge_hot: D2D1_COLOR_F,
+    /// around the strip of choices (the dark theme doesn't need one)
+    outline: D2D1_COLOR_F,
+    track: D2D1_COLOR_F,
+    track_off: D2D1_COLOR_F,
+    /// a turned off slider's fill and knob
+    off: D2D1_COLOR_F,
+    accent: D2D1_COLOR_F,
+    accent_hot: D2D1_COLOR_F,
+    accent_down: D2D1_COLOR_F,
+    /// text and ticks on the accent
+    on_accent: D2D1_COLOR_F,
+    focus: D2D1_COLOR_F,
+    focus_row: D2D1_COLOR_F,
+}
+
+impl Palette {
+    fn dark() -> Palette {
+        Palette {
+            contrast: false,
+            back: rgb(BASE),
+            text: rgb(TEXT),
+            quiet: rgb(SUBTEXT),
+            dim: rgb(OVERLAY0),
+            footer: rgb(OVERLAY1),
+            error: rgb(RED),
+            logo: rgba(ACCENT, 0.85),
+            wash: rgba(SURFACE0, 0.6),
+            hot: rgb(SURFACE1),
+            field: rgb(SURFACE0),
+            edge: rgb(SURFACE2),
+            edge_hot: rgb(OVERLAY1),
+            outline: rgba(BASE, 0.0),
+            track: rgb(SURFACE1),
+            track_off: rgb(SURFACE0),
+            off: rgb(SURFACE2),
+            accent: rgb(ACCENT),
+            accent_hot: rgb(ACCENT_HOT),
+            accent_down: rgb(ACCENT_DOWN),
+            on_accent: rgb(BASE),
+            focus: rgba(ACCENT, 0.9),
+            focus_row: rgba(ACCENT, 0.8),
+        }
+    }
+
+    /// The contrast theme's own colors, read through `color` (GetSysColor):
+    /// window and window text, gray text for what's off, highlight and
+    /// highlight text for what's picked. No washes, so hovering can't hide text.
+    fn system(color: impl Fn(SYS_COLOR_INDEX) -> u32) -> Palette {
+        let c = |i| colorref(color(i));
+        let (window, text, gray) = (c(COLOR_WINDOW), c(COLOR_WINDOWTEXT), c(COLOR_GRAYTEXT));
+        let (highlight, on_highlight) = (c(COLOR_HIGHLIGHT), c(COLOR_HIGHLIGHTTEXT));
+        let none = D2D1_COLOR_F { a: 0.0, ..window };
+        Palette {
+            contrast: true,
+            back: window,
+            text,
+            quiet: text,
+            dim: gray,
+            footer: text,
+            error: text,
+            logo: text,
+            wash: none,
+            hot: none,
+            field: window,
+            edge: text,
+            edge_hot: highlight,
+            outline: text,
+            track: text,
+            track_off: gray,
+            off: gray,
+            accent: highlight,
+            accent_hot: highlight,
+            accent_down: highlight,
+            on_accent: on_highlight,
+            focus: text,
+            focus_row: text,
+        }
+    }
+
+    /// The system's colors when a contrast theme is on (or
+    /// ASCIIREEF_CONTRAST=1 asks for them), the dark theme otherwise.
+    fn current() -> Palette {
+        if high_contrast() || std::env::var("ASCIIREEF_CONTRAST").is_ok_and(|v| v == "1") {
+            Palette::system(|i| unsafe { GetSysColor(i) })
+        } else {
+            Palette::dark()
+        }
+    }
+}
+
+/// HIGHCONTRASTW, kept here: the windows crate has it behind the large
+/// Win32_UI_Accessibility feature.
+#[repr(C)]
+struct HighContrast {
+    size: u32,
+    flags: u32,
+    scheme: *mut u16,
+}
+
+const HCF_HIGHCONTRASTON: u32 = 1;
+
+fn high_contrast() -> bool {
+    let mut hc =
+        HighContrast { size: std::mem::size_of::<HighContrast>() as u32, flags: 0, scheme: std::ptr::null_mut() };
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.size,
+            Some(&mut hc as *mut HighContrast as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && hc.flags & HCF_HIGHCONTRASTON != 0
+}
+
+/// A dark title bar to match the dark theme; the system's own in a contrast theme.
+fn style_caption(hwnd: HWND, palette: &Palette) {
+    let dark = BOOL((!palette.contrast) as i32);
+    // COLORREF is 0x00bbggrr
+    let caption = if palette.contrast {
+        DWMWA_COLOR_DEFAULT
+    } else {
+        ((BASE & 0xff) << 16) | (BASE & 0xff00) | ((BASE >> 16) & 0xff)
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const BOOL as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const _, 4);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
     Music,
@@ -90,6 +245,11 @@ fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
 
 fn rgb(hex: u32) -> D2D1_COLOR_F {
     rgba(hex, 1.0)
+}
+
+/// A COLORREF (0x00bbggrr) as a color.
+fn colorref(v: u32) -> D2D1_COLOR_F {
+    rgb(((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff))
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -184,6 +344,7 @@ struct Ui {
     fonts: Formats,
     round: ID2D1StrokeStyle,
     rt: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
+    palette: Palette,
     s: Settings,
     focus: Item,
     hover: Option<Item>,
@@ -472,18 +633,19 @@ impl Ui {
             );
         };
         let f = &self.fonts;
+        let p = &self.palette;
         unsafe {
             rt.BeginDraw();
-            rt.Clear(Some(&rgb(BASE)));
+            rt.Clear(Some(&p.back));
         }
 
-        text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), rgb(TEXT));
-        text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), rgba(ACCENT, 0.85));
+        text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), p.text);
+        text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), p.logo);
 
         // hover wash behind a row
         for item in ROWS {
             if (self.hover == Some(item) || self.dragging == Some(item)) && self.enabled(item) {
-                fill(row(item), 8.0, rgba(SURFACE0, 0.6));
+                fill(row(item), 8.0, p.wash);
             }
         }
 
@@ -498,9 +660,9 @@ impl Ui {
             let hot = self.hover == Some(item);
             let b = rect(PAD, y - 9.0, PAD + 18.0, y + 9.0);
             if on {
-                fill(b, 4.0, rgb(if hot { ACCENT_HOT } else { ACCENT }));
+                fill(b, 4.0, if hot { p.accent_hot } else { p.accent });
                 unsafe {
-                    brush.SetColor(&rgb(BASE));
+                    brush.SetColor(&p.on_accent);
                     rt.DrawLine(
                         Vector2 { X: PAD + 4.5, Y: y + 0.5 },
                         Vector2 { X: PAD + 8.0, Y: y + 4.0 },
@@ -517,10 +679,10 @@ impl Ui {
                     );
                 }
             } else {
-                fill(b, 4.0, rgb(SURFACE0));
-                stroke(b, 4.0, rgb(if hot { OVERLAY1 } else { SURFACE2 }), 1.5);
+                fill(b, 4.0, p.field);
+                stroke(b, 4.0, if hot { p.edge_hot } else { p.edge }, 1.5);
             }
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), rgb(TEXT));
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), p.text);
         }
 
         // sliders
@@ -531,37 +693,27 @@ impl Ui {
             let on = self.enabled(item);
             let at = |v: i32| TRACK_L + (v - lo) as f32 / (hi - lo) as f32 * (TRACK_R - TRACK_L);
             let x = at(v);
-            text(
-                label,
-                &f.body,
-                rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom),
-                rgb(if on { TEXT } else { OVERLAY0 }),
-            );
-            fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, rgb(if on { SURFACE1 } else { SURFACE0 }));
-            fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, rgb(if on { ACCENT } else { SURFACE2 }));
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), if on { p.text } else { p.dim });
+            fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, if on { p.track } else { p.track_off });
+            fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, if on { p.accent } else { p.off });
             if item == Item::Size {
                 // a mark at the usual size
                 let m = at(Settings::default().char_size as i32);
-                fill(rect(m - 1.0, y + 5.0, m + 1.0, y + 10.0), 1.0, rgb(OVERLAY0));
+                fill(rect(m - 1.0, y + 5.0, m + 1.0, y + 10.0), 1.0, p.dim);
             }
             let big = on && (self.hover == Some(item) || self.dragging == Some(item));
             let radius = if big { 9.0 } else { 8.0 };
             unsafe {
                 let e = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
-                brush.SetColor(&rgb(if on { TEXT } else { SURFACE2 }));
+                brush.SetColor(if on { &p.text } else { &p.off });
                 rt.FillEllipse(&e, &brush);
                 if on {
-                    brush.SetColor(&rgb(ACCENT));
+                    brush.SetColor(&p.accent);
                     rt.DrawEllipse(&e, &brush, 2.0, None);
                 }
             }
             let pct = format!("{v}%");
-            text(
-                &pct,
-                &f.value,
-                rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom),
-                rgb(if on { SUBTEXT } else { OVERLAY0 }),
-            );
+            text(&pct, &f.value, rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom), if on { p.quiet } else { p.dim });
         }
 
         // choices
@@ -569,19 +721,22 @@ impl Ui {
         let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
         for (item, label, names) in [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes)] {
             let r = row(item);
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), rgb(TEXT));
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), p.text);
             let (chosen, n) = self.choice(item);
-            fill(segment(item, 0, 1), 7.0, rgb(SURFACE0));
+            fill(segment(item, 0, 1), 7.0, p.field);
+            if p.contrast {
+                stroke(segment(item, 0, 1), 7.0, p.outline, 1.0);
+            }
             for (i, name) in names.iter().enumerate() {
                 let s = segment(item, i, n);
                 let inner = rect(s.left + 3.0, s.top + 3.0, s.right - 3.0, s.bottom - 3.0);
                 let hot = self.hover == Some(item) && self.hover_segment == Some(i);
                 if i == chosen {
-                    fill(inner, 5.0, rgb(if hot { ACCENT_HOT } else { ACCENT }));
+                    fill(inner, 5.0, if hot { p.accent_hot } else { p.accent });
                 } else if hot {
-                    fill(inner, 5.0, rgb(SURFACE1));
+                    fill(inner, 5.0, p.hot);
                 }
-                text(name, &f.choice, s, rgb(if i == chosen { BASE } else { SUBTEXT }));
+                text(name, &f.choice, s, if i == chosen { p.on_accent } else { p.quiet });
             }
         }
 
@@ -593,15 +748,15 @@ impl Ui {
             fill(
                 r,
                 8.0,
-                rgb(if down {
-                    ACCENT_DOWN
+                if down {
+                    p.accent_down
                 } else if hot {
-                    ACCENT_HOT
+                    p.accent_hot
                 } else {
-                    ACCENT
-                }),
+                    p.accent
+                },
             );
-            text("Done", &f.button, r, rgb(BASE));
+            text("Done", &f.button, r, p.on_accent);
         }
 
         // footer
@@ -611,20 +766,20 @@ impl Ui {
                 "Couldn't save the settings (see the log)",
                 &f.small,
                 rect(PAD, r.top, r.left - 8.0, r.bottom),
-                rgb(RED),
+                p.error,
             );
         } else {
             let v = format!("Version {}", ascii_reef::VERSION);
-            text(&v, &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), rgb(OVERLAY1));
+            text(&v, &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), p.footer);
         }
 
         // keyboard focus
         if self.keys {
             let r = row(self.focus);
             if self.focus == Item::Done {
-                stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, rgba(ACCENT, 0.9), 1.5);
+                stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 1.5);
             } else {
-                stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 8.0, rgba(ACCENT, 0.8), 1.5);
+                stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 8.0, p.focus_row, 1.5);
             }
         }
 
@@ -650,6 +805,20 @@ impl Ui {
                 zero
             }
             WM_ERASEBKGND => Some((LRESULT(1), After::Nothing)),
+            // a contrast theme turned on or off, or its colors changed
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                let palette = Palette::current();
+                if palette != self.palette {
+                    log::info(format!(
+                        "settings window: {}",
+                        if palette.contrast { "in the system's contrast colors" } else { "in its own colors" }
+                    ));
+                    self.palette = palette;
+                    style_caption(self.hwnd, &palette);
+                    self.redraw();
+                }
+                None
+            }
             WM_DPICHANGED => {
                 self.dpi = (wp.0 & 0xffff) as f32;
                 if let Some((rt, _)) = &self.rt {
@@ -903,13 +1072,11 @@ fn open(owner: Option<HWND>) -> Result<()> {
             None,
         )?
     };
-    unsafe {
-        let dark = BOOL(1);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const BOOL as *const _, 4);
-        // COLORREF is 0x00bbggrr
-        let caption: u32 = ((BASE & 0xff) << 16) | (BASE & 0xff00) | ((BASE >> 16) & 0xff);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const _, 4);
+    let palette = Palette::current();
+    if palette.contrast {
+        log::info("settings window: in the system's contrast colors");
     }
+    style_caption(hwnd, &palette);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
@@ -919,6 +1086,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
             fonts,
             round,
             rt: None,
+            palette,
             s: Settings::load(),
             focus: Item::Done,
             hover: None,
@@ -962,5 +1130,135 @@ pub fn run(owner: Option<HWND>) -> i32 {
             crate::message_box(&format!("ASCII Reef could not open its settings window.\n\n{e}"));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every color the palette draws with; a new field won't compile until it's listed.
+    fn roles(p: &Palette) -> Vec<D2D1_COLOR_F> {
+        let Palette {
+            contrast: _,
+            back,
+            text,
+            quiet,
+            dim,
+            footer,
+            error,
+            logo,
+            wash,
+            hot,
+            field,
+            edge,
+            edge_hot,
+            outline,
+            track,
+            track_off,
+            off,
+            accent,
+            accent_hot,
+            accent_down,
+            on_accent,
+            focus,
+            focus_row,
+        } = *p;
+        vec![
+            back,
+            text,
+            quiet,
+            dim,
+            footer,
+            error,
+            logo,
+            wash,
+            hot,
+            field,
+            edge,
+            edge_hot,
+            outline,
+            track,
+            track_off,
+            off,
+            accent,
+            accent_hot,
+            accent_down,
+            on_accent,
+            focus,
+            focus_row,
+        ]
+    }
+
+    /// A dark contrast theme, as COLORREFs (0x00bbggrr).
+    fn dark_theme(i: SYS_COLOR_INDEX) -> u32 {
+        if i == COLOR_WINDOW {
+            0x000000
+        } else if i == COLOR_WINDOWTEXT {
+            0xffffff
+        } else if i == COLOR_GRAYTEXT {
+            0xa6a6a6
+        } else if i == COLOR_HIGHLIGHT {
+            0xfdb4d6
+        } else if i == COLOR_HIGHLIGHTTEXT {
+            0x2b2b2b
+        } else {
+            0x0000ff
+        }
+    }
+
+    #[test]
+    fn the_dark_theme_keeps_its_colors() {
+        let p = Palette::dark();
+        assert!(!p.contrast);
+        assert_eq!(p.back, rgb(BASE));
+        assert_eq!(p.text, rgb(TEXT));
+        assert_eq!(p.accent, rgb(ACCENT));
+        assert_eq!(p.on_accent, rgb(BASE));
+        assert_eq!(p.wash, rgba(SURFACE0, 0.6));
+        assert_eq!(p.focus, rgba(ACCENT, 0.9));
+    }
+
+    #[test]
+    fn a_contrast_theme_draws_only_in_its_own_colors() {
+        let p = Palette::system(dark_theme);
+        assert!(p.contrast);
+        let theme: Vec<D2D1_COLOR_F> =
+            [COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT]
+                .into_iter()
+                .map(|i| colorref(dark_theme(i)))
+                .collect();
+        for (n, c) in roles(&p).into_iter().enumerate() {
+            assert!(c.a == 0.0 || theme.contains(&c), "role {n}: {c:?}");
+        }
+        // only the hover washes are left out
+        assert_eq!(roles(&p).iter().filter(|c| c.a == 0.0).count(), 2);
+        assert_eq!(p.back, rgb(0x000000));
+        assert_eq!(p.text, rgb(0xffffff));
+        assert_eq!(p.dim, rgb(0xa6a6a6));
+        // COLORREF 0x00fdb4d6 is #d6b4fd
+        assert_eq!(p.accent, rgb(0xd6b4fd));
+        assert_eq!(p.on_accent, rgb(0x2b2b2b));
+        assert_eq!((p.focus, p.focus_row, p.outline), (p.text, p.text, p.text));
+    }
+
+    #[test]
+    fn colorrefs_are_read_blue_green_red() {
+        assert_eq!(colorref(0x0000ff), rgb(0xff0000));
+        assert_eq!(colorref(0x00ff00), rgb(0x00ff00));
+        assert_eq!(colorref(0xff0000), rgb(0x0000ff));
+        // a light theme: white window, blue highlight
+        let p = Palette::system(|i| {
+            if i == COLOR_WINDOW || i == COLOR_HIGHLIGHTTEXT {
+                0xffffff
+            } else if i == COLOR_HIGHLIGHT {
+                0xd77800
+            } else {
+                0x000000
+            }
+        });
+        assert_eq!(p.back, rgb(0xffffff));
+        assert_eq!(p.accent, rgb(0x0078d7));
+        assert_eq!(p.text, rgb(0x000000));
     }
 }

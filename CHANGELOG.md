@@ -6,6 +6,7 @@
 - The screen saver takes the Windows DLLs it needs from System32 only. Installed with a right-click and **Install**, it runs from wherever you saved it, usually Downloads, and it used to look in that folder first. A file there with the same name as one of those DLLs could have been loaded in its place. Control Flow Guard is on as well.
 - The screen saver's music stops when the displays go to sleep. It used to keep playing to a dark screen, and an open audio stream stops Windows from putting the PC to sleep. At volume 0 the music doesn't start at all, in the screen saver or on the wallpaper.
 - The live wallpaper stops drawing on a monitor that several windows hide between them, such as two snapped side by side. Before, it kept drawing there unless one window covered the whole monitor. It now rests once windows hide 95% or more of the desktop on that monitor (the taskbar doesn't count), the same point [Lively Wallpaper](https://github.com/rocksdanister/lively) uses.
+- The Settings window follows Windows contrast themes. With one turned on, its text, background, controls and focus ring use that theme's colors instead of the window's own dark ones, and the title bar goes back to the standard one. If you change themes while it's open, it repaints in the new colors.
 
 ## v1.1.0 - 2026-12-03
 

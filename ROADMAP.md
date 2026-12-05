@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Make the Settings window follow high contrast
-  Why: Settings paints its own fixed dark colors, so someone using a Windows contrast theme gets a window that ignores the colors they picked.
-  Evidence: `src/config.rs` has no `SPI_GETHIGHCONTRAST`, `GetSysColor` or `WM_SYSCOLORCHANGE` handling. Microsoft's `SystemParametersInfoW` reference.
-  Touches: `src/config.rs` (check `SPI_GETHIGHCONTRAST` at start and on `WM_SETTINGCHANGE`/`WM_SYSCOLORCHANGE`, then draw with the system colors).
-  Acceptance: with a contrast theme on, every label, control and focus ring in `/c` uses the theme's colors, and switching themes while Settings is open repaints it.
-  Complexity: S
-
 - [ ] P2 — Treat Windows Energy Saver like battery
   Why: ASCII Reef only watches the AC/battery switch, so a PC with Energy Saver turned on still runs the saver and the wallpaper at full rate with music.
   Evidence: Microsoft's Energy Saver guidance and the power setting GUID list (`GUID_ENERGY_SAVER_STATUS`). Lively #2484 (the wallpaper stopped pausing under battery saver on 24H2).
