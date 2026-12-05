@@ -48,7 +48,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
-On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` keeps your settings on battery too.
+On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. Windows 11's Energy Saver does the same while it's on, plugged in or not. The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power, and `0` keeps your settings on battery and under Energy Saver too.
 
 ## Live wallpaper
 

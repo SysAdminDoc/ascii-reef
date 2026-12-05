@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Treat Windows Energy Saver like battery
-  Why: ASCII Reef only watches the AC/battery switch, so a PC with Energy Saver turned on still runs the saver and the wallpaper at full rate with music.
-  Evidence: Microsoft's Energy Saver guidance and the power setting GUID list (`GUID_ENERGY_SAVER_STATUS`). Lively #2484 (the wallpaper stopped pausing under battery saver on 24H2).
-  Touches: `src/saver.rs` (register for `GUID_ENERGY_SAVER_STATUS`, defined locally since windows 0.62 doesn't export it, and fold it into `on_battery`), the README's battery paragraph.
-  Acceptance: turning Energy Saver on drops the saver and the wallpaper to 15 fps and rests the music, and the log says why. Turning it off restores the user's settings. `ASCIIREEF_BATTERY=0` still overrides.
-  Complexity: S
-
 - [ ] P2 — Run the wallpaper in EcoQoS
   Why: The wallpaper runs in the background for hours, and Windows can schedule an EcoQoS process on efficient cores at lower clock speeds.
   Evidence: Microsoft's Quality of Service page and `SetProcessInformation` (`ProcessPowerThrottling` with `PROCESS_POWER_THROTTLING_EXECUTION_SPEED`). The same page says the system treats a process playing audio as high QoS, so wallpaper music still gets full speed.

@@ -7,6 +7,7 @@
 - The screen saver's music stops when the displays go to sleep. It used to keep playing to a dark screen, and an open audio stream stops Windows from putting the PC to sleep. At volume 0 the music doesn't start at all, in the screen saver or on the wallpaper.
 - The live wallpaper stops drawing on a monitor that several windows hide between them, such as two snapped side by side. Before, it kept drawing there unless one window covered the whole monitor. It now rests once windows hide 95% or more of the desktop on that monitor (the taskbar doesn't count), the same point [Lively Wallpaper](https://github.com/rocksdanister/lively) uses.
 - The Settings window follows Windows contrast themes. With one turned on, its text, background, controls and focus ring use that theme's colors instead of the window's own dark ones, and the title bar goes back to the standard one. If you change themes while it's open, it repaints in the new colors.
+- Windows 11's Energy Saver now saves power the way battery does. While it's on, the screen saver and the wallpaper draw 15 frames per second and the music rests, and they go back to your settings when it's turned off. `ASCIIREEF_BATTERY=0` keeps your settings under Energy Saver too.
 
 ## v1.1.0 - 2026-12-03
 

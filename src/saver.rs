@@ -7,7 +7,7 @@
 //!               and music when its own setting is on
 //!
 //! Frames are paced at 30 or 60 per second (the setting) by a high
-//! resolution waitable timer, at 15 and without music on battery.
+//! resolution waitable timer, at 15 and without music on battery or under Energy Saver.
 //! The window procedure only records what happened (input, a display
 //! change, the monitors going to sleep, the power source) and the loop
 //! acts on it.
@@ -17,7 +17,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::core::{w, Result, BOOL, GUID, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
@@ -61,8 +61,11 @@ const CLASS: PCWSTR = w!("AsciiReefSaver");
 const MOUSE_SLACK: i32 = 6;
 /// A new scene now and then on a very long run, before its clock loses precision.
 const SCENE_HOURS: f32 = 6.0;
-/// Frames per second on battery.
+/// Frames per second on battery or under Energy Saver.
 const BATTERY_FPS: u32 = 15;
+/// Windows 11 24H2's Energy Saver: 0 off, 1 standard, 2 high savings
+/// (`ENERGY_SAVER_STATUS` in winnt.h). windows 0.62 doesn't export it.
+const GUID_ENERGY_SAVER_STATUS: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
 /// The most scene time one frame catches up, in seconds, rounded up to whole
 /// slots: a frame that takes a quarter second still moves in real time, with
 /// room to spare for the rounding.
@@ -85,15 +88,15 @@ const MUSIC_FADE_OUT: f64 = 0.4;
 fn music_rest(
     on: bool,
     volume: u32,
-    battery: bool,
+    power: Option<&'static str>,
     paused: bool,
     display_off: bool,
     busy: Option<&'static str>,
 ) -> Option<&'static str> {
     if !on {
         Some("off in Settings")
-    } else if battery {
-        Some("on battery")
+    } else if power.is_some() {
+        power
     } else if paused {
         Some("the wallpaper is paused, or the session is locked or in the background")
     } else if display_off {
@@ -116,6 +119,7 @@ struct Flags {
     display_changed: Cell<bool>,
     display_off: Cell<bool>,
     on_battery: Cell<bool>,
+    energy_saver: Cell<bool>,
     tearing_down: Cell<bool>,
     wallpaper: Cell<bool>,
     /// a wallpaper window was destroyed from outside (Explorer went away)
@@ -132,6 +136,7 @@ thread_local! {
             display_changed: Cell::new(false),
             display_off: Cell::new(false),
             on_battery: Cell::new(false),
+            energy_saver: Cell::new(false),
             tearing_down: Cell::new(false),
             wallpaper: Cell::new(false),
             lost: Cell::new(false),
@@ -172,6 +177,9 @@ pub(crate) unsafe fn shared_message(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
                     // 0 AC, 1 battery, 2 a UPS or another short-term source
                     FLAGS.with(|f| f.on_battery.set(value != 0));
                     log::info(format!("power source {value}"));
+                } else if s.PowerSetting == GUID_ENERGY_SAVER_STATUS {
+                    FLAGS.with(|f| f.energy_saver.set(value != 0));
+                    log::info(format!("energy saver {value}"));
                 }
             }
             Some(LRESULT(1))
@@ -269,10 +277,10 @@ fn random_u64(salt: u64) -> u64 {
 }
 
 /// Frames per second for the loop: the setting, at most 30 in the preview
-/// box, which is too small to show the difference, and 15 on battery.
-fn frame_rate(setting: u32, preview: bool, battery: bool) -> u32 {
+/// box, which is too small to show the difference, and 15 while saving power.
+fn frame_rate(setting: u32, preview: bool, saving: bool) -> u32 {
     let fps = crate::settings::frame_rate_from(setting);
-    if battery {
+    if saving {
         fps.min(BATTERY_FPS)
     } else if preview {
         fps.min(30)
@@ -284,6 +292,18 @@ fn frame_rate(setting: u32, preview: bool, battery: bool) -> u32 {
 /// `ASCIIREEF_BATTERY=1` saves power as if on battery, `0` never does.
 fn battery_override() -> Option<bool> {
     std::env::var("ASCIIREEF_BATTERY").ok().map(|v| v.trim() != "0")
+}
+
+/// Why to save power (15 frames per second, no music), or None. The
+/// environment variable decides over the power source and Energy Saver.
+fn power_reason(forced: Option<bool>, on_battery: bool, energy_saver: bool) -> Option<&'static str> {
+    match forced {
+        Some(true) => Some("ASCIIREEF_BATTERY=1"),
+        Some(false) => None,
+        None if on_battery => Some("on battery"),
+        None if energy_saver => Some("Energy Saver is on"),
+        None => None,
+    }
 }
 
 fn on_battery_now() -> bool {
@@ -522,7 +542,8 @@ impl App {
                 let h = HANDLE(owner.0);
                 let display = matches!(self.mode, Mode::Full | Mode::Wallpaper).then_some(&GUID_SESSION_DISPLAY_STATUS);
                 let source = (!self.battery_forced).then_some(&GUID_ACDC_POWER_SOURCE);
-                for guid in [display, source].into_iter().flatten() {
+                let saver = (!self.battery_forced).then_some(&GUID_ENERGY_SAVER_STATUS);
+                for guid in [display, source, saver].into_iter().flatten() {
                     match unsafe { RegisterPowerSettingNotification(h, guid, DEVICE_NOTIFY_WINDOW_HANDLE) } {
                         Ok(p) => self.power.push(p),
                         Err(e) => log::warn(format!("no power notifications for {guid:?}: {e}")),
@@ -613,9 +634,9 @@ impl App {
 
     /// The wallpaper's housekeeping: settings changes, Explorer restarts,
     /// display changes and covered monitors. Returns the frame rate to use.
-    fn wallpaper_tick(&mut self, hinst: HINSTANCE, battery: bool) -> u32 {
+    fn wallpaper_tick(&mut self, hinst: HINSTANCE, saving: bool) -> u32 {
         let now = Instant::now();
-        let Some(wall) = &mut self.wall else { return frame_rate(self.settings.frame_rate, false, battery) };
+        let Some(wall) = &mut self.wall else { return frame_rate(self.settings.frame_rate, false, saving) };
         if wall.settings_changed() {
             let s = Settings::load();
             if s != self.settings {
@@ -663,7 +684,7 @@ impl App {
             wall.keep_icon();
             wall.schedule_check(now);
         }
-        frame_rate(self.settings.frame_rate, false, battery)
+        frame_rate(self.settings.frame_rate, false, saving)
     }
 
     fn hide_windows(&self) {
@@ -753,7 +774,7 @@ impl App {
     /// nothing asks for quiet, faded out when something does, tried again
     /// later when it fails. The screen saver and the wallpaper each have
     /// their own setting; the preview never plays.
-    fn music(&mut self, battery: bool) {
+    fn music(&mut self, power: Option<&'static str>) {
         let now = Instant::now();
         let display_off = FLAGS.with(|f| f.display_off.get());
         let (on, paused) = match self.mode {
@@ -761,7 +782,7 @@ impl App {
             Mode::Full | Mode::Window => (self.settings.music, false),
             Mode::Preview(_) => return,
         };
-        let rest = music_rest(on, self.settings.volume, battery, paused, display_off, self.busy);
+        let rest = music_rest(on, self.settings.volume, power, paused, display_off, self.busy);
         if rest != self.music_quiet {
             if let Some(why) = rest {
                 log::info(format!("music: resting, {why}"));
@@ -890,7 +911,9 @@ pub fn run(mode: Mode) -> i32 {
 
     let settings = Settings::load();
     let battery_forced = battery_override();
-    FLAGS.with(|f| f.on_battery.set(battery_forced.unwrap_or_else(on_battery_now)));
+    // Energy Saver's state comes with its first notification, right after
+    // the windows register for it
+    FLAGS.with(|f| f.on_battery.set(battery_forced.is_none() && on_battery_now()));
     let force_warp = std::env::var_os("ASCIIREEF_WARP").is_some();
     let gpu = match Gpu::new(force_warp) {
         Ok(g) => g,
@@ -965,9 +988,10 @@ pub fn run(mode: Mode) -> i32 {
 
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None) }.map(Into::into).unwrap_or_default();
     let preview = matches!(mode, Mode::Preview(_));
-    let mut battery = FLAGS.with(|f| f.on_battery.get());
-    let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, battery), Instant::now());
-    log::info(format!("{} frames per second{}", pacer.fps, if battery { ", on battery" } else { "" }));
+    let power_now = || FLAGS.with(|f| power_reason(battery_forced, f.on_battery.get(), f.energy_saver.get()));
+    let mut power = power_now();
+    let mut pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, power.is_some()), Instant::now());
+    log::info(format!("{} frames per second{}", pacer.fps, power.map(|why| format!(", {why}")).unwrap_or_default()));
     let started = Instant::now();
     let mut code = 0;
     let mut msg = MSG::default();
@@ -1016,18 +1040,14 @@ pub fn run(mode: Mode) -> i32 {
                 break 'run;
             }
         }
-        if battery != FLAGS.with(|f| f.on_battery.get()) {
-            battery = !battery;
-            // the music rests on battery in App::music
-            pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, battery), Instant::now());
-            log::info(format!(
-                "{}: {} frames per second",
-                if battery { "on battery" } else { "on AC power" },
-                pacer.fps
-            ));
+        if power != power_now() {
+            power = power_now();
+            // the music rests for it too, in App::music
+            pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, power.is_some()), Instant::now());
+            log::info(format!("{}: {} frames per second", power.unwrap_or("on AC power, Energy Saver off"), pacer.fps));
         }
         if wallpaper {
-            let fps = app.wallpaper_tick(hinst, battery);
+            let fps = app.wallpaper_tick(hinst, power.is_some());
             if app.wall.as_ref().is_some_and(|w| w.gave_up()) {
                 code = fatal(
                     mode,
@@ -1036,7 +1056,7 @@ pub fn run(mode: Mode) -> i32 {
                 break 'run;
             }
             // before the idle check: the music plays on behind maximized windows
-            app.music(battery);
+            app.music(power);
             if app.wallpaper_idle() {
                 if !idle {
                     log::info("nothing to draw; waiting");
@@ -1059,7 +1079,7 @@ pub fn run(mode: Mode) -> i32 {
         if FLAGS.with(|f| f.display_off.get()) {
             // nothing to draw, and the music rests so the PC can sleep
             if !wallpaper {
-                app.music(battery);
+                app.music(power);
             }
             continue;
         }
@@ -1072,7 +1092,7 @@ pub fn run(mode: Mode) -> i32 {
         }
         // after the first frame: the screen comes first
         if !wallpaper {
-            app.music(battery);
+            app.music(power);
         }
     }
 
@@ -1115,31 +1135,61 @@ mod tests {
     }
 
     #[test]
+    fn energy_saver_saves_power_like_battery() {
+        assert_eq!(power_reason(None, false, false), None);
+        assert_eq!(power_reason(None, true, false), Some("on battery"));
+        assert_eq!(power_reason(None, false, true), Some("Energy Saver is on"));
+        assert_eq!(power_reason(None, true, true), Some("on battery"));
+        // ASCIIREEF_BATTERY decides over both
+        for (on_battery, saver) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(power_reason(Some(false), on_battery, saver), None);
+            assert_eq!(power_reason(Some(true), on_battery, saver), Some("ASCIIREEF_BATTERY=1"));
+        }
+        // and the music rests for it, saying why
+        let saver = power_reason(None, false, true);
+        assert_eq!(music_rest(true, 60, saver, false, false, None), Some("Energy Saver is on"));
+        assert_eq!(music_rest(true, 0, saver, false, false, None), Some("Energy Saver is on"));
+    }
+
+    #[test]
+    fn the_energy_saver_guid_is_the_one_in_winnt_h() {
+        // {550E8400-E29B-41D4-A716-446655440000}
+        assert_eq!(GUID_ENERGY_SAVER_STATUS, GUID::try_from("550E8400-E29B-41D4-A716-446655440000").unwrap());
+    }
+
+    #[test]
     fn the_music_plays_only_when_on_and_nothing_wants_quiet() {
-        assert_eq!(music_rest(true, 60, false, false, false, None), None);
-        assert_eq!(music_rest(true, 1, false, false, false, None), None);
-        assert_eq!(music_rest(false, 60, false, false, false, None), Some("off in Settings"));
-        assert_eq!(music_rest(true, 60, true, false, false, None), Some("on battery"));
-        assert!(music_rest(true, 60, false, true, false, None).is_some_and(|w| w.contains("paused")));
-        assert_eq!(music_rest(true, 60, false, false, true, None), Some("the displays are off"));
+        assert_eq!(music_rest(true, 60, None, false, false, None), None);
+        assert_eq!(music_rest(true, 1, None, false, false, None), None);
+        assert_eq!(music_rest(false, 60, None, false, false, None), Some("off in Settings"));
+        assert_eq!(music_rest(true, 60, Some("on battery"), false, false, None), Some("on battery"));
+        assert!(music_rest(true, 60, None, true, false, None).is_some_and(|w| w.contains("paused")));
+        assert_eq!(music_rest(true, 60, None, false, true, None), Some("the displays are off"));
         let game = Some("a full-screen app is running");
-        assert_eq!(music_rest(true, 60, false, false, false, game), game);
+        assert_eq!(music_rest(true, 60, None, false, false, game), game);
         // the setting wins over everything, so the log says what to change
-        assert_eq!(music_rest(false, 0, true, true, true, game), Some("off in Settings"));
+        assert_eq!(music_rest(false, 0, Some("on battery"), true, true, game), Some("off in Settings"));
     }
 
     #[test]
     fn volume_0_never_opens_a_stream() {
-        assert_eq!(music_rest(true, 0, false, false, false, None), Some("the volume is 0"));
+        assert_eq!(music_rest(true, 0, None, false, false, None), Some("the volume is 0"));
         // the other reasons still show in the log at volume 0
         let game = Some("a full-screen app is running");
-        assert_eq!(music_rest(true, 0, false, false, false, game), game);
-        assert_eq!(music_rest(true, 0, false, false, true, None), Some("the displays are off"));
-        assert_eq!(music_rest(true, 0, true, false, false, None), Some("on battery"));
+        assert_eq!(music_rest(true, 0, None, false, false, game), game);
+        assert_eq!(music_rest(true, 0, None, false, true, None), Some("the displays are off"));
+        assert_eq!(music_rest(true, 0, Some("on battery"), false, false, None), Some("on battery"));
         // App::music starts the music only when there's no reason to rest
         for bits in 0..32u32 {
             let busy = (bits & 16 != 0).then_some("busy");
-            let rest = music_rest(bits & 1 != 0, 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, busy);
+            let rest = music_rest(
+                bits & 1 != 0,
+                0,
+                (bits & 2 != 0).then_some("on battery"),
+                bits & 4 != 0,
+                bits & 8 != 0,
+                busy,
+            );
             assert!(rest.is_some(), "volume 0 would play with flags {bits:05b}");
         }
     }
