@@ -25,6 +25,11 @@ PrivilegesRequired=admin
 ; x64 PCs, and ARM64 PCs, which get their own native build
 ArchitecturesAllowed=x64compatible or arm64
 ArchitecturesInstallIn64BitMode=x64compatible or arm64
+#if Ver >= EncodeVer(7, 0, 0)
+; Setup itself stays 32-bit (Inno Setup 7 can build a 64-bit one): it runs on
+; Windows 10 on ARM, and the [Code] below counts on the WOW64 file system
+SetupArchitecture=x86
+#endif
 MinVersion=10.0
 ; The screen saver goes into System32. The same program goes into Program
 ; Files as AsciiReef.exe for the live wallpaper (Windows starts a .scr with
@@ -304,14 +309,27 @@ end;
 // or the install failed and rolled back): start it again as it was.
 procedure DeinitializeSetup();
 var
-  Exe: String;
+  Exe, Dir: String;
   Code: Integer;
 begin
   if WallpaperRan and not Installed then
   begin
     Exe := WallpaperProgram('');
     if Exe <> '' then
-      ExecAsOriginalUser(Exe, '/wallpaper', '', SW_SHOWNORMAL, ewNoWait, Code);
+    begin
+      Dir := ExtractFileDir(Exe);
+#if Ver >= EncodeVer(7, 0, 0)
+      // Inno Setup 7 starts it with WOW64 redirection on, so a System32 file
+      // goes by Sysnative. A 64-bit program can't use Sysnative as its
+      // current folder, so it starts in the Windows folder.
+      if CompareText(Dir, ExpandConstant('{sys}')) = 0 then
+      begin
+        Exe := AddBackslash(ExpandConstant('{sysnative}')) + ExtractFileName(Exe);
+        Dir := ExpandConstant('{win}');
+      end;
+#endif
+      ExecAsOriginalUser(Exe, '/wallpaper', Dir, SW_SHOWNORMAL, ewNoWait, Code);
+    end;
   end;
 end;
 
