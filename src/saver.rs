@@ -67,7 +67,7 @@ const BATTERY_FPS: u32 = 15;
 /// slots: a frame that takes a quarter second still moves in real time, with
 /// room to spare for the rounding.
 const MAX_CATCH_UP: f64 = 0.3;
-/// The wallpaper's music tries again this long after it failed (no audio
+/// The music tries again this long after it failed (no audio
 /// device, say), then twice as long each time, up to MUSIC_RETRY_MOST.
 const MUSIC_RETRY_FIRST: Duration = Duration::from_secs(10);
 const MUSIC_RETRY_MOST: Duration = Duration::from_secs(600);
