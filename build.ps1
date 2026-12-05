@@ -6,7 +6,8 @@
 
 .DESCRIPTION
     Release builds with cargo for x64 and ARM64, then the installer with
-    Inno Setup 6 (ISCC). Old files in dist\ are deleted first. Pass
+    Inno Setup 7, or 6 when 7 isn't installed (ISCC). Old files in dist\
+    are deleted first. Pass
     -NoInstaller to stop after the .scr files. Set ISCC to the compiler's
     path if it isn't in a standard place.
 #>
@@ -77,16 +78,18 @@ foreach ($t in $targets) {
 }
 
 if (-not $NoInstaller) {
-    $candidates = @(
-        $env:ISCC,
-        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    # Inno Setup 7 first (its 64-bit edition goes to Program Files, the
+    # 32-bit one to Program Files (x86)), then 6
+    $candidates = @($env:ISCC) + @(foreach ($v in '7', '6') {
+            foreach ($base in $env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs')) {
+                if ($base) { Join-Path $base "Inno Setup $v\ISCC.exe" }
+            }
+        }) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     $iscc = @($candidates)[0]
     if (-not $iscc) {
-        throw 'Inno Setup 6 not found. Install it (winget install JRSoftware.InnoSetup) or set ISCC to ISCC.exe.'
+        throw 'Inno Setup not found. Install Inno Setup 7 (or 6) from https://jrsoftware.org/isdl.php, or set ISCC to ISCC.exe.'
     }
+    Write-Host "installer compiler: $iscc"
     Invoke-Native $iscc /Q "/DAppVersion=$version" "/O$dist" (Join-Path $root 'installer\AsciiReef.iss')
     Write-Host "built $(Join-Path $dist "AsciiReef-Setup-$version.exe")"
 }

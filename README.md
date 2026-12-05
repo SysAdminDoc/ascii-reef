@@ -93,7 +93,7 @@ A frame of the simulation takes about 1 ms of CPU. At the 50% character size the
 
 ## Build
 
-You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The ARM64 build needs `rustup target add aarch64-pc-windows-msvc` and the MSVC ARM64 build tools, which the Visual Studio Installer lists under Individual components. The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) as well.
+You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The ARM64 build needs `rustup target add aarch64-pc-windows-msvc` and the MSVC ARM64 build tools, which the Visual Studio Installer lists under Individual components. The installer needs [Inno Setup 7](https://jrsoftware.org/isinfo.php) as well (6 still works).
 
 ```powershell
 .\build.ps1

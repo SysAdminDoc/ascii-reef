@@ -127,28 +127,43 @@ begin
 end;
 
 // Whether no running program holds Path any more: a running .exe can't be
-// opened for writing. WOW64 redirection is off so System32 means System32.
-function FileFree(Path: String): Boolean;
+// opened for writing. Path is a 64-bit (native) path, so System32 has to
+// mean System32 in this 32-bit Setup too.
+function FileOpensForWriting(Path: String): Boolean;
 var
   Handle: Integer;
+begin
+  Result := True;
+  if FileExists(Path) then
+  begin
+    Handle := CreateFile(Path, GENERIC_WRITE, FILE_SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
+    if Handle = -1 then
+      Result := False
+    else
+      CloseFileHandle(Handle);
+  end;
+end;
+
+function FileFree(Path: String): Boolean;
+#if Ver < EncodeVer(7, 0, 0)
+var
   Redirection: Boolean;
+#endif
 begin
   Result := True;
   if Path = '' then
     Exit;
+#if Ver >= EncodeVer(7, 0, 0)
+  // Inno Setup 7: System32 becomes Sysnative
+  Result := FileOpensForWriting(ApplyPathRedirRulesForCurrentProcess(True, Path));
+#else
   Redirection := EnableFsRedirection(False);
   try
-    if FileExists(Path) then
-    begin
-      Handle := CreateFile(Path, GENERIC_WRITE, FILE_SHARE_ALL, 0, OPEN_EXISTING, 0, 0);
-      if Handle = -1 then
-        Result := False
-      else
-        CloseFileHandle(Handle);
-    end;
+    Result := FileOpensForWriting(Path);
   finally
     EnableFsRedirection(Redirection);
   end;
+#endif
 end;
 
 // The files Setup replaces or removes, and the one the wallpaper ran, are free.

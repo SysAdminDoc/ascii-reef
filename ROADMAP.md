@@ -27,13 +27,6 @@
   Acceptance: two windows snapped left and right on one monitor make the log say that monitor rests. Restoring either brings drawing back. Unit tests cover two halves, four quarters, overlapping windows and a 90% case that keeps drawing.
   Complexity: M
 
-- [ ] P2 — Build the installer with Inno Setup 7
-  Why: `installer/AsciiReef.iss` calls `EnableFsRedirection`, which Inno Setup 7.0 removed, and `build.ps1` only looks for Inno Setup 6, so the release build breaks once only 7 is installed.
-  Evidence: Inno Setup 7's What's New page. jrsoftware/issrc releases (6.7.4 and 7.1.1, both 2026-10-28). `installer/AsciiReef.iss` lines 139 and 150.
-  Touches: `installer/AsciiReef.iss` (replace the redirection toggles with `{sys}` in 64-bit install mode, consider `SetupArchitecture=x64`), `build.ps1` (look for Inno Setup 7 first, then 6, under Program Files and `%LOCALAPPDATA%\Programs`).
-  Acceptance: `build.ps1` makes a working setup with only Inno Setup 7 present. It installs the x64 `.scr` into the real System32 on x64 and the ARM64 `.scr` on ARM64 (the `arm64-release-check` workflow passes). Upgrading from v1.1.0 and uninstalling behave as they do now.
-  Complexity: S
-
 - [ ] P2 — Make the Settings window follow high contrast
   Why: Settings paints its own fixed dark colors, so someone using a Windows contrast theme gets a window that ignores the colors they picked.
   Evidence: `src/config.rs` has no `SPI_GETHIGHCONTRAST`, `GetSysColor` or `WM_SYSCOLORCHANGE` handling. Microsoft's `SystemParametersInfoW` reference.
