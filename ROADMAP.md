@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Fade the wallpaper's music without blocking its window thread
-  Why: `Music::fade_out` sleeps for 0.4 s on the thread that owns a child window of Progman, so Explorer waits on the wallpaper whenever it sends that window a message during a fade.
-  Evidence: `src/music.rs:238`, called from `App::music` (`src/saver.rs:770`) whenever something goes full screen, the session locks or the power source changes. Lively #3080 (Explorer hangs while Lively is running).
-  Touches: `src/music.rs` (a fade state that `tick` steps down and that ends the engine at 0), `src/saver.rs` (`App::music` keeps the fading player until it's done). The screen saver's exit fade can stay blocking, since its windows are already hidden.
-  Acceptance: a game going full screen while the wallpaper plays music still fades it over about 0.4 s, and the wallpaper thread never goes longer than one frame without pumping messages during the fade (a unit test on the fade state, plus the log).
-  Complexity: S
-
 - [ ] P2 — Count snapped windows that together cover a monitor
   Why: The wallpaper only rests under a single window that covers a monitor or is maximized on it, so two windows snapped side by side keep it drawing where nobody can see it.
   Evidence: `src/wallpaper.rs:400-416` checks one window at a time. Lively's Performance wiki pauses at 95% coverage using a grid of tiles. Flip-model swap chains never return `DXGI_STATUS_OCCLUDED` (DXGI_STATUS docs), so the app has to work this out itself.

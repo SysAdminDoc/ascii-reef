@@ -71,8 +71,11 @@ const MAX_CATCH_UP: f64 = 0.3;
 /// device, say), then twice as long each time, up to MUSIC_RETRY_MOST.
 const MUSIC_RETRY_FIRST: Duration = Duration::from_secs(10);
 const MUSIC_RETRY_MOST: Duration = Duration::from_secs(600);
-/// How often the idle wallpaper wakes while its music loads or fades in.
+/// How often the idle wallpaper wakes while its music loads or fades.
 const MUSIC_STEP: Duration = Duration::from_millis(33);
+/// Seconds the music takes to fade out when something asks for quiet,
+/// and at the end.
+const MUSIC_FADE_OUT: f64 = 0.4;
 
 /// Why the music shouldn't play right now, or None when it may. Resting
 /// means no stream is open, and an open stream keeps the PC from sleeping.
@@ -766,8 +769,15 @@ impl App {
             self.music_quiet = rest;
         }
         if rest.is_some() {
-            if let Some(m) = self.music.take() {
-                m.fade_out(0.4);
+            // stepped from here, never slept: the wallpaper's window thread
+            // has to keep answering Explorer
+            if let Some(m) = &mut self.music {
+                m.fade(MUSIC_FADE_OUT);
+                m.tick();
+                if m.faded() {
+                    self.music = None;
+                    log::info("music: faded out");
+                }
             }
             // a later start shouldn't wait out an old failure
             self.music_retry.succeeded();
@@ -775,6 +785,7 @@ impl App {
         }
         if let Some(m) = &mut self.music {
             if !m.failed() {
+                m.resume();
                 m.set_volume(self.settings.gain());
                 m.tick();
                 return;
@@ -962,7 +973,7 @@ pub fn run(mode: Mode) -> i32 {
     let mut idle = false;
     'run: loop {
         let next = match (&app.wall, &app.music) {
-            // a fade in behind a maximized window still goes smoothly
+            // a fade in or out behind a maximized window still goes smoothly
             (Some(w), Some(m)) if idle && m.settling() => w.next_check.min(Instant::now() + MUSIC_STEP),
             (Some(w), _) if idle => w.next_check,
             _ => pacer.next(),
@@ -1069,7 +1080,7 @@ pub fn run(mode: Mode) -> i32 {
     let secs = started.elapsed().as_secs_f64();
     if let Some(m) = app.music.take() {
         log::info(format!("music at {:.1} s, playing {}", m.position(), m.is_playing()));
-        m.fade_out(0.4);
+        m.fade_out(MUSIC_FADE_OUT);
     }
     // the desktop's own wallpaper shows again
     app.detach();
