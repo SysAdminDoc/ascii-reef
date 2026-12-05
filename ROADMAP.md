@@ -4,13 +4,6 @@
 
 ### P1
 
-- [ ] P1 — Stop the screen saver's music when the displays turn off, and open no stream at Volume 0
-  Why: Music is on by default and keeps playing after the displays turn off, and Windows won't idle sleep while an audio stream is open, so a PC using ASCII Reef as its screen saver may never go to sleep.
-  Evidence: `src/saver.rs:1050` skips drawing while the displays are off but leaves `app.music` playing. `src/saver.rs:905` wants music at Volume 0 too. Lively's Common Problems wiki and Microsoft Q&A 3810638 (an open audio stream blocks sleep). Aerial #164 and Lively #2751 had the same kind of bug.
-  Touches: `src/saver.rs` (run the screen saver's music through `music_rest` the way the wallpaper's is, plus a Volume 0 reason), `src/music.rs`. Microsoft's power setting GUID docs point apps at `GUID_SESSION_DISPLAY_STATUS` rather than `GUID_CONSOLE_DISPLAY_STATE` (`src/saver.rs:157`), so switch while in there.
-  Acceptance: with `/s` running and the displays off, `powercfg /requests` lists no audio request and the log says the music is resting. At Volume 0 `Music::start` is never called. Unit tests cover the new `music_rest` cases.
-  Complexity: S
-
 - [ ] P1 — Expose the Settings window to screen readers
   Why: Settings is the only place to change anything, and its Direct2D widgets give Narrator and NVDA nothing to read or operate.
   Evidence: `src/config.rs` doesn't answer `WM_GETOBJECT`. Microsoft's guide to server-side UI Automation providers. `accesskit_windows` 0.35.2 targets `windows ^0.62`, the version this crate uses, and needs Rust 1.87.

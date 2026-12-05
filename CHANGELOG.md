@@ -4,6 +4,7 @@
 
 - The live wallpaper can play the music too. Turn on **Play music on the wallpaper** in Settings, or **Music** in the wallpaper's tray menu. It's off by default and uses the screen saver's volume. The music keeps going behind maximized windows and fades out when a game or a video goes full screen. It also stays quiet on battery or while the wallpaper is paused. The screen saver's checkbox is now called **Play music in the screen saver**.
 - The screen saver takes the Windows DLLs it needs from System32 only. Installed with a right-click and **Install**, it runs from wherever you saved it, usually Downloads, and it used to look in that folder first. A file there with the same name as one of those DLLs could have been loaded in its place. Control Flow Guard is on as well.
+- The screen saver's music stops when the displays go to sleep. It used to keep playing to a dark screen, and an open audio stream stops Windows from putting the PC to sleep. At volume 0 the music doesn't start at all, in the screen saver or on the wallpaper.
 
 ## v1.1.0 - 2026-12-03
 
