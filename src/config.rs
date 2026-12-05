@@ -661,6 +661,10 @@ impl Ui {
             let b = rect(PAD, y - 9.0, PAD + 18.0, y + 9.0);
             if on {
                 fill(b, 4.0, if hot { p.accent_hot } else { p.accent });
+                if hot && p.contrast {
+                    // a contrast theme has no lighter shade to hover with
+                    stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 6.0, p.edge_hot, 1.5);
+                }
                 unsafe {
                     brush.SetColor(&p.on_accent);
                     rt.DrawLine(
@@ -736,6 +740,10 @@ impl Ui {
                 } else if hot {
                     fill(inner, 5.0, p.hot);
                 }
+                if hot && p.contrast {
+                    let ring = rect(inner.left + 2.0, inner.top + 2.0, inner.right - 2.0, inner.bottom - 2.0);
+                    stroke(ring, 4.0, if i == chosen { p.on_accent } else { p.edge_hot }, 1.5);
+                }
                 text(name, &f.choice, s, if i == chosen { p.on_accent } else { p.quiet });
             }
         }
@@ -756,6 +764,12 @@ impl Ui {
                     p.accent
                 },
             );
+            if hot && p.contrast {
+                // the fill can't change shade, so a ring inside it shows
+                // hover, thicker while pressed
+                let ring = rect(r.left + 3.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0);
+                stroke(ring, 6.0, p.on_accent, if down { 2.5 } else { 1.5 });
+            }
             text("Done", &f.button, r, p.on_accent);
         }
 
