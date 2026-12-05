@@ -1,7 +1,13 @@
 # Link the C runtime statically: the .scr then runs on a fresh Windows
 # without the Visual C++ Redistributable.
+#
+# /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32) makes the loader
+# take statically imported DLLs from System32 only. A .scr installed with
+# right-click Install runs from wherever it was downloaded, and d3d11, dwrite,
+# d2d1, dwmapi and the rest aren't KnownDLLs, so without it a same-named file
+# in that folder would load instead. Control Flow Guard covers the Rust code.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
 
 [target.aarch64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

@@ -4,13 +4,6 @@
 
 ### P1
 
-- [ ] P1 — Load the screen saver's DLLs from System32 only
-  Why: Right-click Install on the loose `.scr` runs it from wherever it was saved, usually Downloads, and Windows checks that folder first for seven of its DLLs every time the screen saver starts.
-  Evidence: dumpbin on the v1.1.0 build shows Dependent Load Flag 0 and static imports of wtsapi32, dwmapi, d2d1, dwrite, d3d11, d3dcompiler_47 and comctl32, none of them KnownDLLs. Microsoft's `/DEPENDENTLOADFLAG` reference. The runtime loads already search System32 only (uxtheme in `src/wallpaper.rs`, mfplat in `src/music.rs`).
-  Touches: `.cargo/config.toml` (add `-C link-arg=/DEPENDENTLOADFLAG:0x800` and `-C control-flow-guard` for both MSVC targets), `build.ps1` if it passes its own flags.
-  Acceptance: `dumpbin /loadconfig` on the x64 and ARM64 `.scr` and `.exe` shows Dependent Load Flag 0x800 and CFG. Process Monitor shows the loader never probing the `.scr`'s own folder for those seven DLLs. `/s`, `/p`, `/c` and `/wallpaper` all still start.
-  Complexity: S
-
 - [ ] P1 — Stop the screen saver's music when the displays turn off, and open no stream at Volume 0
   Why: Music is on by default and keeps playing after the displays turn off, and Windows won't idle sleep while an audio stream is open, so a PC using ASCII Reef as its screen saver may never go to sleep.
   Evidence: `src/saver.rs:1050` skips drawing while the displays are off but leaves `app.music` playing. `src/saver.rs:905` wants music at Volume 0 too. Lively's Common Problems wiki and Microsoft Q&A 3810638 (an open audio stream blocks sleep). Aerial #164 and Lively #2751 had the same kind of bug.
