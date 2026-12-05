@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Count snapped windows that together cover a monitor
-  Why: The wallpaper only rests under a single window that covers a monitor or is maximized on it, so two windows snapped side by side keep it drawing where nobody can see it.
-  Evidence: `src/wallpaper.rs:400-416` checks one window at a time. Lively's Performance wiki pauses at 95% coverage using a grid of tiles. Flip-model swap chains never return `DXGI_STATUS_OCCLUDED` (DXGI_STATUS docs), so the app has to work this out itself.
-  Touches: `src/wallpaper.rs` (union the rects of visible, uncloaked, opaque windows per monitor and rest at 95% or more), unit tests for the coverage math.
-  Acceptance: two windows snapped left and right on one monitor make the log say that monitor rests. Restoring either brings drawing back. Unit tests cover two halves, four quarters, overlapping windows and a 90% case that keeps drawing.
-  Complexity: M
-
 - [ ] P2 — Make the Settings window follow high contrast
   Why: Settings paints its own fixed dark colors, so someone using a Windows contrast theme gets a window that ignores the colors they picked.
   Evidence: `src/config.rs` has no `SPI_GETHIGHCONTRAST`, `GetSysColor` or `WM_SYSCOLORCHANGE` handling. Microsoft's `SystemParametersInfoW` reference.

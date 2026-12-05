@@ -404,9 +404,68 @@ fn contains(outer: &RECT, inner: &RECT) -> bool {
     outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
 }
 
-/// A monitor is covered by a window maximized on it or a window over all of it.
-fn is_covered(monitor: &RECT, covers: &[Cover]) -> bool {
+/// How much of the desktop has to be hidden, by all the windows on it
+/// together, before a monitor rests. Lively Wallpaper pauses at 95% too.
+const COVERED_SHARE: f64 = 0.95;
+
+/// How much of `area` (0.0 to 1.0) the rectangles hide between them,
+/// overlaps counted once. Sweeps the strips between window edges and adds
+/// up the merged heights in each.
+fn covered_share(area: &RECT, rects: impl Iterator<Item = RECT>) -> f64 {
+    let total = (area.right - area.left) as i64 * (area.bottom - area.top) as i64;
+    if total <= 0 {
+        return 0.0;
+    }
+    let clipped: Vec<RECT> = rects
+        .map(|r| RECT {
+            left: r.left.max(area.left),
+            top: r.top.max(area.top),
+            right: r.right.min(area.right),
+            bottom: r.bottom.min(area.bottom),
+        })
+        .filter(|r| r.left < r.right && r.top < r.bottom)
+        .collect();
+    let mut xs: Vec<i32> = clipped.iter().flat_map(|r| [r.left, r.right]).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    let mut hidden = 0i64;
+    let mut spans: Vec<(i32, i32)> = Vec::new();
+    for strip in xs.windows(2) {
+        let (x0, x1) = (strip[0], strip[1]);
+        spans.clear();
+        spans.extend(clipped.iter().filter(|r| r.left <= x0 && r.right >= x1).map(|r| (r.top, r.bottom)));
+        spans.sort_unstable();
+        let (mut height, mut end) = (0i64, i32::MIN);
+        for &(top, bottom) in &spans {
+            let from = top.max(end);
+            if bottom > from {
+                height += (bottom - from) as i64;
+            }
+            end = end.max(bottom);
+        }
+        hidden += height * (x1 - x0) as i64;
+    }
+    hidden as f64 / total as f64
+}
+
+/// A monitor is covered by a window maximized on it, a window over all of
+/// it, or windows that between them hide nearly all of its work area (two
+/// snapped side by side, say).
+fn is_covered(monitor: &RECT, work: &RECT, covers: &[Cover]) -> bool {
     covers.iter().any(|c| c.zoomed_on.as_ref() == Some(monitor) || contains(&c.rect, monitor))
+        || covered_share(work, covers.iter().map(|c| c.rect)) >= COVERED_SHARE
+}
+
+/// The monitor without its taskbar, so snapped windows can fill it whatever
+/// the taskbar's height. The whole monitor if Windows doesn't say.
+fn work_area(monitor: &RECT) -> RECT {
+    let mon = unsafe { MonitorFromRect(monitor, MONITOR_DEFAULTTONULL) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !mon.is_invalid() && unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() && mi.rcMonitor == *monitor {
+        mi.rcWork
+    } else {
+        *monitor
+    }
 }
 
 /// A window that isn't maximized fills the whole monitor, taskbar and all:
@@ -485,7 +544,8 @@ fn covers() -> Vec<Cover> {
 /// What a look at the screen found.
 pub struct Look {
     /// One per monitor: it can't be seen, since a maximized or full-screen
-    /// window is on it, or a full-screen Direct3D game or presentation runs.
+    /// window is on it, windows together hide nearly all of it, or a
+    /// full-screen Direct3D game or presentation runs.
     pub covered: Vec<bool>,
     /// Why the wallpaper's music should rest: something full screen is up,
     /// a screen saver runs or nobody is at this session.
@@ -505,7 +565,7 @@ pub fn look(monitors: &[RECT]) -> Look {
         return Look { covered: vec![true; monitors.len()], busy };
     }
     let list = if monitors.is_empty() { Vec::new() } else { covers() };
-    let covered = monitors.iter().map(|m| is_covered(m, &list)).collect();
+    let covered = monitors.iter().map(|m| is_covered(m, &work_area(m), &list)).collect();
     let busy =
         busy.or_else(|| monitors.iter().any(|m| is_full_screen(m, &list)).then_some("a full-screen window is open"));
     Look { covered, busy }
@@ -1035,22 +1095,83 @@ mod tests {
     fn a_monitor_is_covered_by_a_maximized_or_full_screen_window() {
         let left = r(-1536, 0, 0, 864);
         let main = r(0, 0, 2560, 1440);
+        // the taskbar takes the bottom 48 px of the main monitor
+        let main_work = r(0, 0, 2560, 1392);
         // maximized on the main monitor: the window stops at the taskbar and
         // its invisible borders hang over the edges
         let maximized = Cover { rect: r(-8, -8, 2568, 1400), zoomed_on: Some(main) };
-        assert!(is_covered(&main, &[maximized]));
-        assert!(!is_covered(&left, &[maximized]));
+        assert!(is_covered(&main, &main_work, &[maximized]));
+        assert!(!is_covered(&left, &left, &[maximized]));
         // full screen (a video, a game in a borderless window)
         let full = Cover { rect: main, zoomed_on: None };
-        assert!(is_covered(&main, &[full]));
-        assert!(!is_covered(&left, &[full]));
-        // an ordinary window, however big, leaves some of the desktop showing
-        let big = Cover { rect: r(10, 0, 2560, 1440), zoomed_on: None };
-        assert!(!is_covered(&main, &[big]));
+        assert!(is_covered(&main, &main_work, &[full]));
+        assert!(!is_covered(&left, &left, &[full]));
+        // an ordinary window that leaves more than a twentieth of the desktop showing
+        let big = Cover { rect: r(200, 0, 2560, 1440), zoomed_on: None };
+        assert!(!is_covered(&main, &main_work, &[big]));
+        // one that leaves only a sliver showing counts
+        let nearly = Cover { rect: r(10, 0, 2560, 1440), zoomed_on: None };
+        assert!(is_covered(&main, &main_work, &[nearly]));
         // one stretched over both monitors covers both
         let both = Cover { rect: r(-1536, 0, 2560, 1440), zoomed_on: None };
-        assert!(is_covered(&left, &[both]) && is_covered(&main, &[both]));
-        assert!(!is_covered(&main, &[]));
+        assert!(is_covered(&left, &left, &[both]) && is_covered(&main, &main_work, &[both]));
+        assert!(!is_covered(&main, &main_work, &[]));
+    }
+
+    fn window(rect: RECT) -> Cover {
+        Cover { rect, zoomed_on: None }
+    }
+
+    #[test]
+    fn windows_that_hide_a_monitor_between_them_cover_it() {
+        let main = r(0, 0, 2560, 1440);
+        let work = r(0, 0, 2560, 1392);
+        // snapped left and right, stopping at the taskbar
+        let snapped_left = window(r(0, 0, 1280, 1392));
+        let snapped_right = window(r(1280, 0, 2560, 1392));
+        assert_eq!(covered_share(&work, [snapped_left.rect, snapped_right.rect].into_iter()), 1.0);
+        assert!(is_covered(&main, &work, &[snapped_left, snapped_right]));
+        // restoring either one brings the desktop back
+        assert!(!is_covered(&main, &work, &[snapped_left]));
+        assert!(!is_covered(&main, &work, &[snapped_right]));
+        // a hairline between them doesn't matter
+        assert!(is_covered(&main, &work, &[window(r(0, 0, 1279, 1392)), window(r(1281, 0, 2560, 1392))]));
+        // four quarters
+        let quarters = [
+            window(r(0, 0, 1280, 696)),
+            window(r(1280, 0, 2560, 696)),
+            window(r(0, 696, 1280, 1392)),
+            window(r(1280, 696, 2560, 1392)),
+        ];
+        assert!(is_covered(&main, &work, &quarters));
+        assert!(!is_covered(&main, &work, &quarters[..3]));
+        // overlapping windows count once
+        let a = r(0, 0, 1600, 1392);
+        let b = r(1000, 0, 2560, 1392);
+        assert_eq!(covered_share(&work, [a, b].into_iter()), 1.0);
+        let c = r(0, 0, 1400, 1392);
+        let d = r(1000, 0, 2000, 1392);
+        assert_eq!(covered_share(&work, [c, d, c].into_iter()), 2000.0 / 2560.0);
+        // 90% hidden: the rest is still worth drawing
+        let ninety = [snapped_left, window(r(1536, 0, 2560, 1392))];
+        assert!((covered_share(&work, ninety.iter().map(|c| c.rect)) - 0.9).abs() < 1e-9);
+        assert!(!is_covered(&main, &work, &ninety));
+    }
+
+    #[test]
+    fn only_the_part_of_a_window_on_a_monitor_counts_there() {
+        let left = r(-1536, 0, 0, 864);
+        let work = r(0, 0, 2560, 1392);
+        // filling the left monitor hides none of the main one
+        assert_eq!(covered_share(&work, [left].into_iter()), 0.0);
+        // a window across the seam hides only its own part of each
+        let across = r(-500, 0, 1280, 1392);
+        assert_eq!(covered_share(&work, [across].into_iter()), 0.5);
+        assert_eq!(covered_share(&left, [across].into_iter()), 500.0 * 864.0 / (1536.0 * 864.0));
+        // borders hanging over the edges and the taskbar don't add anything
+        assert_eq!(covered_share(&work, [r(-8, -8, 2568, 1448)].into_iter()), 1.0);
+        assert_eq!(covered_share(&work, std::iter::empty()), 0.0);
+        assert_eq!(covered_share(&r(0, 0, 0, 0), [work].into_iter()), 0.0);
     }
 
     #[test]

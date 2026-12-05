@@ -52,7 +52,7 @@ On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves
 
 ## Live wallpaper
 
-The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. A monitor that a maximized or full-screen window covers stops drawing until you can see it again. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
+The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. A monitor stops drawing while a maximized or full-screen window is on it, or while windows hide at least 95% of it between them (two snapped side by side, say). It starts again once you can see it. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
 
 The wallpaper is quiet until you turn on **Play music on the wallpaper** in Settings or **Music** in its tray menu. Then the screen saver's music plays at the same volume and keeps going behind your windows, maximized ones included. It fades out when a game or a video goes full screen, and stays off while the wallpaper is paused or the displays are asleep.
 
