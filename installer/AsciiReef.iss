@@ -112,6 +112,15 @@ function CreateFile(Name: String; Access, Share: DWORD; Security: Integer; Dispo
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseFileHandle(Handle: Integer): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+// Setup is 32-bit, so Windows sends its System32 paths to SysWOW64. Inno Setup
+// 7 doesn't turn that off for [Code] file functions any more (only for its own
+// file work), and neither 6 nor 7 does for external calls, so the checks on the
+// native System32 copy turn it off on this thread while they run. A pointer
+// fits a Longword in a 32-bit Setup.
+function Wow64DisableWow64FsRedirection(var OldValue: Longword): BOOL;
+  external 'Wow64DisableWow64FsRedirection@kernel32.dll stdcall';
+function Wow64RevertWow64FsRedirection(OldValue: Longword): BOOL;
+  external 'Wow64RevertWow64FsRedirection@kernel32.dll stdcall';
 
 // The program file a process runs, or '' when it can't be read.
 function ProcessExe(Process: THandle): String;
@@ -127,8 +136,7 @@ begin
 end;
 
 // Whether no running program holds Path any more: a running .exe can't be
-// opened for writing. Path is a 64-bit (native) path, so System32 has to
-// mean System32 in this 32-bit Setup too.
+// opened for writing. Call it with redirection off (see FileFree).
 function FileOpensForWriting(Path: String): Boolean;
 var
   Handle: Integer;
@@ -144,26 +152,51 @@ begin
   end;
 end;
 
+// Path is a native path; System32 means the 64-bit System32.
 function FileFree(Path: String): Boolean;
-#if Ver < EncodeVer(7, 0, 0)
 var
-  Redirection: Boolean;
-#endif
+  Old: Longword;
+  Off: Boolean;
 begin
   Result := True;
   if Path = '' then
     Exit;
-#if Ver >= EncodeVer(7, 0, 0)
-  // Inno Setup 7: System32 becomes Sysnative
-  Result := FileOpensForWriting(ApplyPathRedirRulesForCurrentProcess(True, Path));
-#else
-  Redirection := EnableFsRedirection(False);
+  Off := Wow64DisableWow64FsRedirection(Old);
   try
     Result := FileOpensForWriting(Path);
   finally
-    EnableFsRedirection(Redirection);
+    if Off then
+      Wow64RevertWow64FsRedirection(Old);
   end;
-#endif
+end;
+
+function NativeFileExists(Path: String): Boolean;
+var
+  Old: Longword;
+  Off: Boolean;
+begin
+  Off := Wow64DisableWow64FsRedirection(Old);
+  try
+    Result := FileExists(Path);
+  finally
+    if Off then
+      Wow64RevertWow64FsRedirection(Old);
+  end;
+end;
+
+// The 8.3 form of a native path, or the path itself when there is none.
+function NativeShortName(Path: String): String;
+var
+  Old: Longword;
+  Off: Boolean;
+begin
+  Off := Wow64DisableWow64FsRedirection(Old);
+  try
+    Result := GetShortName(Path);
+  finally
+    if Off then
+      Wow64RevertWow64FsRedirection(Old);
+  end;
 end;
 
 // The files Setup replaces or removes, and the one the wallpaper ran, are free.
@@ -255,9 +288,9 @@ end;
 function WallpaperProgram(Param: String): String;
 begin
   Result := WallpaperExe;
-  if (Result = '') or not FileExists(Result) then
+  if (Result = '') or not NativeFileExists(Result) then
     Result := ExpandConstant('{app}\AsciiReef.exe');
-  if not FileExists(Result) then
+  if not NativeFileExists(Result) then
     Result := '';
 end;
 
@@ -288,11 +321,11 @@ end;
 // someone's choice. Screen Saver Settings saves the 8.3 short path
 // (...\ASCIIR~1.SCR), so compare short paths as well. usUninstall comes
 // before any file is removed, so the installed file's short name still
-// resolves (64-bit install mode turns off WOW64 redirection for GetShortName).
+// resolves.
 function SamePath(Path, Installed: String): Boolean;
 begin
   Result := (CompareText(Path, Installed) = 0) or
-    (CompareText(GetShortName(Path), GetShortName(Installed)) = 0);
+    (CompareText(NativeShortName(Path), NativeShortName(Installed)) = 0);
 end;
 
 procedure ClearScreenSaver(RootKey: Integer; Desktop: String);

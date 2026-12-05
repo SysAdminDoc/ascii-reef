@@ -79,10 +79,11 @@ foreach ($t in $targets) {
 
 if (-not $NoInstaller) {
     # Inno Setup 7 first (its 64-bit edition goes to Program Files, the
-    # 32-bit one to Program Files (x86)), then 6
-    $candidates = @($env:ISCC) + @(foreach ($v in '7', '6') {
+    # 32-bit one to Program Files (x86), or "Inno Setup 7 (32-bit)" when
+    # installed for one user), then 6
+    $candidates = @($env:ISCC) + @(foreach ($name in 'Inno Setup 7', 'Inno Setup 7 (32-bit)', 'Inno Setup 6') {
             foreach ($base in $env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Programs')) {
-                if ($base) { Join-Path $base "Inno Setup $v\ISCC.exe" }
+                if ($base) { Join-Path $base "$name\ISCC.exe" }
             }
         }) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     $iscc = @($candidates)[0]
