@@ -785,8 +785,10 @@ impl App {
         }
         if let Some(m) = &mut self.music {
             if !m.failed() {
-                m.resume();
+                // the volume first: a fade out called off comes back up
+                // toward the volume set now, which may have changed meanwhile
                 m.set_volume(self.settings.gain());
+                m.resume();
                 m.tick();
                 return;
             }
