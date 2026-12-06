@@ -368,20 +368,24 @@ fn eco_qos() -> Result<Option<bool>> {
 
 /// Frames shown a second over the last half second or so, for the status
 /// line: 0 until that's known. Upstream 1.3.0 measures it this way, and
-/// starts the count over after a gap of 3 s. Here a gap of more than a
-/// second between two frames does it (an open tray menu, the GPU starting
-/// over, a minimized window), so a stall that short doesn't drag the next
-/// reading down either. The last reading stays up meanwhile.
+/// starts the count over after a gap of 3 s. Here a stall does it too: a
+/// gap of more than a second between two frames that's also several times
+/// the gap before it (an open tray menu, the GPU starting over, a minimized
+/// window), so a stall that short doesn't drag the next reading down. A PC
+/// that draws under one frame a second all along still gets a reading. The
+/// last reading stays up meanwhile.
 #[derive(Default)]
 struct FpsMeter {
     fps: f32,
     shown: u32,
     since: Option<Instant>,
     last: Option<Instant>,
+    /// seconds between the last two frames
+    pace: f64,
 }
 
-/// The longest gap between two frames that still counts as drawing, seconds
-/// (the pacer goes down to about 4 frames per second).
+/// A gap between two frames shorter than this is never a stall, seconds (the
+/// pacer goes down to about 4 frames per second).
 const FPS_STALL: f64 = 1.0;
 
 impl FpsMeter {
@@ -395,7 +399,12 @@ impl FpsMeter {
     fn shown(&mut self, now: Instant) {
         self.shown += 1;
         let stalled = match self.last {
-            Some(t) => now.saturating_duration_since(t).as_secs_f64() > FPS_STALL,
+            Some(t) => {
+                let gap = now.saturating_duration_since(t).as_secs_f64();
+                let stall = gap > FPS_STALL && gap > 4.0 * self.pace;
+                self.pace = gap;
+                stall
+            }
             None => true,
         };
         self.last = Some(now);
@@ -524,8 +533,8 @@ struct App {
     shift_every: f64,
     /// how far along the shift's walk this run starts
     shift_start: u64,
-    /// where the picture sits now, in whole cells
-    shift: (i32, i32),
+    /// where the picture sits now, in whole cells (None before the first frame)
+    shift: Option<(i32, i32)>,
 }
 
 /// Seconds between the picture's one-cell moves. `ASCIIREEF_SHIFT_EVERY`
@@ -830,12 +839,13 @@ impl App {
     fn frame(&mut self, step: f32, steps: u32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
         // the preview box is too small to burn in and too small to spare a cell
-        self.drawn += step as f64 * steps as f64;
         let shift = if preview { (0, 0) } else { burn_in_shift(self.drawn, self.shift_every, self.shift_start) };
-        if shift != self.shift {
-            self.shift = shift;
-            log::info(format!("picture moved to ({}, {}) cells", shift.0, shift.1));
+        if self.shift != Some(shift) {
+            let how = if self.shift.is_none() { "starts at" } else { "moved to" };
+            log::info(format!("picture {how} ({}, {}) cells", shift.0, shift.1));
+            self.shift = Some(shift);
         }
+        let mut drew = false;
         for v in &mut self.views {
             if v.covered {
                 continue;
@@ -911,6 +921,12 @@ impl App {
             }
             v.frames += 1;
             v.fps.shown(Instant::now());
+            drew = true;
+        }
+        // only time on screen counts towards the next move (a minimized
+        // window draws nothing)
+        if drew {
+            self.drawn += step as f64 * steps as f64;
         }
         true
     }
@@ -1106,7 +1122,7 @@ pub fn run(mode: Mode) -> i32 {
         drawn: 0.0,
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
-        shift: (0, 0),
+        shift: None,
     };
     if wallpaper {
         match Wallpaper::start() {
@@ -1346,6 +1362,13 @@ mod tests {
         m.shown(at(11.75));
         m.shown(at(12.0));
         assert!((m.fps - 4.0).abs() < 0.01, "{}", m.fps);
+        // and so does one at 0.8 a second, once two gaps show it's the pace
+        m.shown(at(13.25));
+        assert!((m.fps - 4.0).abs() < 0.01, "{}", m.fps);
+        m.shown(at(14.5));
+        assert!((m.fps - 0.8).abs() < 0.01, "{}", m.fps);
+        m.shown(at(15.75));
+        assert!((m.fps - 0.8).abs() < 0.01, "{}", m.fps);
     }
 
     #[test]

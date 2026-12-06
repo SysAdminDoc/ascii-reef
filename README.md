@@ -52,7 +52,7 @@ They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef`
 
 On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. Windows 11's Energy Saver does the same while it's on, plugged in or not. The live wallpaper can also stop drawing altogether at those times (see below). The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power. With `0`, ASCII Reef runs as if it were always plugged in: your frame rate and music stay as set on battery and under Energy Saver, and the wallpaper never pauses for them.
 
-Every two minutes the whole picture, status line included, moves one character up, down or sideways, slowly going round a small square. Each run starts at a different place on it, and time with the displays off or the wallpaper paused doesn't count. Nothing then sits on the same pixels for hours, which is what leaves a lasting mark on an OLED screen. The preview box stays still.
+Every two minutes the whole picture, status line included, moves one character up, down or sideways, slowly going round a small square. Each run starts at a random place on it, and time with the displays off or the wallpaper paused doesn't count. Nothing then sits on the same pixels for hours, which is what leaves a lasting mark on an OLED screen. The preview box stays still.
 
 ## Live wallpaper
 
@@ -114,7 +114,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
-| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150` and `--lowest 0.5` match the options, and `--shift` moves the picture as the screen saver would have by then |
+| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150` and `--lowest 0.5` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 
