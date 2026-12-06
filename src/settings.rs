@@ -2,12 +2,12 @@
 //! The original macOS saver's options and defaults (music, volume, status
 //! line, and for the scene the fish's lowest level since its 1.0.4, the
 //! fish, the crab and how its legs are drawn since its 1.1.0, how many fish
-//! and how big since its 1.2.0), plus the frame rate, the colors, the
+//! and how big and the aquarium since its 1.2.0), plus the frame rate, the colors, the
 //! character size, and music, giving way to other sound and pausing on
 //! battery for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
-use ascii_reef::ReefScene;
+use ascii_reef::{ReefScene, SceneKind};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -41,8 +41,46 @@ pub struct Settings {
     /// the wallpaper stops drawing while the PC saves power (battery, Energy
     /// Saver), instead of drawing 15 frames a second; off by default
     pub pause_on_battery: bool,
-    /// what's in the water on the reef
+    /// which scene the saver and the wallpaper show
+    pub scene: SceneChoice,
+    /// what's in the water on the reef, and in the aquarium
     pub reef: SceneOptions,
+    pub tank: SceneOptions,
+}
+
+/// Which scene shows: one of them every time, or either at random, drawn
+/// again for each monitor every time the saver or the wallpaper starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneChoice {
+    Reef,
+    Aquarium,
+    Random,
+}
+
+impl SceneChoice {
+    pub const ALL: [SceneChoice; 3] = [SceneChoice::Reef, SceneChoice::Aquarium, SceneChoice::Random];
+
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// The stored value as a choice; anything unknown is Random, the default.
+    pub fn from_index(v: u32) -> SceneChoice {
+        match v {
+            0 => SceneChoice::Reef,
+            1 => SceneChoice::Aquarium,
+            _ => SceneChoice::Random,
+        }
+    }
+
+    /// The scene to show, with `drawn` the one a random choice came to.
+    pub fn kind(self, drawn: SceneKind) -> SceneKind {
+        match self {
+            SceneChoice::Reef => SceneKind::Reef,
+            SceneChoice::Aquarium => SceneKind::Aquarium,
+            SceneChoice::Random => drawn,
+        }
+    }
 }
 
 /// What one scene has of its own (upstream 1.2.0's `SceneOptions`).
@@ -90,10 +128,26 @@ impl SceneOptions {
         fish_spread: 0,
     };
 
-    /// The values `prefix` + Fish, Crab and the rest hold, or `d`'s where
+    /// The aquarium's: the crab alone, as upstream 1.2.0 has it.
+    pub const TANK: SceneOptions = SceneOptions { fish: false, ..SceneOptions::REEF };
+
+    /// The reef's options and the aquarium's from `get` (a stored value by
+    /// its name), each `load`ed. The aquarium's go by upstream's names, the
+    /// reef's with "Tank" in front. One choice of legs used to hold for both
+    /// scenes, so an aquarium without legs of its own takes the reef's, as
+    /// upstream 1.2.0 does.
+    fn load_both(get: impl Fn(&str) -> Option<u32>, d: &Settings) -> (SceneOptions, SceneOptions) {
+        let reef = SceneOptions::load(&get, d.reef);
+        let tank = SceneOptions::load(
+            |name| get(&format!("Tank{name}")),
+            SceneOptions { outlined_legs: reef.outlined_legs, ..d.tank },
+        );
+        (reef, tank)
+    }
+
+    /// The values Fish, Crab and the rest hold in `get`, or `d`'s where
     /// there are none, each read back in range.
-    fn load(prefix: &str, d: SceneOptions) -> SceneOptions {
-        let get = |name: &str| read_dword(PCWSTR(named(prefix, name).as_ptr()));
+    fn load(get: impl Fn(&str) -> Option<u32>, d: SceneOptions) -> SceneOptions {
         SceneOptions {
             fish: get("Fish").map_or(d.fish, |v| v != 0),
             crab: get("Crab").map_or(d.crab, |v| v != 0),
@@ -186,7 +240,9 @@ impl Default for Settings {
             theme: Theme::Reef,
             char_size: 100,
             pause_on_battery: false,
+            scene: SceneChoice::Random,
             reef: SceneOptions::REEF,
+            tank: SceneOptions::TANK,
         }
     }
 }
@@ -211,6 +267,7 @@ fn read_dword(name: PCWSTR) -> Option<u32> {
 impl Settings {
     pub fn load() -> Settings {
         let d = Settings::default();
+        let (reef, tank) = SceneOptions::load_both(|name| read_dword(PCWSTR(named("", name).as_ptr())), &d);
         Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
             wallpaper_music: read_dword(w!("WallpaperMusic")).map_or(d.wallpaper_music, |v| v != 0),
@@ -223,13 +280,30 @@ impl Settings {
             theme: read_dword(w!("Theme")).map_or(d.theme, Theme::from_index),
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
             pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
-            reef: SceneOptions::load("", d.reef),
+            scene: read_dword(w!("Scene")).map_or(d.scene, SceneChoice::from_index),
+            reef,
+            tank,
         }
     }
 
-    /// What the scene shows: who is in the water and how they look.
+    /// The options of the scene `kind` names.
+    pub fn options(&self, kind: SceneKind) -> &SceneOptions {
+        match kind {
+            SceneKind::Reef => &self.reef,
+            SceneKind::Aquarium => &self.tank,
+        }
+    }
+
+    pub fn options_mut(&mut self, kind: SceneKind) -> &mut SceneOptions {
+        match kind {
+            SceneKind::Reef => &mut self.reef,
+            SceneKind::Aquarium => &mut self.tank,
+        }
+    }
+
+    /// What the scene shows: who is in the water there and how they look.
     pub fn apply(&self, scene: &mut ReefScene) {
-        self.reef.apply(scene);
+        self.options(scene.kind).apply(scene);
     }
 
     /// Volume as the player wants it, 0.0..=1.0.
@@ -264,8 +338,10 @@ impl Settings {
             (w!("Theme"), self.theme.index()),
             (w!("CharSize"), char_size_from(self.char_size)),
             (w!("PauseOnBattery"), self.pause_on_battery as u32),
+            (w!("Scene"), self.scene.index()),
         ];
-        let scene = self.reef.values("");
+        let mut scene = self.reef.values("");
+        scene.extend(self.tank.values("Tank"));
         let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
         let mut result = Ok(());
         for (name, v) in values {
@@ -389,6 +465,57 @@ mod tests {
         assert_eq!(get("FishSpread"), Some(50));
         assert_eq!(get("OutlinedLegs"), Some(0));
         assert_eq!(named("Tank", "Fish"), "TankFish".encode_utf16().chain([0]).collect::<Vec<_>>());
+    }
+
+    /// A store holding just `values`.
+    fn store<'a>(values: &'a [(&'a str, u32)]) -> impl Fn(&str) -> Option<u32> + 'a {
+        move |name| values.iter().find(|(n, _)| *n == name).map(|&(_, v)| v)
+    }
+
+    #[test]
+    fn the_aquarium_starts_with_the_reefs_legs() {
+        let d = Settings::default();
+        let (reef, tank) = SceneOptions::load_both(store(&[]), &d);
+        assert_eq!((reef, tank), (d.reef, d.tank));
+        // from before the aquarium: one choice of legs for both scenes
+        let (reef, tank) = SceneOptions::load_both(store(&[("OutlinedLegs", 1)]), &d);
+        assert!(reef.outlined_legs && tank.outlined_legs);
+        assert_eq!(tank, SceneOptions { outlined_legs: true, ..d.tank }, "the rest stays the aquarium's own");
+        // once it has legs of its own, those count
+        let (reef, tank) = SceneOptions::load_both(store(&[("OutlinedLegs", 1), ("TankOutlinedLegs", 0)]), &d);
+        assert!(reef.outlined_legs && !tank.outlined_legs);
+        let (reef, tank) =
+            SceneOptions::load_both(store(&[("TankOutlinedLegs", 1), ("TankFish", 1), ("TankFishCount", 9)]), &d);
+        assert!(!reef.outlined_legs && tank.outlined_legs && tank.fish && tank.fish_count == 5);
+        assert!(reef.fish == d.reef.fish && reef.fish_count == 1, "the tank's names leave the reef be");
+    }
+
+    #[test]
+    fn the_aquarium_keeps_options_of_its_own() {
+        // upstream 1.2.0's defaults: either scene at random, the tank with the crab alone
+        let d = Settings::default();
+        assert_eq!(d.scene, SceneChoice::Random);
+        assert_eq!(d.tank, SceneOptions { fish: false, ..SceneOptions::REEF });
+        for c in SceneChoice::ALL {
+            assert_eq!(SceneChoice::from_index(c.index()), c);
+        }
+        assert_eq!(SceneChoice::from_index(7), SceneChoice::Random);
+        assert_eq!(SceneChoice::Reef.kind(SceneKind::Aquarium), SceneKind::Reef);
+        assert_eq!(SceneChoice::Aquarium.kind(SceneKind::Reef), SceneKind::Aquarium);
+        assert_eq!(SceneChoice::Random.kind(SceneKind::Aquarium), SceneKind::Aquarium);
+        assert_eq!(SceneChoice::Random.kind(SceneKind::Reef), SceneKind::Reef);
+        // each scene takes its own options
+        let s = Settings { tank: SceneOptions { crab: false, fish_count: 3, ..d.tank }, ..d };
+        let mut tank = ReefScene::of_kind(SceneKind::Aquarium, 60, 20, 2.0, 7);
+        s.apply(&mut tank);
+        assert!(!tank.show_fish && !tank.show_crab && tank.fish_count() == 3);
+        let mut reef = ReefScene::new(60, 20, 2.0, 7);
+        s.apply(&mut reef);
+        assert!(reef.show_fish && reef.show_crab && reef.fish_count() == 1);
+        // saved under the reef's names with Tank in front
+        let v = s.tank.values("Tank");
+        assert!(v.iter().any(|(n, v)| *n == named("Tank", "FishCount") && *v == 3));
+        assert!(v.iter().any(|(n, v)| *n == named("", "TankCrab") && *v == 0));
     }
 
     #[test]

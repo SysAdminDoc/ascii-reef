@@ -37,7 +37,15 @@ param(
         '214x60 2 15 15,60,150 0 count=5,spread=0.5,fishsize=-0.4',
         '60x190 2 17 10,50 0 count=5',
         '190x62 2 16 10,40 0 crabsize=1',
-        '120x40 2.1 18 20,70 0 crabsize=-0.6,outlined,count=2,nofish'
+        '120x40 2.1 18 20,70 0 crabsize=-0.6,outlined,count=2,nofish',
+        '190x62 2 7 0.5,3,14.5,30 0 aquarium',
+        '214x60 2 4 5,40,120 0 aquarium',
+        '120x40 2.1 19 10,60 0 aquarium,count=3,spread=0.4',
+        '60x190 2 21 8,45 0 aquarium',
+        '38x14 2 5 1,6 0 aquarium',
+        '214x60 2 25 20,90,160 0.6 aquarium,nocrab,count=2',
+        '190x62 2 28 15,70 0 aquarium,outlined,crabsize=0.8,fishsize=1',
+        '120x40 2.1 27 30,100 0 aquarium,nofish'
     )
 )
 $ErrorActionPreference = 'Stop'

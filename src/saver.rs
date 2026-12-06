@@ -43,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
-use ascii_reef::ReefScene;
+use ascii_reef::{ReefScene, SceneKind};
 
 use crate::clock::TimeFormat;
 use crate::log;
@@ -476,6 +476,27 @@ pub(crate) fn move_scene(scene: &mut ReefScene, step: f32, steps: u32) {
     }
 }
 
+/// Either scene, the way a coin falls.
+pub(crate) fn any_scene(salt: u64) -> SceneKind {
+    if random_u64(salt ^ 0xA0A2) & 1 == 0 {
+        SceneKind::Reef
+    } else {
+        SceneKind::Aquarium
+    }
+}
+
+/// The scene Random gives the monitor at `r`: tossed the first time it's
+/// asked for, then the same for the rest of the run, so views made again
+/// for it (a display change, Explorer restarting, a retry) keep their scene.
+fn toss_for(coins: &mut Vec<(RECT, SceneKind)>, r: RECT, salt: u64) -> SceneKind {
+    if let Some(&(_, kind)) = coins.iter().find(|(at, _)| *at == r) {
+        return kind;
+    }
+    let kind = any_scene(salt);
+    coins.push((r, kind));
+    kind
+}
+
 pub(crate) fn random_seed(salt: u64) -> u64 {
     // same range as the Swift version: 1...UInt64.max >> 1
     (random_u64(salt) >> 1).max(1)
@@ -486,6 +507,9 @@ struct View {
     target: Option<WindowTarget>,
     grid: Grid,
     scene: Option<ReefScene>,
+    /// the scene a random choice came to on this monitor, for as long as
+    /// this run lasts
+    drawn: SceneKind,
     frames: u64,
     fps: FpsMeter,
     /// the monitor's DPI when the window can't tell (0: ask the window)
@@ -507,6 +531,7 @@ impl View {
             target: None,
             grid: Grid::new(),
             scene: None,
+            drawn: any_scene(hwnd.0 as u64),
             frames: 0,
             fps: FpsMeter::default(),
             dpi: 0,
@@ -529,6 +554,8 @@ struct App {
     mode: Mode,
     gpu: Gpu,
     views: Vec<View>,
+    /// each monitor's scene for Random (`toss_for`)
+    coins: Vec<(RECT, SceneKind)>,
     settings: Settings,
     music: Option<Music>,
     /// wallpaper: why its music should rest, from the last look at the screen
@@ -622,7 +649,9 @@ impl App {
                             None,
                         )?
                     };
-                    self.views.push(View::new(hwnd));
+                    let mut v = View::new(hwnd);
+                    v.drawn = toss_for(&mut self.coins, *r, hwnd.0 as u64);
+                    self.views.push(v);
                 }
                 if let Some(first) = self.views.first() {
                     unsafe {
@@ -744,6 +773,7 @@ impl App {
             match desk.create_view(hinst, CLASS, *r) {
                 Ok(hwnd) => {
                     let mut v = View::new(hwnd);
+                    v.drawn = toss_for(&mut self.coins, *r, hwnd.0 as u64);
                     v.dpi = wallpaper::monitor_dpi(r);
                     v.screen = *r;
                     self.views.push(v);
@@ -942,21 +972,24 @@ impl App {
                     return false;
                 }
             };
+            let kind = self.settings.scene.kind(v.drawn);
             let stale = match &v.scene {
                 None => true,
-                Some(s) => s.cols != v.grid.cols || s.rows != v.grid.rows || s.time > SCENE_HOURS * 3600.0,
+                Some(s) => {
+                    s.cols != v.grid.cols || s.rows != v.grid.rows || s.kind != kind || s.time > SCENE_HOURS * 3600.0
+                }
             };
             if resized || stale {
                 self.seeds += 1;
                 let seed = random_seed(self.seeds);
                 // the fish starts somewhere new on every monitor and every start
                 let settings = &self.settings;
-                let scene =
-                    ReefScene::scattered(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed, |s| settings.apply(s));
+                let (cols, rows) = (v.grid.cols, v.grid.rows);
+                let scene = ReefScene::scattered(kind, cols, rows, v.grid.cell_aspect(), seed, |s| settings.apply(s));
                 let at = scene.fish().pos;
                 log::info(format!(
-                    "scene {}x{} cells of {}x{} px ({}), seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
-                    v.grid.cols, v.grid.rows, v.grid.cell_w, v.grid.cell_h, v.grid.font, at.x, at.y, at.z
+                    "scene {kind:?} {cols}x{rows} cells of {}x{} px ({}), seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
+                    v.grid.cell_w, v.grid.cell_h, v.grid.font, at.x, at.y, at.z
                 ));
                 v.scene = Some(scene);
             }
@@ -1172,6 +1205,7 @@ pub fn run(mode: Mode) -> i32 {
         mode,
         gpu,
         views: Vec::new(),
+        coins: Vec::new(),
         settings,
         music: None,
         busy: None,
@@ -1370,6 +1404,22 @@ pub fn run(mode: Mode) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_monitor_keeps_its_scene_for_the_run() {
+        let mut coins = Vec::new();
+        let a = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let b = RECT { left: 1920, right: 3840, ..a };
+        let first = toss_for(&mut coins, a, 1);
+        // views made again for it toss no more
+        assert!((2..60).all(|salt| toss_for(&mut coins, a, salt) == first));
+        toss_for(&mut coins, b, 3);
+        assert_eq!(coins.len(), 2);
+        assert!((4..60).all(|salt| toss_for(&mut coins, a, salt) == first));
+        // a new run tosses again: over a few, both scenes come up
+        let runs: Vec<SceneKind> = (0..60).map(|salt| toss_for(&mut Vec::new(), b, salt)).collect();
+        assert!(runs.contains(&SceneKind::Reef) && runs.contains(&SceneKind::Aquarium));
+    }
 
     #[test]
     fn preview_never_runs_faster_than_30() {

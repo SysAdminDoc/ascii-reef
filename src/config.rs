@@ -1,8 +1,9 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
 //! the options sheet in Settings.swift: its options plus the wallpaper's
-//! music and Pause on battery, the frame rate, the colors and the character
-//! size down the left, the scene's fish and crab down the middle, saved as
-//! soon as they change, and a Done button.
+//! music and Pause on battery, the frame rate, the colors, the character
+//! size and the scene down the left, each scene's fish and crab down the
+//! middle under a tab that picks the scene, saved as soon as they change,
+//! and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
@@ -36,10 +37,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
 use ascii_reef::gpu::{grid_size, SizeStops, Theme};
+use ascii_reef::SceneKind;
 
 use crate::log;
 use crate::preview::{Monitor, Preview};
-use crate::settings::{char_size_from, Settings, CHAR_SIZES, FISH_COUNTS, FRAME_RATES, SIZES, SPREADS};
+use crate::settings::{char_size_from, SceneChoice, Settings, CHAR_SIZES, FISH_COUNTS, FRAME_RATES, SIZES, SPREADS};
 
 pub(crate) const CLASS: PCWSTR = w!("AsciiReefSettings");
 
@@ -52,8 +54,8 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom: the first LEFT down the left, the
-/// scene's own down the middle.
-const ROWS: [Item; 18] = [
+/// scene's own down the middle (under the tab, Item::Shown).
+const ROWS: [Item; 19] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -64,6 +66,7 @@ const ROWS: [Item; 18] = [
     Item::Rate,
     Item::Colors,
     Item::Size,
+    Item::Scene,
     Item::Fish,
     Item::Count,
     Item::Lowest,
@@ -73,7 +76,7 @@ const ROWS: [Item; 18] = [
     Item::Legs,
     Item::CrabSize,
 ];
-const LEFT: usize = 10;
+const LEFT: usize = 11;
 const H: f32 = ROW_TOP + ROW_H * LEFT as f32 + 72.0;
 /// The options alone, in their two columns.
 const NARROW: f32 = 2.0 * W;
@@ -268,6 +271,11 @@ enum Item {
     Rate,
     Colors,
     Size,
+    /// which scene the screen saver and the wallpaper draw
+    Scene,
+    /// the tab over the middle column: whose options it shows, and which
+    /// scene draws beside them
+    Shown,
     Fish,
     Count,
     Lowest,
@@ -279,7 +287,7 @@ enum Item {
     Done,
 }
 
-const ORDER: [Item; 19] = [
+const ORDER: [Item; 21] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -290,6 +298,8 @@ const ORDER: [Item; 19] = [
     Item::Rate,
     Item::Colors,
     Item::Size,
+    Item::Scene,
+    Item::Shown,
     Item::Fish,
     Item::Count,
     Item::Lowest,
@@ -329,10 +339,13 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 
 /// Where `item` is in a window `width` wide (NARROW, or WIDE with the
 /// scene): the options every scene shares down the left, the scene's own
-/// down the middle, Done in the bottom right corner.
+/// down the middle under their tab, Done in the bottom right corner.
 fn row(item: Item, width: f32) -> D2D_RECT_F {
     if item == Item::Done {
         return rect(width - PAD - 92.0, H - 22.0 - 34.0, width - PAD, H - 22.0);
+    }
+    if item == Item::Shown {
+        return rect(W + 16.0, 17.0, 2.0 * W - 16.0, 17.0 + ROW_H);
     }
     let i = ROWS.iter().position(|&i| i == item).unwrap_or(0);
     let (x, k) = if i < LEFT { (0.0, i) } else { (W, i - LEFT) };
@@ -345,15 +358,17 @@ fn column(item: Item) -> f32 {
     row(item, NARROW).left - 16.0
 }
 
-/// Whether `item` can be changed with settings `s`: what's only for the
-/// music, the fish or the crab is grayed out without them, and the spread
-/// of sizes with one fish.
-fn live(s: &Settings, item: Item) -> bool {
-    let r = &s.reef;
+/// Whether `item` can be changed with settings `s` while the middle column
+/// shows scene `shown`'s options: what's only for the music, the fish or
+/// the crab is grayed out without them, the spread of sizes with one fish,
+/// and the fish's lowest level in the aquarium (its fish swim the whole tank).
+fn live(s: &Settings, shown: SceneKind, item: Item) -> bool {
+    let r = s.options(shown);
     match item {
         Item::Volume => s.music || s.wallpaper_music,
         Item::GiveWay => s.wallpaper_music,
-        Item::Count | Item::Lowest | Item::FishSize => r.fish,
+        Item::Lowest => r.fish && shown == SceneKind::Reef,
+        Item::Count | Item::FishSize => r.fish,
         Item::Spread => r.fish && r.fish_count > 1,
         Item::Legs | Item::CrabSize => r.crab,
         _ => true,
@@ -362,12 +377,12 @@ fn live(s: &Settings, item: Item) -> bool {
 
 /// The item `step` places from `from` in the tab order (back for a
 /// negative step), passing over the ones grayed out.
-fn next_focus(s: &Settings, from: Item, step: isize) -> Item {
+fn next_focus(s: &Settings, shown: SceneKind, from: Item, step: isize) -> Item {
     let n = ORDER.len() as isize;
     let mut i = ORDER.iter().position(|&x| x == from).unwrap_or(0) as isize;
     for _ in 0..n {
         i = (i + step).rem_euclid(n);
-        if live(s, ORDER[i as usize]) {
+        if live(s, shown, ORDER[i as usize]) {
             break;
         }
     }
@@ -506,6 +521,9 @@ struct Ui {
     rt: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
     palette: Palette,
     s: Settings,
+    /// the scene whose options the middle column shows, and which the
+    /// scene beside them draws
+    shown: SceneKind,
     focus: Item,
     hover: Option<Item>,
     /// the segment of a choice row under the mouse
@@ -534,7 +552,7 @@ thread_local! {
 
 impl Ui {
     fn enabled(&self, item: Item) -> bool {
-        live(&self.s, item)
+        live(&self.s, self.shown, item)
     }
 
     fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
@@ -584,12 +602,13 @@ impl Ui {
 
     /// A slider row's value and range, or None for other rows.
     fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
+        let o = self.s.options(self.shown);
         match item {
             Item::Volume => Some((self.s.volume as i32, 0, 100)),
-            Item::Lowest => Some((self.s.reef.lowest as i32, 0, 100)),
-            Item::FishSize => Some((self.s.reef.fish_size, *SIZES.start(), *SIZES.end())),
-            Item::CrabSize => Some((self.s.reef.crab_size, *SIZES.start(), *SIZES.end())),
-            Item::Spread => Some((self.s.reef.fish_spread as i32, *SPREADS.start() as i32, *SPREADS.end() as i32)),
+            Item::Lowest => Some((o.lowest as i32, 0, 100)),
+            Item::FishSize => Some((o.fish_size, *SIZES.start(), *SIZES.end())),
+            Item::CrabSize => Some((o.crab_size, *SIZES.start(), *SIZES.end())),
+            Item::Spread => Some((o.fish_spread as i32, *SPREADS.start() as i32, *SPREADS.end() as i32)),
             Item::Size => {
                 // where the saved size draws, which a size from v1.1.0 may sit between
                 let stops = size_stops(self.hwnd);
@@ -632,14 +651,15 @@ impl Ui {
             }
             Item::Lowest => {
                 let v = v.clamp(0, 100) as u32;
-                if v != self.s.reef.lowest {
-                    self.s.reef.lowest = v;
+                let o = self.s.options_mut(self.shown);
+                if v != o.lowest {
+                    o.lowest = v;
                     self.save();
                 }
             }
             Item::FishSize | Item::CrabSize => {
                 let v = v.clamp(*SIZES.start(), *SIZES.end());
-                let r = &mut self.s.reef;
+                let r = self.s.options_mut(self.shown);
                 let size = if item == Item::FishSize { &mut r.fish_size } else { &mut r.crab_size };
                 if v != *size {
                     *size = v;
@@ -648,8 +668,9 @@ impl Ui {
             }
             Item::Spread => {
                 let v = v.clamp(0, *SPREADS.end() as i32) as u32;
-                if v != self.s.reef.fish_spread {
-                    self.s.reef.fish_spread = v;
+                let o = self.s.options_mut(self.shown);
+                if v != o.fish_spread {
+                    o.fish_spread = v;
                     self.save();
                 }
             }
@@ -687,8 +708,13 @@ impl Ui {
         match item {
             Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
             Item::Colors => (self.s.theme.index() as usize, Theme::ALL.len()),
-            Item::Count => (self.s.reef.fish_count.saturating_sub(*FISH_COUNTS.start()) as usize, FISH_COUNTS.count()),
-            Item::Legs => (if self.s.reef.outlined_legs { 0 } else { 1 }, 2),
+            Item::Scene => (self.s.scene.index() as usize, SceneChoice::ALL.len()),
+            Item::Shown => (if self.shown == SceneKind::Reef { 0 } else { 1 }, 2),
+            Item::Count => {
+                let n = self.s.options(self.shown).fish_count;
+                (n.saturating_sub(*FISH_COUNTS.start()) as usize, FISH_COUNTS.count())
+            }
+            Item::Legs => (if self.s.options(self.shown).outlined_legs { 0 } else { 1 }, 2),
             _ => (0, 0),
         }
     }
@@ -709,17 +735,35 @@ impl Ui {
                     self.save();
                 }
             }
+            Item::Scene => {
+                let c = SceneChoice::ALL[i.min(SceneChoice::ALL.len() - 1)];
+                if c != self.s.scene {
+                    self.s.scene = c;
+                    // a scene of its own brings up its options; Random keeps the tab
+                    self.shown = c.kind(self.shown);
+                    self.save();
+                }
+            }
+            Item::Shown => {
+                let k = if i == 0 { SceneKind::Reef } else { SceneKind::Aquarium };
+                if k != self.shown {
+                    self.shown = k;
+                    self.redraw();
+                }
+            }
             Item::Count => {
                 let n = (*FISH_COUNTS.start() + i as u32).min(*FISH_COUNTS.end());
-                if n != self.s.reef.fish_count {
-                    self.s.reef.fish_count = n;
+                let o = self.s.options_mut(self.shown);
+                if n != o.fish_count {
+                    o.fish_count = n;
                     self.save();
                 }
             }
             Item::Legs => {
                 let outlined = i == 0;
-                if outlined != self.s.reef.outlined_legs {
-                    self.s.reef.outlined_legs = outlined;
+                let o = self.s.options_mut(self.shown);
+                if outlined != o.outlined_legs {
+                    o.outlined_legs = outlined;
                     self.save();
                 }
             }
@@ -763,14 +807,16 @@ impl Ui {
                 self.save();
             }
             Item::Fish => {
-                self.s.reef.fish = !self.s.reef.fish;
+                let o = self.s.options_mut(self.shown);
+                o.fish = !o.fish;
                 self.save();
             }
             Item::Crab => {
-                self.s.reef.crab = !self.s.reef.crab;
+                let o = self.s.options_mut(self.shown);
+                o.crab = !o.crab;
                 self.save();
             }
-            Item::Rate | Item::Colors | Item::Count | Item::Legs => {
+            Item::Rate | Item::Colors | Item::Scene | Item::Shown | Item::Count | Item::Legs => {
                 let (i, n) = self.choice(item);
                 self.choose(item, (i + 1) % n);
             }
@@ -781,7 +827,7 @@ impl Ui {
     }
 
     fn move_focus(&mut self, step: isize) {
-        self.focus = next_focus(&self.s, self.focus, step);
+        self.focus = next_focus(&self.s, self.shown, self.focus, step);
         self.keys = true;
         self.redraw();
     }
@@ -909,16 +955,16 @@ impl Ui {
 
         text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), p.text);
         text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), p.logo);
-        text("On the reef", &f.body, rect(W + PAD, 16.0, NARROW - PAD, 54.0), p.quiet);
 
         // hover wash behind a row
-        for item in ROWS {
+        for item in ROWS.into_iter().chain([Item::Shown]) {
             if (self.hover == Some(item) || self.dragging == Some(item)) && self.enabled(item) {
                 fill(row(item, self.width), 8.0, p.wash);
             }
         }
 
         // checkboxes
+        let o = self.s.options(self.shown);
         for (item, label, on) in [
             (Item::Music, "Play music in the screen saver", self.s.music),
             (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
@@ -926,8 +972,8 @@ impl Ui {
             (Item::Status, "Show the status line", self.s.status_line),
             (Item::Clock, "Show the time", self.s.clock),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
-            (Item::Fish, "Show the fish", self.s.reef.fish),
-            (Item::Crab, "Show the crab", self.s.reef.crab),
+            (Item::Fish, "Show the fish", o.fish),
+            (Item::Crab, "Show the crab", o.crab),
         ] {
             let r = row(item, self.width);
             let y = mid(&r);
@@ -1040,9 +1086,13 @@ impl Ui {
         let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
         let legs: Vec<String> = ["Outlined", "Strokes"].map(String::from).to_vec();
         let counts: Vec<String> = FISH_COUNTS.map(|n| n.to_string()).collect();
+        let scenes: Vec<String> = ["Reef", "Aquarium", "Random"].map(String::from).to_vec();
+        let tabs: Vec<String> = ["Reef", "Aquarium"].map(String::from).to_vec();
         for (item, label, names) in [
             (Item::Rate, "Frame rate", &rates),
             (Item::Colors, "Colors", &themes),
+            (Item::Scene, "Scene", &scenes),
+            (Item::Shown, "Options for", &tabs),
             (Item::Count, "How many", &counts),
             (Item::Legs, "Crab's legs", &legs),
         ] {
@@ -1455,9 +1505,9 @@ fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
 /// while it rests.
 fn scene_tick(scene: &mut Preview, hwnd: HWND) -> Option<Instant> {
     let m = monitor(hwnd);
-    let (s, place) = UI.with(|u| u.borrow().as_ref().map(|ui| (ui.s, ui.scene_place(m))))?;
+    let (s, kind, place) = UI.with(|u| u.borrow().as_ref().map(|ui| (ui.s, ui.shown, ui.scene_place(m))))?;
     let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
-    scene.tick(&s, place, m, shown, Instant::now())
+    scene.tick(&s, kind, place, m, shown, Instant::now())
 }
 
 fn open(owner: Option<HWND>) -> Result<()> {
@@ -1523,6 +1573,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
         if wide { "with the scene beside the options" } else { "without the scene, the screen is too small" },
         zoom * 100.0
     ));
+    let s = Settings::load();
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             hwnd,
@@ -1532,7 +1583,9 @@ fn open(owner: Option<HWND>) -> Result<()> {
             round,
             rt: None,
             palette,
-            s: Settings::load(),
+            s,
+            // Random opens on the reef's
+            shown: s.scene.kind(SceneKind::Reef),
             focus: Item::Done,
             hover: None,
             hover_segment: None,
@@ -1752,9 +1805,12 @@ mod tests {
 
     #[test]
     fn tab_order_is_the_rows_then_done() {
-        // a row left out of ORDER could be clicked but never reached with Tab
-        assert_eq!(&ORDER[..ROWS.len()], &ROWS[..]);
-        assert_eq!(&ORDER[ROWS.len()..], &[Item::Done]);
+        // a row left out of ORDER could be clicked but never reached with
+        // Tab; the tab comes before the rows it shows
+        assert_eq!(&ORDER[..LEFT], &ROWS[..LEFT]);
+        assert_eq!(ORDER[LEFT], Item::Shown);
+        assert_eq!(&ORDER[LEFT + 1..=ROWS.len()], &ROWS[LEFT..]);
+        assert_eq!(&ORDER[ROWS.len() + 1..], &[Item::Done]);
     }
 
     #[test]
@@ -1801,7 +1857,7 @@ mod tests {
         // alone, as big as the height lets them
         let (area, frame, dpi) = ((1366, 720), (22, 53), 144);
         let (wide, zoom) = fit(area, frame, dpi);
-        assert!(!wide && zoom > 0.85 && zoom < 1.0, "{zoom}");
+        assert!(!wide && (zoom - (720.0 - 53.0) / (H * 1.5)).abs() < 1e-5, "{zoom}");
         assert!(fits(area, frame, dpi, (wide, zoom)));
         // a narrow screen: the options alone, at full size
         assert_eq!(fit((1000, 1400), (16, 39), 96), (false, 1.0));
@@ -1864,62 +1920,88 @@ mod tests {
         assert_eq!(row(Item::Fish, NARROW).top, row(Item::Music, NARROW).top);
         assert_eq!(row(Item::CrabSize, NARROW).top, ROW_TOP + ROW_H * 7.0);
         assert_eq!((column(Item::Size), column(Item::Count), column(Item::CrabSize)), (0.0, W, W));
+        // the tab heads the middle column, above its first row
+        assert_eq!((column(Item::Shown), column(Item::Scene)), (W, 0.0));
+        assert!(row(Item::Shown, NARROW).bottom <= row(Item::Fish, NARROW).top);
         // no two rows overlap, and none reaches Done or the scene
         let done = row(Item::Done, WIDE);
-        for (n, &a) in ROWS.iter().enumerate() {
+        let all: Vec<Item> = ROWS.into_iter().chain([Item::Shown]).collect();
+        for (n, &a) in all.iter().enumerate() {
             let ra = row(a, WIDE);
             assert!(ra.right <= SCENE_L && ra.bottom <= done.top, "{a:?}");
-            for &b in &ROWS[n + 1..] {
+            for &b in &all[n + 1..] {
                 let rb = row(b, WIDE);
                 let apart = ra.right <= rb.left || rb.right <= ra.left || ra.bottom <= rb.top || rb.bottom <= ra.top;
                 assert!(apart, "{a:?} and {b:?}");
             }
         }
         // a choice's segments sit inside its own row, after the label
-        let r = row(Item::Count, NARROW);
-        for i in 0..5 {
-            let s = segment(Item::Count, i, 5);
-            assert!(s.left >= W + TRACK_L && s.right <= r.right && s.top >= r.top && s.bottom <= r.bottom, "{s:?}");
+        for (item, n) in [(Item::Count, 5), (Item::Scene, 3), (Item::Shown, 2)] {
+            let r = row(item, NARROW);
+            for i in 0..n {
+                let s = segment(item, i, n);
+                let inside = s.left >= column(item) + TRACK_L && s.right <= r.right;
+                assert!(inside && s.top >= r.top && s.bottom <= r.bottom, "{item:?} {s:?}");
+            }
         }
     }
 
     #[test]
     fn options_gray_out_without_what_they_are_for() {
+        use SceneKind::{Aquarium, Reef};
         let d = Settings::default();
         // one fish has no spread of sizes
         assert_eq!(d.reef.fish_count, 1);
-        assert!(!live(&d, Item::Spread));
+        assert!(!live(&d, Reef, Item::Spread));
         let two = Settings { reef: SceneOptions { fish_count: 2, ..d.reef }, ..d };
         for i in [Item::Count, Item::Lowest, Item::FishSize, Item::Spread, Item::Legs, Item::CrabSize] {
-            assert!(live(&two, i), "{i:?}");
+            assert!(live(&two, Reef, i), "{i:?}");
         }
         let no_fish = Settings { reef: SceneOptions { fish: false, ..two.reef }, ..d };
         for i in [Item::Count, Item::Lowest, Item::FishSize, Item::Spread] {
-            assert!(!live(&no_fish, i), "{i:?}");
+            assert!(!live(&no_fish, Reef, i), "{i:?}");
         }
-        for i in [Item::Fish, Item::Crab, Item::Legs, Item::CrabSize] {
-            assert!(live(&no_fish, i), "{i:?}");
+        for i in [Item::Fish, Item::Crab, Item::Legs, Item::CrabSize, Item::Scene, Item::Shown] {
+            assert!(live(&no_fish, Reef, i), "{i:?}");
         }
         let no_crab = Settings { reef: SceneOptions { crab: false, ..two.reef }, ..d };
-        assert!(!live(&no_crab, Item::Legs) && !live(&no_crab, Item::CrabSize));
-        assert!(live(&no_crab, Item::Crab) && live(&no_crab, Item::FishSize));
+        assert!(!live(&no_crab, Reef, Item::Legs) && !live(&no_crab, Reef, Item::CrabSize));
+        assert!(live(&no_crab, Reef, Item::Crab) && live(&no_crab, Reef, Item::FishSize));
+        // the aquarium's options are its own: no fish until they're turned on there
+        assert!(!d.tank.fish);
+        assert!(!live(&d, Aquarium, Item::Count) && live(&d, Reef, Item::Count));
+        let tank = Settings { tank: SceneOptions { fish: true, fish_count: 2, ..d.tank }, ..d };
+        for i in [Item::Count, Item::FishSize, Item::Spread] {
+            assert!(live(&tank, Aquarium, i), "{i:?}");
+        }
+        // and its fish swim the whole tank, so they have no lowest level
+        assert!(!live(&tank, Aquarium, Item::Lowest) && live(&tank, Reef, Item::Lowest));
     }
 
     #[test]
     fn tab_passes_over_what_is_grayed_out() {
+        use SceneKind::{Aquarium, Reef};
         let d = Settings::default();
-        // from the left column into the middle and on
-        assert_eq!(next_focus(&d, Item::Size, 1), Item::Fish);
-        assert_eq!(next_focus(&d, Item::Fish, -1), Item::Size);
+        // from the left column to the tab, into the middle and on
+        assert_eq!(next_focus(&d, Reef, Item::Size, 1), Item::Scene);
+        assert_eq!(next_focus(&d, Reef, Item::Scene, 1), Item::Shown);
+        assert_eq!(next_focus(&d, Reef, Item::Shown, 1), Item::Fish);
+        assert_eq!(next_focus(&d, Reef, Item::Fish, -1), Item::Shown);
         // one fish: the spread is skipped
-        assert_eq!(next_focus(&d, Item::FishSize, 1), Item::Crab);
-        assert_eq!(next_focus(&d, Item::Crab, -1), Item::FishSize);
+        assert_eq!(next_focus(&d, Reef, Item::FishSize, 1), Item::Crab);
+        assert_eq!(next_focus(&d, Reef, Item::Crab, -1), Item::FishSize);
         // no crab: Crab goes on to Done
         let no_crab = Settings { reef: SceneOptions { crab: false, fish_count: 3, ..d.reef }, ..d };
-        assert_eq!(next_focus(&no_crab, Item::FishSize, 1), Item::Spread);
-        assert_eq!(next_focus(&no_crab, Item::Crab, 1), Item::Done);
-        assert_eq!(next_focus(&no_crab, Item::Done, -1), Item::Crab);
-        assert_eq!(next_focus(&d, Item::Done, 1), Item::Music);
+        assert_eq!(next_focus(&no_crab, Reef, Item::FishSize, 1), Item::Spread);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Crab, 1), Item::Done);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Crab);
+        assert_eq!(next_focus(&d, Reef, Item::Done, 1), Item::Music);
+        // the aquarium's own options: no fish there by default, and the
+        // lowest level is passed over once there are
+        assert_eq!(next_focus(&d, Aquarium, Item::Fish, 1), Item::Crab);
+        let tank = Settings { tank: SceneOptions { fish: true, ..d.tank }, ..d };
+        assert_eq!(next_focus(&tank, Aquarium, Item::Count, 1), Item::FishSize);
+        assert_eq!(next_focus(&tank, Reef, Item::Count, 1), Item::Lowest);
     }
 
     #[test]

@@ -3,11 +3,11 @@
 //!
 //!   cargo run --release --example dump -- 190x62 2 7 1,5,14.5 [LOWEST [FLAGS]]
 //!
-//! FLAGS is a comma list of `nofish`, `nocrab`, `outlined`, `strokes`,
-//! `count=N`, `fishsize=X`, `spread=X` and `crabsize=X` (sizes as upstream's
-//! options: 0 is the size the scene gives).
+//! FLAGS is a comma list of `aquarium`, `nofish`, `nocrab`, `outlined`,
+//! `strokes`, `count=N`, `fishsize=X`, `spread=X` and `crabsize=X` (sizes as
+//! upstream's options: 0 is the size the scene gives).
 
-use ascii_reef::ReefScene;
+use ascii_reef::{ReefScene, SceneKind};
 
 fn fnv(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -32,7 +32,9 @@ fn main() {
     let mut times: Vec<f32> = args[3].split(',').map(|t| t.parse().unwrap()).collect();
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
-    let mut scene = ReefScene::new(cols, rows, aspect, seed);
+    let flags: Vec<&str> = args.get(5).map(|f| f.split(',').collect()).unwrap_or_default();
+    let kind = if flags.contains(&"aquarium") { SceneKind::Aquarium } else { SceneKind::Reef };
+    let mut scene = ReefScene::of_kind(kind, cols, rows, aspect, seed);
     if let Some(lowest) = args.get(4) {
         match lowest.parse::<f32>() {
             Ok(v) if (0.0..=1.0).contains(&v) => scene.set_lowest(v),
@@ -42,12 +44,13 @@ fn main() {
             }
         }
     }
-    for flag in args.get(5).map(|f| f.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+    for flag in flags {
         let (name, value) = match flag.split_once('=') {
             Some((name, v)) => (name, v.parse::<f32>().ok()),
             None => (flag, None),
         };
         match (name, value) {
+            ("aquarium", None) => {}
             ("nofish", None) => scene.show_fish = false,
             ("nocrab", None) => scene.show_crab = false,
             ("outlined", None) => scene.crab.outlined_legs = true,
@@ -58,7 +61,7 @@ fn main() {
             ("crabsize", Some(v)) => scene.set_crab_scale(1.0 + v),
             _ => {
                 eprintln!(
-                    "FLAGS takes nofish, nocrab, outlined, strokes, count=, fishsize=, spread= and crabsize=, not {flag}"
+                    "FLAGS takes aquarium, nofish, nocrab, outlined, strokes, count=, fishsize=, spread= and crabsize=, not {flag}"
                 );
                 std::process::exit(2);
             }

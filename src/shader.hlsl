@@ -11,6 +11,8 @@ cbuffer Uniforms : register(b0) {
     float glowAmount;
     float pad0, pad1;
     float4 tint;       // rgb and 1 for one phosphor color, all 0 for the reef's own
+    float4 waterTop;   // the scene's water at the top of the picture, and at its bottom
+    float4 waterDeep;
 };
 
 Texture2D<float4> cells : register(t0);
@@ -28,7 +30,7 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
     float2 uv = frag / float2(rw, rh);
 
     // deep water: a little lighter where the light comes in
-    float3 col = lerp(float3(0.016, 0.026, 0.050), float3(0.004, 0.006, 0.012), smoothstep(0.0, 0.9, uv.y));
+    float3 col = lerp(waterTop.rgb, waterDeep.rgb, smoothstep(0.0, 0.9, uv.y));
     float2 v = uv - float2(0.5, 0.42);
     col *= 1.0 - 0.55 * dot(v, v);
 

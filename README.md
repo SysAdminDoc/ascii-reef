@@ -10,7 +10,7 @@
 ![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
 
-A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone and a crab picks its way over the sand, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the crab, the way characters are picked and the music are all a0s's design.
+A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone and a crab picks its way over the sand, all of it drawn in text characters, while a slow underwater ambient loop plays. In the second scene, the aquarium, the crab has a small sea-water tank to itself, with sea grass, a giant clam, a few stones and air bubbling up. The fish, the anemone, the crab, the aquarium, the way characters are picked and the music are all a0s's design.
 
 Nothing in it is a video. The fish, the crab and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
 
@@ -44,15 +44,16 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
+- **Scene.** What the screen saver and the wallpaper show: **Reef**, **Aquarium** or **Random**, the default. Random tosses a coin for each monitor every time the screen saver or the wallpaper starts, so one screen can have the reef while the next has the tank. Each monitor keeps its scene until the next start.
 
-The reef's own options sit in the middle column, under **On the reef**:
+Each scene keeps its own fish and crab options, down the middle column. **Options for** at the top of it picks the scene you're setting up, and the live scene beside the options switches with it. Picking Reef or Aquarium under **Scene** turns to that scene's options too.
 
-- **Show the fish.** On by default. Turn it off for a reef with just the crab.
+- **Show the fish.** On by default on the reef. Turn it off for a reef with just the crab. The aquarium starts without one, and turning it on there puts a small clownfish in the tank.
 - **How many.** One fish by default, or up to five. They share the anemone and keep out of each other's way.
-- **Fish's lowest.** How far down the fish swim. At 0%, the default, they go all the way down among the anemone's arms and over the sand, then come back up. At 100% they keep near the top of their range, the way the fish swam in earlier versions. Anything between sets the bottom of the range part of the way up.
+- **Fish's lowest.** How far down the fish swim. At 0%, the default, they go all the way down among the anemone's arms and over the sand, then come back up. At 100% they keep near the top of their range, the way the fish swam in earlier versions. Anything between sets the bottom of the range part of the way up. It's for the reef only and stays grayed out on the aquarium's options, where the fish swim the whole tank.
 - **Fish size.** Smaller or bigger than usual, from -95% to +200%. The mark under the slider is the usual size, and the mouse moves it in steps of 5%.
 - **Size spread.** With two fish or more, how far apart their sizes are, up to 50% either way. The first fish keeps the size above, the next two are that much bigger and smaller, and the last two half as much.
-- **Show the crab.** On by default. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close.
+- **Show the crab.** On by default in both scenes. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close.
 - **Crab's legs.** **Strokes**, the default, draws them as lines that run along each leg. **Outlined** draws them with an outline and a filling, like its claws.
 - **Crab size.** Smaller or bigger than usual, from -95% to +200%, like the fish.
 
@@ -62,7 +63,7 @@ What's only for the fish is grayed out while they're hidden, and the same goes f
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
-The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
+The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
@@ -104,7 +105,10 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | `src/crab.rs` | The crab. Its errands, the legs that step a few at a time and the claws that dig, pick and snap. |
 | `src/seabed.rs` | The sea floor: low dunes, the rise the anemone sits on and the dents the crab leaves, which fill in again. |
 | `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the way of the fish and the crab and slowly eases back. |
-| `src/scene.rs` | Light shafts, the sand, drifting specks and silt, bubbles and sea fans, plus the step that turns shaded cells into characters. |
+| `src/scene.rs` | What every scene shares: the fish and the crab in it, the silt the crab stirs up, the status line and the step that turns shaded cells into characters. |
+| `src/reef.rs` | The reef. The anemone on its rise in the sand, the sea fans beside it, light shafts, drifting specks and bubbles. |
+| `src/aquarium.rs` | The aquarium, a small sea-water tank seen through its front glass. Sand banked up to the back, a few stones, a lamp over the water and air bubbling up from between the stones. |
+| `src/weed.rs`, `src/clam.rs` | The tank's sea grass, whose blades sway and give way to whoever pushes through, and its giant clam, which shuts when something comes close and lets out a few bubbles as it does. |
 | `src/gpu.rs`, `src/shader.hlsl` | One full-screen Direct3D 11 pass that looks each pixel up in a DirectWrite glyph atlas (`src/atlas.rs`) and adds a soft glow. A phosphor color is applied there too. |
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
 | `src/wallpaper.rs` | The live wallpaper. It finds the window behind the desktop icons, runs the tray icon and Start with Windows, and notices covered monitors. |
@@ -135,7 +139,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
-| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--fish 3`, `--fish-size 0.5`, `--spread 0.3`, `--no-crab`, `--crab-size -0.4` and `--outlined` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
+| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--fish 3`, `--fish-size 0.5`, `--spread 0.3`, `--no-crab`, `--crab-size -0.4`, `--outlined` and `--scene aquarium` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 
@@ -147,7 +151,7 @@ ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the 
 
 ## Credits
 
-ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows. The look follows the ASCII aquarium clips posted by @ascii.lab.
+ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows, the reef and the aquarium both. The look follows the ASCII aquarium clips posted by @ascii.lab.
 
 The live wallpaper gets behind the desktop icons the way Gerald Degeneve described in [Draw Behind Desktop Icons in Windows 8+](https://www.codeproject.com/Articles/856020/Draw-Behind-Desktop-Icons-in-Windows-plus) and the way [Lively Wallpaper](https://github.com/rocksdanister/lively) does it on Windows 11 24H2. Its dark tray menu uses the uxtheme calls written up in [ysc3839/win32-darkmode](https://github.com/ysc3839/win32-darkmode).
 

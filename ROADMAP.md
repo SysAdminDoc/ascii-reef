@@ -21,10 +21,3 @@
   Touches: `src/config.rs` (a timer that draws during the move loop), `src/preview.rs`, `src/gpu.rs` (present reports occlusion).
   Acceptance: The harness drags the window by its caption and sees the scene change between two captures taken mid-drag. A fully covered Settings window logs that it's resting and draws no frames until uncovered.
   Complexity: S
-
-- [ ] P3 — Aquarium scene, with a scene choice per display
-  Why: Upstream added a second scene (an aquarium with a clam, sea grass and stones) and lets each display show Reef, Aquarium or Random.
-  Evidence: a0s/ascii-reef v1.2.0 release notes.
-  Touches: new scene modules (aquarium, clam, sea grass), the per-view scene in `src/saver.rs`, `src/settings.rs`, `src/config.rs`, `parity/swift`.
-  Acceptance: each monitor can show its own scene, Random picks again at every start, the wallpaper follows the same choice, and `parity/run.ps1` passes against upstream 1.2.0.
-  Complexity: L

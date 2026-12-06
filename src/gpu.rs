@@ -205,7 +205,7 @@ impl Gpu {
         unsafe { device.CreateRasterizerState(&rd, Some(&mut raster))? };
 
         let bd = D3D11_BUFFER_DESC {
-            ByteWidth: 64,
+            ByteWidth: 96,
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
             ..Default::default()
@@ -494,7 +494,9 @@ impl Grid {
         }
         let pitch = (self.cols * 4) as u32;
         let tint = theme.tint();
-        let u: [f32; 16] = [
+        // the water behind everything: each scene has its own
+        let (top, deep) = scene.water();
+        let u: [f32; 24] = [
             self.origin_x + (self.shift.0 * self.cell_w as i32) as f32,
             self.origin_y + (self.shift.1 * self.cell_h as i32) as f32,
             self.cell_w as f32,
@@ -511,6 +513,14 @@ impl Grid {
             tint[1],
             tint[2],
             tint[3],
+            top.x,
+            top.y,
+            top.z,
+            0.0,
+            deep.x,
+            deep.y,
+            deep.z,
+            0.0,
         ];
         let ctx = &gpu.ctx;
         unsafe {

@@ -49,8 +49,12 @@ pub trait Habitat {
     fn look(&mut self, t: f32);
     /// Draws everything. `cast` draws the fish and the crab, `silt` what
     /// they raised from the floor.
-    fn draw(&self, buf: &mut CellBuffer, t: f32, who: Who, cast: Cast, silt: Cast);
+    fn draw(&mut self, buf: &mut CellBuffer, t: f32, who: Who, cast: Cast, silt: Cast);
     /// The character and colour of a cell that is water, floor or something
     /// of this place. True if it is a character of an object.
     fn resolve(&self, buf: &mut CellBuffer, c: usize, r: usize, t: f32, who: Who) -> bool;
+    /// After every cell has its character: light that falls on whole
+    /// surfaces, per cell. Upstream also hands it a backdrop to light, which
+    /// no place uses yet.
+    fn finish(&self, _buf: &mut CellBuffer, _t: f32) {}
 }

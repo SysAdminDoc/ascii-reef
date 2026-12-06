@@ -10,7 +10,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use ascii_reef::gpu::{grid_size, Gpu, Grid, WindowTarget};
-use ascii_reef::ReefScene;
+use ascii_reef::{ReefScene, SceneKind};
 
 use crate::clock::TimeFormat;
 use crate::log;
@@ -126,10 +126,19 @@ impl Preview {
         })
     }
 
-    /// A frame if one is due, at `place` for monitor `m`. Returns when the
-    /// next one is due (or the next try after a failed draw), or None while
-    /// the Settings window is minimized or hidden (`shown` false).
-    pub fn tick(&mut self, s: &Settings, place: RECT, m: Monitor, shown: bool, now: Instant) -> Option<Instant> {
+    /// A frame of the scene `kind` names if one is due, at `place` for
+    /// monitor `m`. Returns when the next one is due (or the next try after a
+    /// failed draw), or None while the Settings window is minimized or hidden
+    /// (`shown` false).
+    pub fn tick(
+        &mut self,
+        s: &Settings,
+        kind: SceneKind,
+        place: RECT,
+        m: Monitor,
+        shown: bool,
+        now: Instant,
+    ) -> Option<Instant> {
         if !shown {
             if !self.resting {
                 self.resting = true;
@@ -171,7 +180,7 @@ impl Preview {
         };
         let (step, slots) = (pacer.step(), pacer.frame(now));
         let next = pacer.next();
-        match self.draw(s, place, m, step, slots) {
+        match self.draw(s, kind, place, m, step, slots) {
             Ok(true) => {
                 if self.failures > 0 {
                     self.failures = 0;
@@ -228,7 +237,7 @@ impl Preview {
     }
 
     /// False when the device went away.
-    fn draw(&mut self, s: &Settings, place: RECT, m: Monitor, step: f32, slots: u32) -> Result<bool> {
+    fn draw(&mut self, s: &Settings, kind: SceneKind, place: RECT, m: Monitor, step: f32, slots: u32) -> Result<bool> {
         if place != self.place {
             self.place = place;
             unsafe {
@@ -263,10 +272,11 @@ impl Preview {
             Some(t) => t.resize(gpu, w, h)?,
             None => self.target = Some(WindowTarget::new(gpu, self.hwnd, w, h)?),
         }
-        if self.scene.as_ref().is_none_or(|sc| sc.cols != cols || sc.rows != rows) {
+        if self.scene.as_ref().is_none_or(|sc| sc.cols != cols || sc.rows != rows || sc.kind != kind) {
             self.seeds += 1;
             let seed = random_seed(self.seeds);
-            self.scene = Some(ReefScene::scattered(cols, rows, self.grid.cell_aspect(), seed, |sc| s.apply(sc)));
+            self.scene = Some(ReefScene::scattered(kind, cols, rows, self.grid.cell_aspect(), seed, |sc| s.apply(sc)));
+            log::info(format!("settings preview: the {kind:?} scene"));
         }
         let (Some(scene), Some(target)) = (&mut self.scene, &self.target) else { return Ok(false) };
         scene.show_hud = s.status_line;

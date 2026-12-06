@@ -422,7 +422,7 @@ impl Habitat for Reef {
         self.cam.pos.y = 0.45 + 0.03 * (time * 0.037).sin();
     }
 
-    fn draw(&self, buf: &mut CellBuffer, time: f32, who: Who, cast: Cast, silt: Cast) {
+    fn draw(&mut self, buf: &mut CellBuffer, time: f32, who: Who, cast: Cast, silt: Cast) {
         self.draw_seabed(buf);
         self.anemone.draw(buf, &self.cam);
         cast(buf, &self.cam);

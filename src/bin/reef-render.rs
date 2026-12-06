@@ -6,6 +6,7 @@
 //!               [--theme reef|green|amber|white] [--char-size 50..200] [--shift]
 //!               [--lowest 0..1] [--no-fish] [--no-crab] [--outlined | --strokes]
 //!               [--fish 1..5] [--fish-size -0.95..2] [--spread 0..0.5] [--crab-size -0.95..2]
+//!               [--scene reef|aquarium]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 //!
 //! The sizes are next to the scene's own, as in the saver's options: 0 is as
@@ -21,7 +22,7 @@ use std::time::Instant;
 
 use ascii_reef::core::PI;
 use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, Offscreen, Theme, SHIFT_EVERY};
-use ascii_reef::ReefScene;
+use ascii_reef::{ReefScene, SceneKind};
 
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
@@ -66,6 +67,7 @@ fn main() {
     let mut fish_size = 0.0f32;
     let mut spread = 0.0f32;
     let mut crab_size = 0.0f32;
+    let mut kind = SceneKind::Reef;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -107,6 +109,17 @@ fn main() {
                 if p.len() == 3 {
                     video = Some((p[0], p[1], p[2]));
                 }
+            }
+            "--scene" => {
+                let v = value();
+                kind = match v.as_str() {
+                    "reef" => SceneKind::Reef,
+                    "aquarium" => SceneKind::Aquarium,
+                    _ => {
+                        eprintln!("--scene takes reef or aquarium, not {v}");
+                        exit(2);
+                    }
+                };
             }
             "--shift" => shift = true,
             "--no-fish" => fish = false,
@@ -156,7 +169,7 @@ fn main() {
     let ph = (height as f64 * scale) as u32;
     let mut grid = Grid::new();
     grid.layout(&gpu, pw, ph, scale, char_size as f64 / 100.0).unwrap_or_else(|e| fail(&format!("layout failed: {e}")));
-    let mut scene = ReefScene::new(grid.cols, grid.rows, grid.cell_aspect(), seed);
+    let mut scene = ReefScene::of_kind(kind, grid.cols, grid.rows, grid.cell_aspect(), seed);
     scene.show_hud = hud;
     scene.set_lowest(lowest);
     scene.show_fish = fish;

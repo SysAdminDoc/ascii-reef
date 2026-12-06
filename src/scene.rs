@@ -1,6 +1,7 @@
 //! Port of parity/swift/Scene.swift: whoever is in the water, the place they
 //! are in, and the pass that turns it all into characters.
 
+use crate::aquarium::Aquarium;
 use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer};
 use crate::core::*;
 use crate::crab::{self, Crab, Stir, StirKind, BASE_W};
@@ -19,21 +20,33 @@ struct Silt {
     grain: bool,
 }
 
-/// Where the scene is.
+/// Which place a scene is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneKind {
+    /// the open reef with the anemone
+    Reef,
+    /// a small sea-water tank seen through its front glass
+    Aquarium,
+}
+
+/// Where the scene is; each is big, so they live on the heap.
 pub(crate) enum Place {
-    Reef(Reef),
+    Reef(Box<Reef>),
+    Aquarium(Box<Aquarium>),
 }
 
 impl Place {
     fn get(&self) -> &dyn Habitat {
         match self {
-            Place::Reef(r) => r,
+            Place::Reef(r) => &**r,
+            Place::Aquarium(a) => &**a,
         }
     }
 
     fn get_mut(&mut self) -> &mut dyn Habitat {
         match self {
-            Place::Reef(r) => r,
+            Place::Reef(r) => &mut **r,
+            Place::Aquarium(a) => &mut **a,
         }
     }
 }
@@ -56,6 +69,8 @@ const SIZE_AT: [f32; 5] = [0.0, 1.0, -1.0, 0.5, -0.5];
 pub struct ReefScene {
     pub cols: usize,
     pub rows: usize,
+    /// the place it is in, for as long as it lasts
+    pub kind: SceneKind,
     pub buf: CellBuffer,
     pub time: f32,
     pub show_hud: bool,
@@ -101,7 +116,13 @@ impl ReefScene {
     /// each always starts (what the parity test checks against the Swift
     /// original).
     pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, None::<fn(&mut ReefScene)>)
+        ReefScene::of_kind(SceneKind::Reef, cols, rows, cell_aspect, seed)
+    }
+
+    /// The scene for a seed in the place `kind` names, the fish and the crab
+    /// where they always start.
+    pub fn of_kind(kind: SceneKind, cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
+        ReefScene::build(kind, cols, rows, cell_aspect, seed, None::<fn(&mut ReefScene)>)
     }
 
     /// The same scene, but the crab starts at any of the places it goes to
@@ -111,13 +132,14 @@ impl ReefScene {
     /// the places, so the anemone, the sea fans, the sand and the snow are
     /// the ones `new` makes for the seed.
     pub fn scattered(
+        kind: SceneKind,
         cols: usize,
         rows: usize,
         cell_aspect: f32,
         seed: u64,
         setup: impl FnOnce(&mut ReefScene),
     ) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, Some(setup))
+        ReefScene::build(kind, cols, rows, cell_aspect, seed, Some(setup))
     }
 
     /// The first fish of the school, the one that always swims.
@@ -200,6 +222,7 @@ impl ReefScene {
     }
 
     fn build(
+        kind: SceneKind,
         cols: usize,
         rows: usize,
         cell_aspect: f32,
@@ -209,7 +232,10 @@ impl ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
-        let place = Place::Reef(Reef::new(cols, rows, cell_aspect, seed, &mut rng));
+        let place = match kind {
+            SceneKind::Reef => Place::Reef(Box::new(Reef::new(cols, rows, cell_aspect, seed, &mut rng))),
+            SceneKind::Aquarium => Place::Aquarium(Box::new(Aquarium::new(cols, rows, cell_aspect, seed, &mut rng))),
+        };
         let p = place.get();
         let crab = Crab::new(p.crab_start(), p.seabed());
         let k = p.fish_size() / 1.2;
@@ -228,6 +254,7 @@ impl ReefScene {
         let mut scene = ReefScene {
             cols,
             rows,
+            kind,
             buf: CellBuffer::new(cols, rows),
             time: 0.0,
             show_hud: true,
@@ -433,8 +460,9 @@ impl ReefScene {
             }
         };
         let mut silt = |buf: &mut CellBuffer, cam: &Camera| draw_silt(buf, cam, silt, cols, rows);
-        self.place.get().draw(&mut self.buf, time, who, &mut cast, &mut silt);
+        self.place.get_mut().draw(&mut self.buf, time, who, &mut cast, &mut silt);
         self.resolve();
+        self.place.get().finish(&mut self.buf, time);
         if self.show_hud {
             self.draw_hud();
         }
@@ -723,6 +751,7 @@ mod tests {
     fn reef(s: &ReefScene) -> &Reef {
         match &s.place {
             Place::Reef(r) => r,
+            Place::Aquarium(_) => panic!("not the reef"),
         }
     }
 
@@ -832,6 +861,47 @@ mod tests {
     }
 
     #[test]
+    fn the_aquarium_is_a_scene_of_its_own() {
+        assert_eq!(ReefScene::new(120, 40, 2.0, 5).kind, SceneKind::Reef);
+        let mut a = ReefScene::of_kind(SceneKind::Aquarium, 190, 62, 2.0, 7);
+        let mut b = ReefScene::of_kind(SceneKind::Aquarium, 190, 62, 2.0, 7);
+        assert_eq!(a.kind, SceneKind::Aquarium);
+        assert!(matches!(a.place, Place::Aquarium(_)));
+        for _ in 0..90 {
+            a.advance(1.0 / 30.0);
+            b.advance(1.0 / 30.0);
+        }
+        a.render();
+        b.render();
+        assert_eq!(a.cells, b.cells);
+        // the glass and the sand, the stones, the weed and the clam
+        for m in [mat::WALL, mat::SAND, mat::STONE, mat::WEED, mat::CLAM] {
+            assert!(a.buf.mat.contains(&m), "material {m}");
+        }
+        // with its own water behind the characters
+        assert_ne!(a.water(), ReefScene::new(190, 62, 2.0, 7).water());
+    }
+
+    #[test]
+    fn the_aquarium_fits_any_grid_and_stays_finite() {
+        for (c, r) in [(1, 1), (8, 4), (38, 14), (60, 190), (400, 120)] {
+            let mut s = ReefScene::of_kind(SceneKind::Aquarium, c, r, 2.0, 3);
+            s.advance(0.5);
+            s.render();
+            assert_eq!(s.cells.len(), s.cols * s.rows * 4);
+        }
+        let mut s = ReefScene::of_kind(SceneKind::Aquarium, 160, 50, 2.0, 11);
+        s.set_fish_count(3);
+        for _ in 0..(30 * 240) {
+            s.advance(1.0 / 30.0);
+        }
+        s.render();
+        let f = s.fish();
+        assert!(f.pos.x.is_finite() && f.pos.y.is_finite() && f.pos.z.is_finite());
+        assert!(s.char_count > 500);
+    }
+
+    #[test]
     fn long_runs_stay_finite() {
         let mut s = ReefScene::new(160, 50, 2.0, 11);
         for _ in 0..(30 * 240) {
@@ -849,15 +919,17 @@ mod tests {
         // some pairs of small neighbors together (its `| 1`), as Swift's does
         let seeds =
             [6_168_680_868_707_000_123, 507_432_205_954_554_353, 3_141_592_653_589_793, 2_718_281_828_459, 77_777, 42];
-        let starts: Vec<V3> =
-            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, |_| ()).fish().pos).collect();
+        let starts: Vec<V3> = seeds
+            .iter()
+            .map(|&seed| ReefScene::scattered(SceneKind::Reef, 190, 62, 2.0, seed, |_| ()).fish().pos)
+            .collect();
         for (i, a) in starts.iter().enumerate() {
             for b in &starts[i + 1..] {
                 assert!(length(*a - *b) > 0.05, "{a:?} and {b:?}");
             }
         }
         // the same seed puts it in the same place
-        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], |_| ()).fish().pos, starts[3]);
+        assert_eq!(ReefScene::scattered(SceneKind::Reef, 190, 62, 2.0, seeds[3], |_| ()).fish().pos, starts[3]);
         // and `new` keeps the one start the parity test checks
         assert_eq!(
             ReefScene::new(190, 62, 2.0, seeds[0]).fish().pos,
@@ -872,7 +944,7 @@ mod tests {
             for (c, r) in [(190, 62), (60, 190), (120, 40)] {
                 for lowest in [0.0, 1.0] {
                     let a = ReefScene::new(c, r, 2.0, seed);
-                    let mut b = ReefScene::scattered(c, r, 2.0, seed, |s| s.set_lowest(lowest));
+                    let mut b = ReefScene::scattered(SceneKind::Reef, c, r, 2.0, seed, |s| s.set_lowest(lowest));
                     let what = format!("seed {seed} {c}x{r} lowest {lowest}");
                     let (ra, rb) = (reef(&a), reef(&b));
                     assert!(ra.snow.iter().zip(&rb.snow).all(|(x, y)| x.p == y.p), "{what}");
@@ -917,10 +989,12 @@ mod tests {
     fn a_hidden_crab_stirs_nothing_while_the_scene_settles() {
         let seeds = [7, 77_777, 3_141_592_653_589_793, 2_718_281_828_459];
         // a crab that's shown digs and stirs up silt within the settling second or so
-        let stirred = seeds.iter().filter(|&&seed| !ReefScene::scattered(190, 62, 2.0, seed, |_| ()).silt.is_empty());
+        let stirred = seeds
+            .iter()
+            .filter(|&&seed| !ReefScene::scattered(SceneKind::Reef, 190, 62, 2.0, seed, |_| ()).silt.is_empty());
         assert!(stirred.count() > 0);
         for seed in seeds {
-            let s = ReefScene::scattered(190, 62, 2.0, seed, |s| s.show_crab = false);
+            let s = ReefScene::scattered(SceneKind::Reef, 190, 62, 2.0, seed, |s| s.show_crab = false);
             assert!(s.silt.is_empty(), "seed {seed}: {} bits of silt", s.silt.len());
             assert_eq!(reef(&s).bounds.crab, None, "seed {seed}");
         }
