@@ -1662,8 +1662,13 @@ mod tests {
         let mut rng = Rng::new(0xC4AB);
         let start = c.pos;
         let mut moved: f32 = 0.0;
+        let (mut digs, mut steps) = (0, 0);
         for k in 0..(60 * 600) {
             c.update(1.0 / 60.0, k as f32 / 60.0, &mut rng, &g, &sea, None);
+            for s in c.take_stirs() {
+                digs += (s.kind == StirKind::Dig) as i32;
+                steps += (s.kind == StirKind::Step) as i32;
+            }
             moved = moved.max(length(c.pos - start));
             assert!(c.pos.x.is_finite() && c.pos.y.is_finite() && c.pos.z.is_finite(), "frame {k}");
             assert!(c.pos.z > g.z_back - 0.5 && c.pos.z < g.z_front + 0.5, "frame {k}: {:?}", c.pos);
@@ -1673,8 +1678,8 @@ mod tests {
             assert!(above > -0.05 && above < 0.4, "frame {k}: {above}");
         }
         assert!(moved > 0.5, "it never went anywhere ({moved})");
-        // and it digs, steps and so on
-        assert!(!c.take_stirs().is_empty() || moved > 0.5);
+        // and its claws dig and its feet come down on the sand
+        assert!(digs > 0 && steps > 0, "{digs} digs, {steps} steps");
     }
 
     #[test]

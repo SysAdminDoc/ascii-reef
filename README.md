@@ -53,7 +53,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
-The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock, the fish, the crab and its legs all show in it as you change them. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, drawn bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
+The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock, the fish, the crab and its legs all show in it as you change them. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
@@ -92,7 +92,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | --- | --- |
 | `src/cellbuffer.rs` | The rasterizer. It fills triangles, draws strokes and finds the rim of each shape. |
 | `src/fish.rs` | The clownfish. Where it wants to go, how each tail beat pushes it, the bending body, the face and the fins, which are drawn as single rays. |
-| `src/crab.rs` | The crab. Its errands, the legs that step one at a time and the claws that dig, pick and snap. |
+| `src/crab.rs` | The crab. Its errands, the legs that step a few at a time and the claws that dig, pick and snap. |
 | `src/seabed.rs` | The sea floor: low dunes, the rise the anemone sits on and the dents the crab leaves, which fill in again. |
 | `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the way of the fish and the crab and slowly eases back. |
 | `src/scene.rs` | Light shafts, the sand, drifting specks and silt, bubbles and sea fans, plus the step that turns shaded cells into characters. |

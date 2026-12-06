@@ -268,6 +268,7 @@ impl Fish {
         // the look through the glass is not always the first thing it does
         self.leg_count = rng.int(2) as i32;
         self.since_approach = rng.int(5) as i32;
+        self.since_crab = rng.int(8);
     }
 
     fn pick_target(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {

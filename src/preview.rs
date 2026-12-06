@@ -266,7 +266,7 @@ impl Preview {
         if self.scene.as_ref().is_none_or(|sc| sc.cols != cols || sc.rows != rows) {
             self.seeds += 1;
             let seed = random_seed(self.seeds);
-            self.scene = Some(ReefScene::scattered(cols, rows, self.grid.cell_aspect(), seed, s.lowest()));
+            self.scene = Some(ReefScene::scattered(cols, rows, self.grid.cell_aspect(), seed, |sc| s.apply(sc)));
         }
         let (Some(scene), Some(target)) = (&mut self.scene, &self.target) else { return Ok(false) };
         scene.show_hud = s.status_line;

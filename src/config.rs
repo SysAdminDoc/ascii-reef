@@ -334,13 +334,16 @@ fn scene_box(m: Monitor) -> D2D_RECT_F {
 /// it all fits).
 fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
     let k = dpi.max(96) as f32 / 96.0;
-    let room = |w: f32| ((area.0 - frame.0) as f32 / (w * k)).min((area.1 - frame.1) as f32 / (H * k)).min(1.0);
-    let (wide, narrow) = (room(WIDE), room(W));
-    // on a short screen the height sets the size either way, and leaving
-    // the scene out wouldn't make the options any bigger (unless even half
-    // size is too big, when the narrower window at least fits across)
-    if wide >= LEAST_ZOOM || (wide >= narrow && wide >= 0.5) {
-        (true, wide)
+    let across = |w: f32| (area.0 - frame.0) as f32 / (w * k);
+    let down = (area.1 - frame.1) as f32 / (H * k);
+    let (wide, narrow) = (across(WIDE).min(down).min(1.0), across(W).min(down).min(1.0));
+    // The scene goes only where the width is what makes everything small:
+    // leaving it out has to draw the options a good deal bigger (on a short
+    // screen the height sets the size either way), or the wide window has
+    // to be too wide even at half size.
+    let keep = wide >= LEAST_ZOOM || (across(WIDE) >= 0.5 && narrow < wide * 1.1);
+    if keep {
+        (true, wide.max(0.5))
     } else {
         (false, narrow.max(0.5))
     }
@@ -1677,7 +1680,14 @@ mod tests {
         let area = ((WIDE * 0.7) as i32 + 16, (H * 0.9) as i32 + 39);
         let (wide, zoom) = fit(area, (16, 39), 96);
         assert!(!wide && zoom > 0.89, "{zoom}");
-        // never smaller than half size, however small the screen
+        // but not for a sliver: 79% with it, held to 80% by the height without it
+        let area = ((WIDE * 0.79) as i32 + 16, (H * 0.8) as i32 + 39);
+        let (wide, zoom) = fit(area, (16, 39), 96);
+        assert!(wide && zoom < LEAST_ZOOM, "{zoom}");
+        // too short for even half size, but wide enough: the scene stays, at half size
+        assert_eq!(fit((1280, 672), (27, 66), 240), (true, 0.5));
+        // never smaller than half size, however small the screen, and
+        // without the scene once even that is too wide
         assert_eq!(fit((640, 400), (22, 53), 192), (false, 0.5));
     }
 

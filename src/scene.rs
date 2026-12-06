@@ -97,16 +97,23 @@ impl ReefScene {
     /// each always starts (what the parity test checks against the Swift
     /// original).
     pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, false, 0.0)
+        ReefScene::build(cols, rows, cell_aspect, seed, None::<fn(&mut ReefScene)>)
     }
 
     /// The same scene, but the crab starts at any of the places it goes to
-    /// and the fish anywhere it might swim, down to `lowest` (see
-    /// `set_lowest`). It throws dice of its own for that, so the anemone,
+    /// and the fish anywhere it might swim. `setup` sets the scene's options
+    /// first (who is shown, how low the fish goes), so the scene settles
+    /// with them. It throws dice of its own for the places, so the anemone,
     /// the sea fans, the sand and the snow are the ones `new` makes for the
     /// seed.
-    pub fn scattered(cols: usize, rows: usize, cell_aspect: f32, seed: u64, lowest: f32) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, true, lowest)
+    pub fn scattered(
+        cols: usize,
+        rows: usize,
+        cell_aspect: f32,
+        seed: u64,
+        setup: impl FnOnce(&mut ReefScene),
+    ) -> ReefScene {
+        ReefScene::build(cols, rows, cell_aspect, seed, Some(setup))
     }
 
     /// How far down the fish swims, 0..=1: 0 is all the way to the sand,
@@ -122,7 +129,13 @@ impl ReefScene {
         }
     }
 
-    fn build(cols: usize, rows: usize, cell_aspect: f32, seed: u64, scattered: bool, lowest: f32) -> ReefScene {
+    fn build(
+        cols: usize,
+        rows: usize,
+        cell_aspect: f32,
+        seed: u64,
+        scattered: Option<impl FnOnce(&mut ReefScene)>,
+    ) -> ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
@@ -238,11 +251,12 @@ impl ReefScene {
             glow_b: vec![V3::ZERO; n],
         };
         scene.fish.pos = v3(rx * 0.9, 1.5, 0.6);
-        scene.set_lowest(lowest);
-        if scattered {
+        if let Some(setup) = scattered {
+            setup(&mut scene);
             let mut dice = Rng::new(seed ^ SCATTER_DICE);
             scene.crab.scatter(&mut dice, &scene.ground, &scene.seabed);
-            scene.bounds.crab = Some(scene.crab.pos);
+            // a hidden crab is nothing for the fish to keep clear of
+            scene.bounds.crab = scene.show_crab.then_some(scene.crab.pos);
             let b = scene.bounds;
             scene.fish.scatter(&mut dice, &b, &scene.seabed);
         }
@@ -786,14 +800,13 @@ impl ReefScene {
     /// The most columns the status line can reach: every cell drawn and the
     /// frame rate shown with three digits.
     fn hud_widest(&self) -> usize {
-        let cells = (self.cols * self.rows).to_string().len();
-        let text = format!(
-            "tail {:.1} Hz   speed {:.2}   chars {}   999 fps",
-            self.fish.hz as f64,
-            self.fish.speed as f64,
-            "9".repeat(cells)
-        );
-        4 + text.len()
+        let cells = "9".repeat((self.cols * self.rows).to_string().len());
+        let text = if self.show_fish {
+            format!("tail {:.1} Hz   speed {:.2}   chars {cells}", self.fish.hz as f64, self.fish.speed as f64)
+        } else {
+            format!("chars {cells}")
+        };
+        4 + text.len() + "   999 fps".len()
     }
 
     /// The clock, right-aligned on the status line's row with the same
@@ -1009,6 +1022,12 @@ mod tests {
             assert!(rows[3].ends_with("12:59 AM    ") && !rows[2].contains("AM"), "{:?} {:?}", rows[2], rows[3]);
             s.fps = 999.0;
             assert!(4 + s.hud_text().len() <= s.hud_widest(), "{}", s.hud_text());
+            // without the fish the status line is short, and the clock stays up
+            s.show_fish = false;
+            s.render();
+            let rows: Vec<String> = s.text().lines().map(String::from).collect();
+            assert!(rows[2].ends_with("12:59 AM    ") && rows[2].starts_with("    chars "), "{:?}", rows[2]);
+            assert!(4 + s.hud_text().len() <= s.hud_widest(), "{}", s.hud_text());
         }
         // too small for it, like the status line
         let mut s = ReefScene::new(40, 14, 2.0, 1);
@@ -1046,14 +1065,14 @@ mod tests {
         let seeds =
             [6_168_680_868_707_000_123, 507_432_205_954_554_353, 3_141_592_653_589_793, 2_718_281_828_459, 77_777, 42];
         let starts: Vec<V3> =
-            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, 0.0).fish.pos).collect();
+            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, |_| ()).fish.pos).collect();
         for (i, a) in starts.iter().enumerate() {
             for b in &starts[i + 1..] {
                 assert!(length(*a - *b) > 0.05, "{a:?} and {b:?}");
             }
         }
         // the same seed puts it in the same place
-        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], 0.0).fish.pos, starts[3]);
+        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], |_| ()).fish.pos, starts[3]);
         // and `new` keeps the one start the parity test checks
         assert_eq!(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos, ReefScene::new(190, 62, 2.0, seeds[1]).fish.pos);
         assert!(length(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos - starts[0]) > 0.05);
@@ -1065,7 +1084,7 @@ mod tests {
             for (c, r) in [(190, 62), (60, 190), (120, 40)] {
                 for lowest in [0.0, 1.0] {
                     let a = ReefScene::new(c, r, 2.0, seed);
-                    let mut b = ReefScene::scattered(c, r, 2.0, seed, lowest);
+                    let mut b = ReefScene::scattered(c, r, 2.0, seed, |s| s.set_lowest(lowest));
                     let what = format!("seed {seed} {c}x{r} lowest {lowest}");
                     assert!(a.snow.iter().zip(&b.snow).all(|(x, y)| x.p == y.p), "{what}");
                     assert_eq!(a.corals.len(), b.corals.len(), "{what}");
@@ -1102,6 +1121,19 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_hidden_crab_stirs_nothing_while_the_scene_settles() {
+        let seeds = [7, 77_777, 3_141_592_653_589_793, 2_718_281_828_459];
+        // a crab that's shown digs and stirs up silt within the settling second or so
+        let stirred = seeds.iter().filter(|&&seed| !ReefScene::scattered(190, 62, 2.0, seed, |_| ()).silt.is_empty());
+        assert!(stirred.count() > 0);
+        for seed in seeds {
+            let s = ReefScene::scattered(190, 62, 2.0, seed, |s| s.show_crab = false);
+            assert!(s.silt.is_empty(), "seed {seed}: {} bits of silt", s.silt.len());
+            assert_eq!(s.bounds.crab, None, "seed {seed}");
         }
     }
 
