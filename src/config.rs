@@ -30,7 +30,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
-use ascii_reef::gpu::Theme;
+use ascii_reef::gpu::{SizeStops, Theme};
 
 use crate::log;
 use crate::settings::{char_size_from, Settings, CHAR_SIZES, FRAME_RATES};
@@ -411,19 +411,35 @@ impl Ui {
     fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
         match item {
             Item::Volume => Some((self.s.volume as i32, 0, 100)),
-            Item::Size => Some((self.s.char_size as i32, *CHAR_SIZES.start() as i32, *CHAR_SIZES.end() as i32)),
+            Item::Size => {
+                // where the saved size draws, which a size from v1.1.0 may sit between
+                let stops = size_stops(self.hwnd);
+                let v = stops.stops[stops.index(self.s.char_size)];
+                Some((v as i32, *CHAR_SIZES.start() as i32, *CHAR_SIZES.end() as i32))
+            }
             _ => None,
         }
     }
 
     /// How far a slider moves for Left and Right (and a wheel notch), and
-    /// for Page Up and Page Down.
+    /// for Page Up and Page Down: percent on the volume, stops on the
+    /// character size.
     fn steps(item: Item) -> (i32, i32) {
         if item == Item::Size {
-            (10, 25)
+            (1, 3)
         } else {
             (5, 10)
         }
+    }
+
+    /// The slider value `n` steps up from `v` (down for a negative `n`).
+    fn step_from(&self, item: Item, v: i32, n: i32) -> i32 {
+        if item != Item::Size {
+            return v + n;
+        }
+        let stops = size_stops(self.hwnd);
+        let i = stops.index(v.max(0) as u32) as i32 + n;
+        stops.stops[i.clamp(0, stops.stops.len() as i32 - 1) as usize] as i32
     }
 
     fn set_slider(&mut self, item: Item, v: i32) {
@@ -436,7 +452,8 @@ impl Ui {
                 }
             }
             Item::Size => {
-                let v = char_size_from(v.max(0) as u32);
+                let stops = size_stops(self.hwnd);
+                let v = stops.stops[stops.index(char_size_from(v.max(0) as u32))];
                 if v != self.s.char_size {
                     self.s.char_size = v;
                     self.save();
@@ -446,13 +463,20 @@ impl Ui {
         }
     }
 
-    /// The slider value under `x`; the character size moves in 5% steps.
+    /// The slider value under `x`; the character size takes the stop
+    /// nearest to it.
     fn slider_at(&mut self, item: Item, x: f32) {
         if let Some((_, lo, hi)) = self.slider(item) {
             let k = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
             let v = lo as f32 + k * (hi - lo) as f32;
-            let snap = if item == Item::Size { 5.0 } else { 1.0 };
-            self.set_slider(item, ((v / snap).round() * snap) as i32);
+            if item == Item::Size {
+                let stops = size_stops(self.hwnd).stops;
+                let off = |s: &u32| (*s as f32 - v).abs();
+                let near = stops.iter().min_by(|a, b| off(a).total_cmp(&off(b))).copied().unwrap_or(100);
+                self.set_slider(item, near as i32);
+            } else {
+                self.set_slider(item, v.round() as i32);
+            }
         }
     }
 
@@ -547,10 +571,10 @@ impl Ui {
             }
             VK_UP => self.move_focus(-1),
             VK_DOWN => self.move_focus(1),
-            VK_LEFT if on_slider => self.set_slider(item, v - small),
-            VK_RIGHT if on_slider => self.set_slider(item, v + small),
-            VK_NEXT if on_slider => self.set_slider(item, v - page),
-            VK_PRIOR if on_slider => self.set_slider(item, v + page),
+            VK_LEFT if on_slider => self.set_slider(item, self.step_from(item, v, -small)),
+            VK_RIGHT if on_slider => self.set_slider(item, self.step_from(item, v, small)),
+            VK_NEXT if on_slider => self.set_slider(item, self.step_from(item, v, -page)),
+            VK_PRIOR if on_slider => self.set_slider(item, self.step_from(item, v, page)),
             VK_HOME if on_slider => self.set_slider(item, lo),
             VK_END if on_slider => self.set_slider(item, hi),
             VK_LEFT if on_choice => self.choose(self.focus, chosen.saturating_sub(1)),
@@ -944,7 +968,7 @@ impl Ui {
                 let under = ROWS.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y));
                 if let Some((item, (v, _, _))) = under.and_then(|i| self.slider(i).map(|s| (i, s))) {
                     let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32 / 120;
-                    self.set_slider(item, v + notches * Ui::steps(item).0);
+                    self.set_slider(item, self.step_from(item, v, notches * Ui::steps(item).0));
                 }
                 zero
             }
@@ -1013,6 +1037,24 @@ fn close(hwnd: HWND) {
             let _ = EnableWindow(o, true);
         }
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// The character size stops for the monitor the window is on: each one
+/// draws different cells there.
+fn size_stops(hwnd: HWND) -> SizeStops {
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let r = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            mi.rcMonitor
+        } else {
+            RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
+        };
+        let (w, h) = ((r.right - r.left).max(16) as u32, (r.bottom - r.top).max(16) as u32);
+        SizeStops::new(w, h, dx as f64 / 96.0)
     }
 }
 

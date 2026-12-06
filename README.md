@@ -41,7 +41,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
-- **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. Characters never get narrower than 4 pixels, so on a small screen the lowest settings can look the same.
+- **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
 
 <p align="center">
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, volume at 60 percent, Show the status line on, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">

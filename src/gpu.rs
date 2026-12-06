@@ -287,6 +287,50 @@ pub fn cell_width(w: u32, h: u32, scale: f64, size: f64) -> u32 {
     ((cw_pt * s * size).round() as u32).max(least)
 }
 
+/// The character size stops (percent, 50 to 200) for one monitor: one for
+/// each cell width the range gives there, so every stop draws a different
+/// grid. Each is the percent closest to its width's exact size, and 100
+/// stays a stop.
+pub struct SizeStops {
+    w: u32,
+    h: u32,
+    scale: f64,
+    pub stops: Vec<u32>,
+}
+
+impl SizeStops {
+    pub fn new(w: u32, h: u32, scale: f64) -> SizeStops {
+        let s = scale.max(1.0);
+        // the cell width at 100% before rounding
+        let exact = ((w as f64 / s) / 110.0).min((h as f64 / s) / 120.0) * s;
+        let off = |px: u32, pct: u32| (px as f64 / exact * 100.0 - pct as f64).abs();
+        let mut groups: Vec<(u32, u32)> = Vec::new();
+        for pct in 50..=200 {
+            // cell_width never shrinks as the size grows, so equal widths are neighbors
+            let px = cell_width(w, h, scale, pct as f64 / 100.0);
+            match groups.last_mut() {
+                Some((last, best)) if *last == px => {
+                    if *best != 100 && (pct == 100 || off(px, pct) < off(px, *best)) {
+                        *best = pct;
+                    }
+                }
+                _ => groups.push((px, pct)),
+            }
+        }
+        SizeStops { w, h, scale, stops: groups.into_iter().map(|(_, pct)| pct).collect() }
+    }
+
+    fn width(&self, pct: u32) -> u32 {
+        cell_width(self.w, self.h, self.scale, pct.clamp(50, 200) as f64 / 100.0)
+    }
+
+    /// The stop that draws `pct` (any saved percent) with the same cells.
+    pub fn index(&self, pct: u32) -> usize {
+        let px = self.width(pct);
+        self.stops.iter().position(|&s| self.width(s) == px).unwrap_or(0)
+    }
+}
+
 /// The character grid for one target: cell size, layout and the textures
 /// that go with them.
 pub struct Grid {
@@ -579,5 +623,57 @@ mod tests {
         assert_eq!(cell_width(152, 112, 1.0, 1.5), 6);
         assert_eq!(cell_width(152, 112, 1.0, 2.0), 8);
         assert_eq!(cell_width(152, 112, 1.25, 2.0), 8);
+    }
+
+    #[test]
+    fn every_size_stop_changes_the_grid() {
+        for (w, h, scale) in
+            [(1366, 768, 1.0), (3840, 2160, 1.0), (3840, 2160, 1.5), (3840, 2160, 2.0), (1920, 1080, 1.25)]
+        {
+            let s = SizeStops::new(w, h, scale);
+            assert!(s.stops.len() > 1, "{w}x{h}");
+            assert!(s.stops.windows(2).all(|p| p[0] < p[1]), "{w}x{h}: {:?}", s.stops);
+            assert!(s.stops.iter().all(|p| (50..=200).contains(p)));
+            assert!(s.stops.contains(&100), "{w}x{h}: {:?}", s.stops);
+            let grids: Vec<(u32, u32)> = s
+                .stops
+                .iter()
+                .map(|&p| {
+                    let cw = cell_width(w, h, scale, p as f64 / 100.0);
+                    (w.div_ceil(cw), h.div_ceil(cw * 2))
+                })
+                .collect();
+            for pair in grids.windows(2) {
+                assert!(pair[0].0 > pair[1].0, "{w}x{h} at {scale}: columns {grids:?} for {:?}", s.stops);
+                assert!(pair[0].1 >= pair[1].1);
+            }
+            // nothing between 50% and 200% draws a grid the stops leave out
+            let first = cell_width(w, h, scale, 0.5);
+            let last = cell_width(w, h, scale, 2.0);
+            assert_eq!(cell_width(w, h, scale, s.stops[0] as f64 / 100.0), first);
+            assert_eq!(cell_width(w, h, scale, *s.stops.last().unwrap() as f64 / 100.0), last);
+        }
+    }
+
+    #[test]
+    fn a_saved_size_lands_on_the_stop_that_draws_it() {
+        // 1366x768: 6.4 px cells at 100%, so 50% to 70% all draw 4 px
+        let s = SizeStops::new(1366, 768, 1.0);
+        assert_eq!(s.stops[0], 62);
+        assert_eq!(s.stops[s.index(50)], 62);
+        assert_eq!(s.stops[s.index(70)], 62);
+        assert_eq!(s.stops[s.index(100)], 100);
+        // every percent v1.1.0 could save keeps its cells on its stop
+        for (w, h, scale) in [(1366, 768, 1.0), (3840, 2160, 1.5), (152, 112, 1.0)] {
+            let s = SizeStops::new(w, h, scale);
+            for pct in 50..=200 {
+                let stop = s.stops[s.index(pct)];
+                assert_eq!(
+                    cell_width(w, h, scale, stop as f64 / 100.0),
+                    cell_width(w, h, scale, pct as f64 / 100.0),
+                    "{w}x{h}: {pct}% -> {stop}%"
+                );
+            }
+        }
     }
 }

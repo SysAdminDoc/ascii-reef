@@ -10,6 +10,7 @@
 - Windows 11's Energy Saver now saves power the way battery does. While it's on, the screen saver and the wallpaper draw 15 frames per second and the music rests, and they go back to your settings when it's turned off. `ASCIIREEF_BATTERY=0` keeps your settings under Energy Saver too.
 - The live wallpaper asks Windows to run it in EcoQoS, the low-power mode meant for background work. Windows can then keep it on the processor's efficient cores at an efficient clock speed while it sits behind your windows. It still draws at the frame rate you picked. The screen saver keeps full speed.
 - **Pause the wallpaper on battery**, a new option in Settings and in the wallpaper's tray menu (**Pause on battery**). With it on, the wallpaper stops drawing while the PC runs on battery or Energy Saver is on, and picks up again within a second of plugging in. It's off by default, so the wallpaper keeps drawing at 15 frames per second on battery as before.
+- Every step of the **Character size** slider now changes the picture. It stops only at sizes that give a different number of characters on the monitor Settings opens on, so the arrow keys never land on a size that looks the same as the last one. Before, the lowest steps on a small screen all drew the same grid. A size saved by an earlier version still draws exactly as it did.
 
 ## v1.1.0 - 2026-12-03
 
