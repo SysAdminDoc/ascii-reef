@@ -32,7 +32,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 ## Options
 
-**Settings...** in that window has these options:
+**Settings...** in that window has these options. The ones down the left go for the whole saver:
 
 - **Play music in the screen saver.** On by default. It stops once the displays go to sleep, so it won't keep the PC awake. The small preview box never plays it.
 - **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
@@ -44,16 +44,25 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
+
+The reef's own options sit in the middle column, under **On the reef**:
+
 - **Show the fish.** On by default. Turn it off for a reef with just the crab.
-- **Fish's lowest.** How far down the fish swims. At 0%, the default, it goes all the way down among the anemone's arms and over the sand, then comes back up. At 100% it keeps near the top of its range, the way it swam in earlier versions. Anything between sets the bottom of its range part of the way up. It's grayed out while the fish is hidden.
-- **Show the crab.** On by default. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when the fish comes too close.
-- **Crab's legs.** **Outlined** draws them with an outline and a filling, like its claws. **Strokes** draws them as lines that run along each leg.
+- **How many.** One fish by default, or up to five. They share the anemone and keep out of each other's way.
+- **Fish's lowest.** How far down the fish swim. At 0%, the default, they go all the way down among the anemone's arms and over the sand, then come back up. At 100% they keep near the top of their range, the way the fish swam in earlier versions. Anything between sets the bottom of the range part of the way up.
+- **Fish size.** Smaller or bigger than usual, from -95% to +200%. The mark under the slider is the usual size, and the mouse moves it in steps of 5%.
+- **Size spread.** With two fish or more, how far apart their sizes are, up to 50% either way. The first fish keeps the size above, the next two are that much bigger and smaller, and the last two half as much.
+- **Show the crab.** On by default. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close.
+- **Crab's legs.** **Strokes**, the default, draws them as lines that run along each leg. **Outlined** draws them with an outline and a filling, like its claws.
+- **Crab size.** Smaller or bigger than usual, from -95% to +200%, like the fish.
+
+What's only for the fish is grayed out while they're hidden, and the same goes for the crab. The spread is grayed out with one fish.
 
 <p align="center">
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
-The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock, the fish, the crab and its legs all show in it as you change them. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
+The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
@@ -126,7 +135,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
-| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--no-crab` and `--strokes` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
+| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--fish 3`, `--fish-size 0.5`, `--spread 0.3`, `--no-crab`, `--crab-size -0.4` and `--outlined` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 

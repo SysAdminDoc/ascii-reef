@@ -312,10 +312,22 @@ impl Camera {
     }
 }
 
+thread_local! {
+    /// How far from the eye the water starts to dim things. Upstream keeps
+    /// this in a global the scene sets before it moves or draws anything;
+    /// here each thread has its own, so scenes on two threads can't mix.
+    static HAZE_FROM: std::cell::Cell<f32> = const { std::cell::Cell::new(4.7) };
+}
+
+/// Set by the scene that is about to move or be drawn (see `fog`).
+pub fn set_haze_from(z: f32) {
+    HAZE_FROM.with(|h| h.set(z));
+}
+
 /// Things further from the eye sink into the dark water.
 #[inline(always)]
 pub fn fog(z: f32) -> f32 {
-    clampf(1.0 - (z - 4.7) * 0.3, 0.3, 1.0)
+    clampf(1.0 - (z - HAZE_FROM.with(|h| h.get())) * 0.3, 0.3, 1.0)
 }
 
 #[inline(always)]

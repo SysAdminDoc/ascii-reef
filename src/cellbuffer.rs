@@ -16,6 +16,14 @@ pub mod mat {
     pub const LIMB: u8 = 5;
     /// the seabed, shaded later from where on it the cell is
     pub const SAND: u8 = 6;
+    /// the back of a tank
+    pub const WALL: u8 = 7;
+    /// a stone that is part of the floor
+    pub const STONE: u8 = 9;
+    /// a giant clam: its valves and the mantle between them
+    pub const CLAM: u8 = 10;
+    /// a blade of sea grass
+    pub const WEED: u8 = 11;
 }
 
 #[derive(Clone, Copy, Debug, Default)]

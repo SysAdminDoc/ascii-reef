@@ -1,7 +1,8 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
 //! the options sheet in Settings.swift: its options plus the wallpaper's
 //! music and Pause on battery, the frame rate, the colors and the character
-//! size, saved as soon as they change, and a Done button.
+//! size down the left, the scene's fish and crab down the middle, saved as
+//! soon as they change, and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
@@ -38,19 +39,21 @@ use ascii_reef::gpu::{grid_size, SizeStops, Theme};
 
 use crate::log;
 use crate::preview::{Monitor, Preview};
-use crate::settings::{char_size_from, Settings, CHAR_SIZES, FRAME_RATES};
+use crate::settings::{char_size_from, Settings, CHAR_SIZES, FISH_COUNTS, FRAME_RATES, SIZES, SPREADS};
 
 pub(crate) const CLASS: PCWSTR = w!("AsciiReefSettings");
 
 // layout, in device independent pixels
+/// one column of options
 const W: f32 = 440.0;
 const PAD: f32 = 28.0;
 const TRACK_L: f32 = 180.0;
 const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
-/// The option rows, top to bottom.
-const ROWS: [Item; 14] = [
+/// The option rows, top to bottom: the first LEFT down the left, the
+/// scene's own down the middle.
+const ROWS: [Item; 18] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -62,14 +65,21 @@ const ROWS: [Item; 14] = [
     Item::Colors,
     Item::Size,
     Item::Fish,
+    Item::Count,
     Item::Lowest,
+    Item::FishSize,
+    Item::Spread,
     Item::Crab,
     Item::Legs,
+    Item::CrabSize,
 ];
-const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
+const LEFT: usize = 10;
+const H: f32 = ROW_TOP + ROW_H * LEFT as f32 + 72.0;
+/// The options alone, in their two columns.
+const NARROW: f32 = 2.0 * W;
 /// The live scene goes beside the options, in a box this wide at most and
 /// the window gets this much wider.
-const SCENE_L: f32 = W;
+const SCENE_L: f32 = NARROW;
 const SCENE_W: f32 = 400.0;
 const SCENE_TOP: f32 = ROW_TOP + 6.0;
 /// with room under it for the line about its characters
@@ -259,13 +269,17 @@ enum Item {
     Colors,
     Size,
     Fish,
+    Count,
     Lowest,
+    FishSize,
+    Spread,
     Crab,
     Legs,
+    CrabSize,
     Done,
 }
 
-const ORDER: [Item; 15] = [
+const ORDER: [Item; 19] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -277,9 +291,13 @@ const ORDER: [Item; 15] = [
     Item::Colors,
     Item::Size,
     Item::Fish,
+    Item::Count,
     Item::Lowest,
+    Item::FishSize,
+    Item::Spread,
     Item::Crab,
     Item::Legs,
+    Item::CrabSize,
     Item::Done,
 ];
 
@@ -309,14 +327,71 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// Where `item` is in a window `width` wide (W, or WIDE with the scene): the
-/// options down the left, Done in the bottom right corner.
+/// Where `item` is in a window `width` wide (NARROW, or WIDE with the
+/// scene): the options every scene shares down the left, the scene's own
+/// down the middle, Done in the bottom right corner.
 fn row(item: Item, width: f32) -> D2D_RECT_F {
     if item == Item::Done {
         return rect(width - PAD - 92.0, H - 22.0 - 34.0, width - PAD, H - 22.0);
     }
-    let k = ROWS.iter().position(|&i| i == item).unwrap_or(0) as f32;
-    rect(16.0, ROW_TOP + ROW_H * k, W - 16.0, ROW_TOP + ROW_H * (k + 1.0))
+    let i = ROWS.iter().position(|&i| i == item).unwrap_or(0);
+    let (x, k) = if i < LEFT { (0.0, i) } else { (W, i - LEFT) };
+    let k = k as f32;
+    rect(x + 16.0, ROW_TOP + ROW_H * k, x + W - 16.0, ROW_TOP + ROW_H * (k + 1.0))
+}
+
+/// Where `item`'s column starts: 0 on the left, W in the middle.
+fn column(item: Item) -> f32 {
+    row(item, NARROW).left - 16.0
+}
+
+/// Whether `item` can be changed with settings `s`: what's only for the
+/// music, the fish or the crab is grayed out without them, and the spread
+/// of sizes with one fish.
+fn live(s: &Settings, item: Item) -> bool {
+    let r = &s.reef;
+    match item {
+        Item::Volume => s.music || s.wallpaper_music,
+        Item::GiveWay => s.wallpaper_music,
+        Item::Count | Item::Lowest | Item::FishSize => r.fish,
+        Item::Spread => r.fish && r.fish_count > 1,
+        Item::Legs | Item::CrabSize => r.crab,
+        _ => true,
+    }
+}
+
+/// The item `step` places from `from` in the tab order (back for a
+/// negative step), passing over the ones grayed out.
+fn next_focus(s: &Settings, from: Item, step: isize) -> Item {
+    let n = ORDER.len() as isize;
+    let mut i = ORDER.iter().position(|&x| x == from).unwrap_or(0) as isize;
+    for _ in 0..n {
+        i = (i + step).rem_euclid(n);
+        if live(s, ORDER[i as usize]) {
+            break;
+        }
+    }
+    ORDER[i as usize]
+}
+
+/// A slider's value as it reads: percent, the sizes signed next to the
+/// usual one, the spread either way.
+fn shown(item: Item, v: i32) -> String {
+    match item {
+        Item::FishSize | Item::CrabSize if v > 0 => format!("+{v}%"),
+        Item::FishSize | Item::CrabSize if v < 0 => format!("\u{2212}{}%", -v),
+        Item::Spread if v > 0 => format!("\u{b1}{v}%"),
+        _ => format!("{v}%"),
+    }
+}
+
+/// The value a slider takes from the mouse at `v`: the sizes go in fives,
+/// so the usual size is easy to hit.
+fn snap(item: Item, v: f32) -> i32 {
+    match item {
+        Item::FishSize | Item::CrabSize => (v / 5.0).round() as i32 * 5,
+        _ => v.round() as i32,
+    }
 }
 
 /// The scene's box for monitor `m`: that monitor's shape, as big as fits
@@ -336,7 +411,7 @@ fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
     let k = dpi.max(96) as f32 / 96.0;
     let across = |w: f32| (area.0 - frame.0) as f32 / (w * k);
     let down = (area.1 - frame.1) as f32 / (H * k);
-    let (wide, narrow) = (across(WIDE).min(down).min(1.0), across(W).min(down).min(1.0));
+    let (wide, narrow) = (across(WIDE).min(down).min(1.0), across(NARROW).min(down).min(1.0));
     // The scene goes only where the width is what makes everything small:
     // leaving it out has to draw the options a good deal bigger (on a short
     // screen the height sets the size either way), or the wide window has
@@ -351,9 +426,9 @@ fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
 
 /// Segment `i` of `n` in a choice row; `segment(item, 0, 1)` is the whole control.
 fn segment(item: Item, i: usize, n: usize) -> D2D_RECT_F {
-    let y = mid(&row(item, W));
+    let (x, y) = (column(item), mid(&row(item, NARROW)));
     let w = (W - PAD - TRACK_L) / n as f32;
-    let l = TRACK_L + w * i as f32;
+    let l = x + TRACK_L + w * i as f32;
     rect(l, y - 13.0, l + w, y + 13.0)
 }
 
@@ -444,7 +519,7 @@ struct Ui {
     dpi: f32,
     /// under 1 on a screen too small for the window
     zoom: f32,
-    /// W, or WIDE with the scene beside the options
+    /// NARROW, or WIDE with the scene beside the options
     width: f32,
     /// the monitor the window was last on: the scene's outline, its line
     /// about characters and the size stops are drawn for it
@@ -459,13 +534,7 @@ thread_local! {
 
 impl Ui {
     fn enabled(&self, item: Item) -> bool {
-        match item {
-            Item::Volume => self.s.music || self.s.wallpaper_music,
-            Item::GiveWay => self.s.wallpaper_music,
-            Item::Lowest => self.s.fish,
-            Item::Legs => self.s.crab,
-            _ => true,
-        }
+        live(&self.s, item)
     }
 
     fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
@@ -517,7 +586,10 @@ impl Ui {
     fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
         match item {
             Item::Volume => Some((self.s.volume as i32, 0, 100)),
-            Item::Lowest => Some((self.s.fish_lowest as i32, 0, 100)),
+            Item::Lowest => Some((self.s.reef.lowest as i32, 0, 100)),
+            Item::FishSize => Some((self.s.reef.fish_size, *SIZES.start(), *SIZES.end())),
+            Item::CrabSize => Some((self.s.reef.crab_size, *SIZES.start(), *SIZES.end())),
+            Item::Spread => Some((self.s.reef.fish_spread as i32, *SPREADS.start() as i32, *SPREADS.end() as i32)),
             Item::Size => {
                 // where the saved size draws, which a size from v1.1.0 may sit between
                 let stops = size_stops(self.hwnd);
@@ -529,13 +601,13 @@ impl Ui {
     }
 
     /// How far a slider moves for Left and Right (and a wheel notch), and
-    /// for Page Up and Page Down: percent on the volume and the fish's
-    /// lowest level, stops on the character size.
+    /// for Page Up and Page Down: percent on the volume, the fish's lowest
+    /// level, the sizes and the spread, stops on the character size.
     fn steps(item: Item) -> (i32, i32) {
-        if item == Item::Size {
-            (1, 3)
-        } else {
-            (5, 10)
+        match item {
+            Item::Size => (1, 3),
+            Item::FishSize | Item::CrabSize => (5, 25),
+            _ => (5, 10),
         }
     }
 
@@ -560,8 +632,24 @@ impl Ui {
             }
             Item::Lowest => {
                 let v = v.clamp(0, 100) as u32;
-                if v != self.s.fish_lowest {
-                    self.s.fish_lowest = v;
+                if v != self.s.reef.lowest {
+                    self.s.reef.lowest = v;
+                    self.save();
+                }
+            }
+            Item::FishSize | Item::CrabSize => {
+                let v = v.clamp(*SIZES.start(), *SIZES.end());
+                let r = &mut self.s.reef;
+                let size = if item == Item::FishSize { &mut r.fish_size } else { &mut r.crab_size };
+                if v != *size {
+                    *size = v;
+                    self.save();
+                }
+            }
+            Item::Spread => {
+                let v = v.clamp(0, *SPREADS.end() as i32) as u32;
+                if v != self.s.reef.fish_spread {
+                    self.s.reef.fish_spread = v;
                     self.save();
                 }
             }
@@ -581,7 +669,7 @@ impl Ui {
     /// nearest to it.
     fn slider_at(&mut self, item: Item, x: f32) {
         if let Some((_, lo, hi)) = self.slider(item) {
-            let k = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+            let k = ((x - column(item) - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
             let v = lo as f32 + k * (hi - lo) as f32;
             if item == Item::Size {
                 let stops = size_stops(self.hwnd).stops;
@@ -589,7 +677,7 @@ impl Ui {
                 let near = stops.iter().min_by(|a, b| off(a).total_cmp(&off(b))).copied().unwrap_or(100);
                 self.set_slider(item, near as i32);
             } else {
-                self.set_slider(item, v.round() as i32);
+                self.set_slider(item, snap(item, v));
             }
         }
     }
@@ -599,7 +687,8 @@ impl Ui {
         match item {
             Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
             Item::Colors => (self.s.theme.index() as usize, Theme::ALL.len()),
-            Item::Legs => (if self.s.outlined_legs { 0 } else { 1 }, 2),
+            Item::Count => (self.s.reef.fish_count.saturating_sub(*FISH_COUNTS.start()) as usize, FISH_COUNTS.count()),
+            Item::Legs => (if self.s.reef.outlined_legs { 0 } else { 1 }, 2),
             _ => (0, 0),
         }
     }
@@ -620,10 +709,17 @@ impl Ui {
                     self.save();
                 }
             }
+            Item::Count => {
+                let n = (*FISH_COUNTS.start() + i as u32).min(*FISH_COUNTS.end());
+                if n != self.s.reef.fish_count {
+                    self.s.reef.fish_count = n;
+                    self.save();
+                }
+            }
             Item::Legs => {
                 let outlined = i == 0;
-                if outlined != self.s.outlined_legs {
-                    self.s.outlined_legs = outlined;
+                if outlined != self.s.reef.outlined_legs {
+                    self.s.reef.outlined_legs = outlined;
                     self.save();
                 }
             }
@@ -667,33 +763,25 @@ impl Ui {
                 self.save();
             }
             Item::Fish => {
-                self.s.fish = !self.s.fish;
+                self.s.reef.fish = !self.s.reef.fish;
                 self.save();
             }
             Item::Crab => {
-                self.s.crab = !self.s.crab;
+                self.s.reef.crab = !self.s.reef.crab;
                 self.save();
             }
-            Item::Rate | Item::Colors | Item::Legs => {
+            Item::Rate | Item::Colors | Item::Count | Item::Legs => {
                 let (i, n) = self.choice(item);
                 self.choose(item, (i + 1) % n);
             }
             Item::Done => return After::Close,
-            Item::Volume | Item::Size | Item::Lowest => {}
+            Item::Volume | Item::Size | Item::Lowest | Item::FishSize | Item::Spread | Item::CrabSize => {}
         }
         After::Nothing
     }
 
     fn move_focus(&mut self, step: isize) {
-        let n = ORDER.len() as isize;
-        let mut i = ORDER.iter().position(|&x| x == self.focus).unwrap_or(0) as isize;
-        for _ in 0..n {
-            i = (i + step).rem_euclid(n);
-            if self.enabled(ORDER[i as usize]) {
-                break;
-            }
-        }
-        self.focus = ORDER[i as usize];
+        self.focus = next_focus(&self.s, self.focus, step);
         self.keys = true;
         self.redraw();
     }
@@ -821,6 +909,7 @@ impl Ui {
 
         text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), p.text);
         text("><(((\u{ba}>", &f.mono, rect(200.0, 16.0, W - PAD, 54.0), p.logo);
+        text("On the reef", &f.body, rect(W + PAD, 16.0, NARROW - PAD, 54.0), p.quiet);
 
         // hover wash behind a row
         for item in ROWS {
@@ -837,14 +926,15 @@ impl Ui {
             (Item::Status, "Show the status line", self.s.status_line),
             (Item::Clock, "Show the time", self.s.clock),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
-            (Item::Fish, "Show the fish", self.s.fish),
-            (Item::Crab, "Show the crab", self.s.crab),
+            (Item::Fish, "Show the fish", self.s.reef.fish),
+            (Item::Crab, "Show the crab", self.s.reef.crab),
         ] {
             let r = row(item, self.width);
             let y = mid(&r);
+            let pad = column(item) + PAD;
             let live = self.enabled(item);
             let hot = live && self.hover == Some(item);
-            let b = rect(PAD, y - 9.0, PAD + 18.0, y + 9.0);
+            let b = rect(pad, y - 9.0, pad + 18.0, y + 9.0);
             if on && !live {
                 // an outline and a gray tick, which a contrast theme's GrayText keeps apart
                 fill(b, 4.0, p.field);
@@ -860,15 +950,15 @@ impl Ui {
                 unsafe {
                     brush.SetColor(if live { &p.on_accent } else { &p.dim });
                     rt.DrawLine(
-                        Vector2 { X: PAD + 4.5, Y: y + 0.5 },
-                        Vector2 { X: PAD + 8.0, Y: y + 4.0 },
+                        Vector2 { X: pad + 4.5, Y: y + 0.5 },
+                        Vector2 { X: pad + 8.0, Y: y + 4.0 },
                         &brush,
                         2.0,
                         &self.round,
                     );
                     rt.DrawLine(
-                        Vector2 { X: PAD + 8.0, Y: y + 4.0 },
-                        Vector2 { X: PAD + 14.0, Y: y - 3.5 },
+                        Vector2 { X: pad + 8.0, Y: y + 4.0 },
+                        Vector2 { X: pad + 14.0, Y: y - 3.5 },
                         &brush,
                         2.0,
                         &self.round,
@@ -889,24 +979,41 @@ impl Ui {
                     1.5,
                 );
             }
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), if live { p.text } else { p.dim });
+            let right = column(item) + TRACK_R;
+            text(label, &f.body, rect(pad + 30.0, r.top, right, r.bottom), if live { p.text } else { p.dim });
         }
 
         // sliders
-        for (item, label) in [(Item::Volume, "Volume"), (Item::Size, "Character size"), (Item::Lowest, "Fish's lowest")]
-        {
+        for (item, label) in [
+            (Item::Volume, "Volume"),
+            (Item::Size, "Character size"),
+            (Item::Lowest, "Fish's lowest"),
+            (Item::FishSize, "Fish size"),
+            (Item::Spread, "Size spread"),
+            (Item::CrabSize, "Crab size"),
+        ] {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
             let r = row(item, self.width);
             let y = mid(&r);
+            let x0 = column(item);
+            let (left, right) = (x0 + TRACK_L, x0 + TRACK_R);
             let on = self.enabled(item);
-            let at = |v: i32| TRACK_L + (v - lo) as f32 / (hi - lo) as f32 * (TRACK_R - TRACK_L);
+            let at = |v: i32| left + (v - lo) as f32 / (hi - lo) as f32 * (right - left);
             let x = at(v);
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), if on { p.text } else { p.dim });
-            fill(rect(TRACK_L, y - 2.0, TRACK_R, y + 2.0), 2.0, if on { p.track } else { p.track_off });
-            fill(rect(TRACK_L, y - 2.0, x.max(TRACK_L + 0.1), y + 2.0), 2.0, if on { p.accent } else { p.off });
-            if item == Item::Size {
-                // a mark at the usual size
-                let m = at(Settings::default().char_size as i32);
+            text(label, &f.body, rect(x0 + PAD + 30.0, r.top, left - 8.0, r.bottom), if on { p.text } else { p.dim });
+            fill(rect(left, y - 2.0, right, y + 2.0), 2.0, if on { p.track } else { p.track_off });
+            // the sizes fill from the usual size, either way
+            let sized = matches!(item, Item::FishSize | Item::CrabSize);
+            let from = if sized { at(0) } else { left };
+            let (a, b) = (from.min(x), from.max(x));
+            fill(rect(a, y - 2.0, b.max(a + 0.1), y + 2.0), 2.0, if on { p.accent } else { p.off });
+            // a mark at the usual size
+            let usual = match item {
+                Item::Size => Some(Settings::default().char_size as i32),
+                _ if sized => Some(0),
+                _ => None,
+            };
+            if let Some(m) = usual.map(at) {
                 fill(rect(m - 1.0, y + 5.0, m + 1.0, y + 10.0), 1.0, p.dim);
             }
             let big = on && (self.hover == Some(item) || self.dragging == Some(item));
@@ -920,20 +1027,34 @@ impl Ui {
                     rt.DrawEllipse(&e, &brush, 2.0, None);
                 }
             }
-            let pct = format!("{v}%");
-            text(&pct, &f.value, rect(TRACK_R + 8.0, r.top, W - PAD, r.bottom), if on { p.quiet } else { p.dim });
+            text(
+                &shown(item, v),
+                &f.value,
+                rect(right + 8.0, r.top, x0 + W - PAD, r.bottom),
+                if on { p.quiet } else { p.dim },
+            );
         }
 
         // choices
         let rates: Vec<String> = FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect();
         let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
         let legs: Vec<String> = ["Outlined", "Strokes"].map(String::from).to_vec();
-        for (item, label, names) in
-            [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes), (Item::Legs, "Crab's legs", &legs)]
-        {
+        let counts: Vec<String> = FISH_COUNTS.map(|n| n.to_string()).collect();
+        for (item, label, names) in [
+            (Item::Rate, "Frame rate", &rates),
+            (Item::Colors, "Colors", &themes),
+            (Item::Count, "How many", &counts),
+            (Item::Legs, "Crab's legs", &legs),
+        ] {
             let r = row(item, self.width);
             let live = self.enabled(item);
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), if live { p.text } else { p.dim });
+            let x0 = column(item);
+            text(
+                label,
+                &f.body,
+                rect(x0 + PAD + 30.0, r.top, x0 + TRACK_L - 8.0, r.bottom),
+                if live { p.text } else { p.dim },
+            );
             let (chosen, n) = self.choice(item);
             fill(segment(item, 0, 1), 7.0, p.field);
             if p.contrast {
@@ -995,7 +1116,7 @@ impl Ui {
 
         // the live scene's edge (the scene itself is a child window) and
         // how many characters it has
-        if self.width > W {
+        if self.width > NARROW {
             let m = monitor(self.hwnd);
             let b = scene_box(m);
             stroke(rect(b.left - 1.0, b.top - 1.0, b.right + 1.0, b.bottom + 1.0), 2.0, p.edge, 1.0);
@@ -1129,7 +1250,8 @@ impl Ui {
                     unsafe { SetCapture(self.hwnd) };
                     // on the track or its knob; a click on the label or the
                     // value only focuses the row
-                    if self.slider(item).is_some() && (TRACK_L - 12.0..=TRACK_R + 12.0).contains(&x) {
+                    let x0 = column(item);
+                    if self.slider(item).is_some() && (x0 + TRACK_L - 12.0..=x0 + TRACK_R + 12.0).contains(&x) {
                         self.dragging = Some(item);
                         self.slider_at(item, x);
                     }
@@ -1313,7 +1435,7 @@ fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
         let mut r = RECT {
             left: 0,
             top: 0,
-            right: ((if wide { WIDE } else { W }) * k).round() as i32,
+            right: ((if wide { WIDE } else { NARROW }) * k).round() as i32,
             bottom: (H * k).round() as i32,
         };
         let _ = AdjustWindowRectExForDpi(&mut r, style(owner), false, WINDOW_EX_STYLE(0), dpi);
@@ -1395,7 +1517,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
     }
     style_caption(hwnd, &palette);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * zoom;
-    let width = if wide { WIDE } else { W };
+    let width = if wide { WIDE } else { NARROW };
     log::info(format!(
         "settings window: {} at {:.0}% of its size",
         if wide { "with the scene beside the options" } else { "without the scene, the screen is too small" },
@@ -1521,6 +1643,7 @@ pub fn run(owner: Option<HWND>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SceneOptions;
 
     /// Every color the palette draws with; a new field won't compile until it's listed.
     fn roles(p: &Palette) -> Vec<D2D1_COLOR_F> {
@@ -1656,25 +1779,32 @@ mod tests {
 
     #[test]
     fn the_window_fits_the_screen() {
-        // plenty of room: full size, with the scene
+        let fits = |area: (i32, i32), frame: (i32, i32), dpi: u32, (wide, zoom): (bool, f32)| {
+            let k = dpi as f32 / 96.0 * zoom;
+            let w = if wide { WIDE } else { NARROW };
+            w * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5
+        };
+        // plenty of room: full size, with the scene, at 100% and 125%
         assert_eq!(fit((1920, 1032), (16, 39), 96), (true, 1.0));
-        // 1366 by 768 at 150%: the scene still fits, smaller
-        let (area, frame, dpi) = ((1366, 720), (22, 53), 144);
+        assert_eq!(fit((1920, 1032), (18, 46), 120), (true, 1.0));
+        // 1920 by 1080 at 150%: the scene still fits, a little smaller
+        let (area, frame, dpi) = ((1920, 1032), (22, 53), 144);
+        let (wide, zoom) = fit(area, frame, dpi);
+        assert!(wide && zoom > 0.95 && zoom < 1.0, "{zoom}");
+        assert!(fits(area, frame, dpi, (wide, zoom)));
+        // 1366 by 768 at 125%: the scene still fits, smaller
+        let (area, frame, dpi) = ((1366, 720), (18, 46), 120);
         let (wide, zoom) = fit(area, frame, dpi);
         assert!(wide && zoom < 1.0, "{zoom}");
-        let k = dpi as f32 / 96.0 * zoom;
-        assert!(WIDE * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
-        // and 1920 by 1080 at 150% gets it all at full size
-        assert_eq!(fit((1920, 1032), (22, 53), 144), (true, 1.0));
-        // 1280 by 720 at 150%: the height sets the size with the scene or
-        // without it, so the scene stays, and it all fits
-        let (area, frame, dpi) = ((1280, 672), (22, 53), 144);
+        assert!(fits(area, frame, dpi, (wide, zoom)));
+        // at 150% it would draw everything so small that the options go
+        // alone, as big as the height lets them
+        let (area, frame, dpi) = ((1366, 720), (22, 53), 144);
         let (wide, zoom) = fit(area, frame, dpi);
-        assert!(wide && zoom < LEAST_ZOOM, "{zoom}");
-        let k = dpi as f32 / 96.0 * zoom;
-        assert!(WIDE * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
+        assert!(!wide && zoom > 0.85 && zoom < 1.0, "{zoom}");
+        assert!(fits(area, frame, dpi, (wide, zoom)));
         // a narrow screen: the options alone, at full size
-        assert_eq!(fit((700, 1400), (16, 39), 96), (false, 1.0));
+        assert_eq!(fit((1000, 1400), (16, 39), 96), (false, 1.0));
         // narrow and short: left out only when that makes the options bigger
         // (70% of the wide window's width, 90% of its height: 90% without it)
         let area = ((WIDE * 0.7) as i32 + 16, (H * 0.9) as i32 + 39);
@@ -1685,7 +1815,7 @@ mod tests {
         let (wide, zoom) = fit(area, (16, 39), 96);
         assert!(wide && zoom < LEAST_ZOOM, "{zoom}");
         // too short for even half size, but wide enough: the scene stays, at half size
-        assert_eq!(fit((1280, 672), (27, 66), 240), (true, 0.5));
+        assert_eq!(fit((1920, 672), (27, 66), 240), (true, 0.5));
         // never smaller than half size, however small the screen, and
         // without the scene once even that is too wide
         assert_eq!(fit((640, 400), (22, 53), 192), (false, 0.5));
@@ -1695,7 +1825,7 @@ mod tests {
     fn the_scene_has_the_monitors_shape_beside_the_options() {
         let room = |b: D2D_RECT_F| {
             let done = row(Item::Done, WIDE);
-            assert!(b.left >= W && b.right <= WIDE - PAD + 0.01, "{b:?}");
+            assert!(b.left >= NARROW && b.right <= WIDE - PAD + 0.01, "{b:?}");
             // its caption goes under it, above Done
             assert!(b.top >= SCENE_TOP && b.bottom + 28.0 <= done.top, "{b:?}");
             for &item in &ROWS {
@@ -1717,10 +1847,94 @@ mod tests {
 
     #[test]
     fn done_stays_in_the_corner() {
-        assert_eq!(row(Item::Done, W).right, W - PAD);
+        assert_eq!(row(Item::Done, NARROW).right, NARROW - PAD);
         assert_eq!(row(Item::Done, WIDE).right, WIDE - PAD);
-        assert_eq!(row(Item::Done, WIDE).top, row(Item::Done, W).top);
+        assert_eq!(row(Item::Done, WIDE).top, row(Item::Done, NARROW).top);
         // the options don't move
-        assert_eq!(row(Item::Rate, WIDE), row(Item::Rate, W));
+        assert_eq!(row(Item::Rate, WIDE), row(Item::Rate, NARROW));
+        assert_eq!(row(Item::Spread, WIDE), row(Item::Spread, NARROW));
+    }
+
+    #[test]
+    fn the_scene_options_go_down_the_middle() {
+        // no taller than the left column
+        assert!(ROWS.len() - LEFT <= LEFT);
+        assert_eq!(row(Item::Music, NARROW).left, 16.0);
+        assert_eq!(row(Item::Fish, NARROW).left, W + 16.0);
+        assert_eq!(row(Item::Fish, NARROW).top, row(Item::Music, NARROW).top);
+        assert_eq!(row(Item::CrabSize, NARROW).top, ROW_TOP + ROW_H * 7.0);
+        assert_eq!((column(Item::Size), column(Item::Count), column(Item::CrabSize)), (0.0, W, W));
+        // no two rows overlap, and none reaches Done or the scene
+        let done = row(Item::Done, WIDE);
+        for (n, &a) in ROWS.iter().enumerate() {
+            let ra = row(a, WIDE);
+            assert!(ra.right <= SCENE_L && ra.bottom <= done.top, "{a:?}");
+            for &b in &ROWS[n + 1..] {
+                let rb = row(b, WIDE);
+                let apart = ra.right <= rb.left || rb.right <= ra.left || ra.bottom <= rb.top || rb.bottom <= ra.top;
+                assert!(apart, "{a:?} and {b:?}");
+            }
+        }
+        // a choice's segments sit inside its own row, after the label
+        let r = row(Item::Count, NARROW);
+        for i in 0..5 {
+            let s = segment(Item::Count, i, 5);
+            assert!(s.left >= W + TRACK_L && s.right <= r.right && s.top >= r.top && s.bottom <= r.bottom, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn options_gray_out_without_what_they_are_for() {
+        let d = Settings::default();
+        // one fish has no spread of sizes
+        assert_eq!(d.reef.fish_count, 1);
+        assert!(!live(&d, Item::Spread));
+        let two = Settings { reef: SceneOptions { fish_count: 2, ..d.reef }, ..d };
+        for i in [Item::Count, Item::Lowest, Item::FishSize, Item::Spread, Item::Legs, Item::CrabSize] {
+            assert!(live(&two, i), "{i:?}");
+        }
+        let no_fish = Settings { reef: SceneOptions { fish: false, ..two.reef }, ..d };
+        for i in [Item::Count, Item::Lowest, Item::FishSize, Item::Spread] {
+            assert!(!live(&no_fish, i), "{i:?}");
+        }
+        for i in [Item::Fish, Item::Crab, Item::Legs, Item::CrabSize] {
+            assert!(live(&no_fish, i), "{i:?}");
+        }
+        let no_crab = Settings { reef: SceneOptions { crab: false, ..two.reef }, ..d };
+        assert!(!live(&no_crab, Item::Legs) && !live(&no_crab, Item::CrabSize));
+        assert!(live(&no_crab, Item::Crab) && live(&no_crab, Item::FishSize));
+    }
+
+    #[test]
+    fn tab_passes_over_what_is_grayed_out() {
+        let d = Settings::default();
+        // from the left column into the middle and on
+        assert_eq!(next_focus(&d, Item::Size, 1), Item::Fish);
+        assert_eq!(next_focus(&d, Item::Fish, -1), Item::Size);
+        // one fish: the spread is skipped
+        assert_eq!(next_focus(&d, Item::FishSize, 1), Item::Crab);
+        assert_eq!(next_focus(&d, Item::Crab, -1), Item::FishSize);
+        // no crab: Crab goes on to Done
+        let no_crab = Settings { reef: SceneOptions { crab: false, fish_count: 3, ..d.reef }, ..d };
+        assert_eq!(next_focus(&no_crab, Item::FishSize, 1), Item::Spread);
+        assert_eq!(next_focus(&no_crab, Item::Crab, 1), Item::Done);
+        assert_eq!(next_focus(&no_crab, Item::Done, -1), Item::Crab);
+        assert_eq!(next_focus(&d, Item::Done, 1), Item::Music);
+    }
+
+    #[test]
+    fn slider_values_read_as_they_mean() {
+        assert_eq!(shown(Item::Volume, 40), "40%");
+        assert_eq!(shown(Item::Lowest, 0), "0%");
+        assert_eq!(shown(Item::FishSize, 50), "+50%");
+        assert_eq!(shown(Item::CrabSize, -95), "\u{2212}95%");
+        assert_eq!(shown(Item::FishSize, 0), "0%");
+        assert_eq!(shown(Item::Spread, 20), "\u{b1}20%");
+        assert_eq!(shown(Item::Spread, 0), "0%");
+        // the sizes take the mouse in fives, so the usual size is easy to hit
+        assert_eq!(snap(Item::FishSize, 2.4), 0);
+        assert_eq!(snap(Item::CrabSize, -93.0), -95);
+        assert_eq!(snap(Item::FishSize, 197.6), 200);
+        assert_eq!(snap(Item::Lowest, 41.4), 41);
     }
 }

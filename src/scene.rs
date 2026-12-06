@@ -1,29 +1,12 @@
-//! Port of parity/swift/Scene.swift: everything in the water, and the
-//! pass that turns it into characters.
+//! Port of parity/swift/Scene.swift: whoever is in the water, the place they
+//! are in, and the pass that turns it all into characters.
 
-use crate::anemone::{self, Anemone};
 use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer};
 use crate::core::*;
-use crate::crab::{self, Crab, CrabGround, Mover, Stir, StirKind};
-use crate::fish::{self, Fish, SwimBounds};
-use crate::seabed::Seabed;
-
-#[derive(Clone, Copy)]
-struct Snow {
-    p: V3,
-    ph: f32,
-    sp: f32,
-    drift: f32,
-}
-
-#[derive(Clone, Copy)]
-struct Bubble {
-    p: V3,
-    v: f32,
-    ph: f32,
-    size: f32,
-    delay: f32,
-}
+use crate::crab::{self, Crab, Stir, StirKind, BASE_W};
+use crate::fish::{self, Fish};
+use crate::habitat::{Habitat, Who};
+use crate::reef::Reef;
 
 /// Sand off the bottom: fine silt that hangs in the water, and grains that
 /// drop straight back.
@@ -36,28 +19,52 @@ struct Silt {
     grain: bool,
 }
 
-struct Coral {
-    segs: Vec<(V3, V3)>,
-    tips: Vec<V3>,
-    ph: f32,
-    tint: V3,
-    foot: f32,
+/// Where the scene is.
+pub(crate) enum Place {
+    Reef(Reef),
 }
+
+impl Place {
+    fn get(&self) -> &dyn Habitat {
+        match self {
+            Place::Reef(r) => r,
+        }
+    }
+
+    fn get_mut(&mut self) -> &mut dyn Habitat {
+        match self {
+            Place::Reef(r) => r,
+        }
+    }
+}
+
+/// Who is in the water now: the fish that swim and the crab if it is shown.
+/// A macro, so it borrows only those fields of the scene.
+macro_rules! who {
+    ($s:expr) => {
+        Who {
+            school: if $s.show_fish { &$s.school[..$s.fish_count] } else { &[] },
+            crab: if $s.show_crab { Some(&$s.crab) } else { None },
+        }
+    };
+}
+
+/// How far each fish of the school is from the middle size, as a share of
+/// the spread.
+const SIZE_AT: [f32; 5] = [0.0, 1.0, -1.0, 0.5, -0.5];
 
 pub struct ReefScene {
     pub cols: usize,
     pub rows: usize,
     pub buf: CellBuffer,
-    pub cam: Camera,
     pub time: f32,
     pub show_hud: bool,
     pub show_fish: bool,
     pub show_crab: bool,
 
-    pub fish: Fish,
+    /// every fish there could be; the first `fish_count` of them swim
+    pub school: Vec<Fish>,
     pub crab: Crab,
-    pub anemone: Anemone,
-    pub seabed: Seabed,
     pub char_count: usize,
     /// frames shown a second, for the status line (0: not known yet)
     pub fps: f32,
@@ -69,17 +76,14 @@ pub struct ReefScene {
     /// soft light around the characters, rgba per cell
     pub glow: Vec<u8>,
 
+    pub(crate) place: Place,
+    fish_count: usize,
+    fish_scale: f32,
+    fish_spread: f32,
+    crab_scale: f32,
     rng: Rng,
-    snow: Vec<Snow>,
-    bubbles: Vec<Bubble>,
-    corals: Vec<Coral>,
     silt: Vec<Silt>,
-    next_burst: f32,
     acc: f32,
-    vis_w: f32,
-    top_y: f32,
-    bounds: SwimBounds,
-    ground: CrabGround,
     /// the crab's own dice, so the fish swims the way it did before there was a crab
     crab_rng: Rng,
     glow_a: Vec<V3>,
@@ -101,11 +105,11 @@ impl ReefScene {
     }
 
     /// The same scene, but the crab starts at any of the places it goes to
-    /// and the fish anywhere it might swim. `setup` sets the scene's options
-    /// first (who is shown, how low the fish goes), so the scene settles
-    /// with them. It throws dice of its own for the places, so the anemone,
-    /// the sea fans, the sand and the snow are the ones `new` makes for the
-    /// seed.
+    /// and every fish anywhere it might swim. `setup` sets the scene's
+    /// options first (who is shown, how many fish and how big, how low they
+    /// go), so the scene settles with them. It throws dice of its own for
+    /// the places, so the anemone, the sea fans, the sand and the snow are
+    /// the ones `new` makes for the seed.
     pub fn scattered(
         cols: usize,
         rows: usize,
@@ -116,16 +120,82 @@ impl ReefScene {
         ReefScene::build(cols, rows, cell_aspect, seed, Some(setup))
     }
 
-    /// How far down the fish swims, 0..=1: 0 is all the way to the sand,
-    /// 1 keeps it at the top of its range.
+    /// The first fish of the school, the one that always swims.
+    pub fn fish(&self) -> &Fish {
+        &self.school[0]
+    }
+
+    pub fn cam(&self) -> &Camera {
+        self.place.get().cam()
+    }
+
+    /// The water behind everything, at the top of the picture and at its bottom.
+    pub fn water(&self) -> (V3, V3) {
+        self.place.get().water()
+    }
+
+    /// How far down the fish swim, 0..=1: 0 is all the way to the sand,
+    /// 1 keeps them at the top of their range.
     pub fn lowest(&self) -> f32 {
-        self.bounds.lowest
+        self.place.get().bounds().lowest
     }
 
     pub fn set_lowest(&mut self, v: f32) {
         // NaN would get past the clamp and into every height the fish picks
         if !v.is_nan() {
-            self.bounds.lowest = clampf(v, 0.0, 1.0);
+            self.place.get_mut().bounds_mut().lowest = clampf(v, 0.0, 1.0);
+        }
+    }
+
+    /// How many of the school swim, 1..=5.
+    pub fn fish_count(&self) -> usize {
+        self.fish_count
+    }
+
+    pub fn set_fish_count(&mut self, n: usize) {
+        self.fish_count = n.clamp(1, self.school.len());
+    }
+
+    /// The fish's size next to the one this place gives them, 1 as it is.
+    pub fn fish_scale(&self) -> f32 {
+        self.fish_scale
+    }
+
+    pub fn set_fish_scale(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.fish_scale = k;
+            self.size_fish();
+        }
+    }
+
+    /// How far the fish of a school are from one size, 0..=1 either way.
+    pub fn fish_spread(&self) -> f32 {
+        self.fish_spread
+    }
+
+    pub fn set_fish_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.fish_spread = clampf(x, 0.0, 1.0);
+            self.size_fish();
+        }
+    }
+
+    /// The crab's size next to its usual one.
+    pub fn crab_scale(&self) -> f32 {
+        self.crab_scale
+    }
+
+    pub fn set_crab_scale(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.crab_scale = k;
+            self.crab.resize(BASE_W * k, self.place.get().seabed());
+        }
+    }
+
+    fn size_fish(&mut self) {
+        let size = self.place.get().fish_size();
+        for (i, f) in self.school.iter_mut().enumerate() {
+            f.size = size * self.fish_scale * (1.0 + self.fish_spread * SIZE_AT[i]);
         }
     }
 
@@ -139,126 +209,59 @@ impl ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
-        let mut cam = Camera::default();
-
-        // Fit the view: a landscape screen shows more water to the sides,
-        // a portrait one more water above.
-        let grid_aspect = cols as f32 / (rows as f32 * cell_aspect);
-        let landscape = grid_aspect >= 2.5 / 2.35;
-        let (vis_w, vis_h) = if landscape {
-            let vis_h: f32 = 2.35;
-            (vis_h * grid_aspect, vis_h)
-        } else {
-            let vis_w: f32 = 2.5;
-            (vis_w, vis_w / grid_aspect)
-        };
-        let horizon: f32 = if landscape { 0.69 } else { 0.74 };
-        cam.aspect = cell_aspect;
-        cam.focal = rows as f32 * cam.pos.z / vis_h;
-        cam.cx = cols as f32 / 2.0;
-        cam.cy = rows as f32 * horizon;
-        let top_y = cam.pos.y + horizon * vis_h;
-
-        let rx = clampf(vis_w * 0.24, 0.7, 1.1);
-        let seabed = Seabed::new(rx, 0.7, seed, false);
-        let anemone = Anemone::new(&seabed, (36.0 * rx / 0.9) as usize, &mut rng);
-        let bounds = SwimBounds {
-            half_w: mn(vis_w * 0.5, 3.8),
-            top: mn(top_y, 3.6),
-            eye: cam.pos,
-            y_lo: 0.30,
-            z_lo: -0.7,
-            z_hi: 1.1,
-            home: rx,
-            home_z: anemone.rz,
-            lowest: 0.0,
-            crab: None,
-            crab_claws_up: false,
-        };
-        // as near as it comes, its feet are on the bottom row of the grid
-        let rows_below = mx(rows as f32 - cam.cy - 0.5, 1.0);
-        let z_front = clampf(cam.pos.z - 0.48 * cam.focal / rows_below - 0.05, 1.1, 2.0);
-        let mut ground = CrabGround {
-            half_w: mn(vis_w * 0.5, 3.8),
-            eye: cam.pos,
-            z_back: -1.7,
-            z_front,
-            home: rx,
-            home_z: anemone.rz,
-            posts: Vec::new(),
-            stage: None,
-        };
-        let crab = Crab::new(v3(-0.8 * ground.reach(-1.1), 0.0, -1.1), &seabed);
-
-        let mut snow = Vec::new();
-        for _ in 0..((70.0 * mx(vis_w, vis_h) / 2.7) as usize) {
-            let x = rng.range(-vis_w, vis_w);
-            let y = rng.range(0.05, top_y + 0.3);
-            let z = rng.range(-3.0, 3.2);
-            let ph = rng.range(0.0, TAU);
-            let sp = rng.range(0.4, 1.6);
-            let drift = rng.range(0.6, 1.4);
-            snow.push(Snow { p: v3(x, y, z), ph, sp, drift });
-        }
-
-        // a few sea fans beside the anemone
-        let spots: &[f32] = if landscape { &[-1.0, 1.0, -1.75] } else { &[-1.0, 1.0] };
-        let mut corals = Vec::new();
-        for &side in spots {
-            let x = side * (rx + rng.range(0.45, 0.8));
-            if x.abs() > vis_w * 0.5 + 0.2 {
-                continue;
-            }
-            let foot_z = rng.range(-0.3, 0.3);
-            let foot = v3(x, seabed.height(x, foot_z), foot_z);
-            let height = rng.range(0.42, 0.66);
-            corals.push(make_coral(&mut rng, foot, height));
-            ground.posts.push(foot);
-        }
+        let place = Place::Reef(Reef::new(cols, rows, cell_aspect, seed, &mut rng));
+        let p = place.get();
+        let crab = Crab::new(p.crab_start(), p.seabed());
+        let k = p.fish_size() / 1.2;
+        let school = (0..5u16)
+            .map(|i| {
+                let mut f = Fish::sized(p.fish_size(), if i == 0 { 1 } else { 300 + i });
+                let n = i as f32;
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let off = v3(side * 0.7 * k * i.div_ceil(2) as f32, 0.25 * k * n, -0.3 * k * n);
+                f.pos = if i == 0 { p.fish_start() } else { p.bounds().fit(p.seabed(), p.fish_start() + off, 0.9) };
+                f
+            })
+            .collect();
 
         let n = cols * rows;
         let mut scene = ReefScene {
             cols,
             rows,
             buf: CellBuffer::new(cols, rows),
-            cam,
             time: 0.0,
             show_hud: true,
             show_fish: true,
             show_crab: true,
-            fish: Fish::new(),
+            school,
             crab,
-            anemone,
-            seabed,
             char_count: 0,
             fps: 0.0,
             clock: None,
             cells: vec![0; n * 4],
             glow: vec![0; n * 4],
+            place,
+            fish_count: 1,
+            fish_scale: 1.0,
+            fish_spread: 0.0,
+            crab_scale: 1.0,
             rng,
-            snow,
-            bubbles: Vec::new(),
-            corals,
             silt: Vec::new(),
-            next_burst: 5.0,
             acc: 0.0,
-            vis_w,
-            top_y,
-            bounds,
-            ground,
             crab_rng: Rng::new(seed ^ 0xC4AB),
             glow_a: vec![V3::ZERO; n],
             glow_b: vec![V3::ZERO; n],
         };
-        scene.fish.pos = v3(rx * 0.9, 1.5, 0.6);
         if let Some(setup) = scattered {
             setup(&mut scene);
             let mut dice = Rng::new(seed ^ SCATTER_DICE);
-            scene.crab.scatter(&mut dice, &scene.ground, &scene.seabed);
+            let place = scene.place.get_mut();
+            scene.crab.scatter(&mut dice, place.ground(), place.seabed());
             // a hidden crab is nothing for the fish to keep clear of
-            scene.bounds.crab = scene.show_crab.then_some(scene.crab.pos);
-            let b = scene.bounds;
-            scene.fish.scatter(&mut dice, &b, &scene.seabed);
+            place.bounds_mut().crab = scene.show_crab.then_some(scene.crab.pos);
+            for f in scene.school.iter_mut() {
+                f.scatter(&mut dice, place.bounds(), place.seabed());
+            }
         }
         // let everything settle before the first frame
         for _ in 0..90 {
@@ -281,73 +284,60 @@ impl ReefScene {
     fn tick(&mut self, h: f32) {
         self.time += h;
         let time = self.time;
+        set_haze_from(self.place.get().haze_from());
         if self.show_fish {
-            self.bounds.crab = if self.show_crab { Some(self.crab.pos) } else { None };
-            self.bounds.crab_claws_up = self.show_crab && self.crab.rear > 0.5;
-            self.fish.update(h, time, &mut self.rng, &self.bounds, &self.seabed);
+            let place = self.place.get_mut();
+            let b = place.bounds_mut();
+            b.crab = self.show_crab.then_some(self.crab.pos);
+            b.crab_claws_up = self.show_crab && self.crab.rear > 0.5;
+            let (bounds, sea) = (place.bounds(), place.seabed());
+            for f in self.school[..self.fish_count].iter_mut() {
+                f.update(h, time, &mut self.rng, bounds, sea);
+            }
+            self.keep_apart();
         }
         if self.show_crab {
-            let fish = if self.show_fish { Some(&self.fish) } else { None };
-            self.crab.update(h, time, &mut self.crab_rng, &self.ground, &self.seabed, fish);
+            // the nearest fish is the one it minds
+            let crab_pos = self.crab.pos;
+            let mut nearest: Option<&Fish> = None;
+            let swimming: &[Fish] = if self.show_fish { &self.school[..self.fish_count] } else { &[] };
+            for f in swimming {
+                if nearest.is_none_or(|b| length(f.pos - crab_pos) < length(b.pos - crab_pos)) {
+                    nearest = Some(f);
+                }
+            }
+            let place = self.place.get();
+            self.crab.update(h, time, &mut self.crab_rng, place.ground(), place.seabed(), nearest);
             for s in self.crab.take_stirs() {
                 self.stir(s);
             }
         }
-        let both: [&dyn Mover; 2] = [&self.fish, &self.crab];
-        let movers: &[&dyn Mover] = match (self.show_fish, self.show_crab) {
-            (true, true) => &both,
-            (true, false) => &both[..1],
-            (false, true) => &both[1..],
-            (false, false) => &[],
-        };
-        self.anemone.step(h, time, movers, &self.seabed);
-        self.seabed.relax(h);
+        let who = who!(self);
+        self.place.get_mut().step(h, time, &mut self.rng, who);
         self.settle_silt(h);
+    }
 
-        let (vis_w, top_y) = (self.vis_w, self.top_y);
-        for s in self.snow.iter_mut() {
-            s.p.x += (0.03 * s.drift + 0.015 * (time * 0.2 + s.ph).sin()) * h;
-            s.p.y += (-0.012 + 0.01 * (time * 0.31 + s.ph * 2.0).sin()) * h;
-            if s.p.x > vis_w {
-                s.p.x -= 2.0 * vis_w;
-            }
-            if s.p.y < 0.03 {
-                s.p.y = top_y + 0.3;
-            }
-        }
-
-        if time >= self.next_burst {
-            let rng = &mut self.rng;
-            self.next_burst = time + rng.range(6.0, 15.0);
-            let ox = rng.range(-self.bounds.half_w, self.bounds.half_w) * 0.9;
-            let oz = rng.range(-0.6, 1.4);
-            let mut o = v3(ox, 0.05, oz);
-            o.y += self.seabed.height(o.x, o.z);
-            let mut delay: f32 = 0.0;
-            for _ in 0..(4 + rng.int(6)) {
-                let dx = rng.range(-0.05, 0.05);
-                let dz = rng.range(-0.05, 0.05);
-                let v = rng.range(0.28, 0.5);
-                let ph = rng.range(0.0, TAU);
-                let size = rng.range(0.15, 0.8);
-                self.bubbles.push(Bubble { p: o + v3(dx, 0.0, dz), v, ph, size, delay });
-                delay += rng.range(0.1, 0.45);
-            }
-        }
-        let mut k = 0;
-        while k < self.bubbles.len() {
-            let b = &mut self.bubbles[k];
-            if b.delay > 0.0 {
-                b.delay -= h;
-            } else {
-                b.p.y += b.v * h;
-                b.p.x += 0.07 * (time * 3.1 + b.ph).sin() * h;
-                b.size += 0.06 * h;
-            }
-            if b.p.y > top_y + 0.3 {
-                self.bubbles.remove(k);
-            } else {
-                k += 1;
+    /// Two fish cannot be in one place: where their bodies, taken as a rod
+    /// from snout to tail with some thickness, would go into each other,
+    /// each is pushed half the way out.
+    fn keep_apart(&mut self) {
+        let n = self.fish_count;
+        for i in 0..n.saturating_sub(1) {
+            for j in (i + 1)..n {
+                let (a, b) = (&self.school[i], &self.school[j]);
+                let (ra, rb) = (0.45 * a.size, 0.45 * b.size);
+                let (pa, pb) = closest(a.pos + a.f * ra, a.pos - a.f * ra, b.pos + b.f * rb, b.pos - b.f * rb);
+                let d = pb - pa;
+                let dist = length(d);
+                let room = 0.27 * (a.size + b.size);
+                // upstream's `guard dist < room`, which a NaN also fails
+                if dist.partial_cmp(&room) != Some(std::cmp::Ordering::Less) {
+                    continue;
+                }
+                let away = if dist > 1e-4 { d / dist } else { v3(0.0, 1.0, 0.0) };
+                let push = away * ((room - dist) * 0.5);
+                self.school[i].pos -= push;
+                self.school[j].pos += push;
             }
         }
     }
@@ -355,7 +345,8 @@ impl ReefScene {
     /// The sand gives where it is dug into, and what was lying loose on it
     /// goes up into the water.
     fn stir(&mut self, s: Stir) {
-        if s.kind == StirKind::Snap || !(self.seabed.bare || self.seabed.spread(s.at.x, s.at.z) > 1.05) {
+        let sea = self.place.get().seabed();
+        if s.kind == StirKind::Snap || !(sea.bare || sea.spread(s.at.x, s.at.z) > 1.05) {
             return;
         }
         let mut force = s.force;
@@ -368,7 +359,7 @@ impl ReefScene {
         }
         let dig = s.kind == StirKind::Dig;
         if dig {
-            self.seabed.press(s.at.x, s.at.z, 0.055, 0.014);
+            self.place.get_mut().seabed_mut().press(s.at.x, s.at.z, 0.055, 0.014);
         }
         let much = 0.4 + 0.6 * force;
         for _ in 0..(3.0 + 13.0 * force) as i64 {
@@ -398,6 +389,7 @@ impl ReefScene {
 
     fn settle_silt(&mut self, h: f32) {
         let time = self.time;
+        let sea = self.place.get().seabed();
         let mut k = 0;
         while k < self.silt.len() {
             let mut s = self.silt[k];
@@ -412,7 +404,7 @@ impl ReefScene {
                 s.p.x += (0.025 + 0.012 * (time * 1.1 + s.p.z * 31.0 + s.life * 5.0).sin()) * h;
             }
             s.p += s.v * h;
-            let floor = self.seabed.height(s.p.x, s.p.z);
+            let floor = sea.height(s.p.x, s.p.z);
             if s.age > s.life || (s.grain && s.p.y < floor) {
                 self.silt.remove(k);
                 continue;
@@ -426,21 +418,22 @@ impl ReefScene {
     // drawing
 
     pub fn render(&mut self) {
-        // the eye drifts a little, enough for the layers to slide over each other
-        self.cam.pos.x = if self.seabed.bare { 0.0 } else { 0.22 * (self.time * 0.045).sin() };
-        self.cam.pos.y = 0.45 + 0.03 * (self.time * 0.037).sin();
-
+        let time = self.time;
+        set_haze_from(self.place.get().haze_from());
+        self.place.get_mut().look(time);
         self.buf.clear();
-        self.draw_seabed();
-        self.anemone.draw(&mut self.buf, &self.cam);
-        if self.show_fish {
-            self.fish.draw(&mut self.buf, &self.cam, self.time);
-        }
-        if self.show_crab {
-            self.crab.draw(&mut self.buf, &self.cam, self.time);
-        }
-        self.draw_corals();
-        self.draw_particles();
+        let who = who!(self);
+        let (cols, rows, silt) = (self.cols, self.rows, &self.silt);
+        let mut cast = |buf: &mut CellBuffer, cam: &Camera| {
+            for f in who.school {
+                f.draw(buf, cam, time);
+            }
+            if let Some(c) = who.crab {
+                c.draw(buf, cam, time);
+            }
+        };
+        let mut silt = |buf: &mut CellBuffer, cam: &Camera| draw_silt(buf, cam, silt, cols, rows);
+        self.place.get().draw(&mut self.buf, time, who, &mut cast, &mut silt);
         self.resolve();
         if self.show_hud {
             self.draw_hud();
@@ -449,233 +442,23 @@ impl ReefScene {
         self.pack();
     }
 
-    fn draw_corals(&mut self) {
-        let time = self.time;
-        let cam = &self.cam;
-        let buf = &mut self.buf;
-        let (fish_pos, fish_vel, show_fish) = (self.fish.pos, self.fish.vel, self.show_fish);
-        // Where a point of a sea fan is now. It sways with the water and,
-        // like the arms of the anemone, goes along with the water the fish
-        // drags past. The higher up the fan, the more it gives; the foot
-        // stays put.
-        let swayed = |p: V3, c: &Coral| {
-            let up = p.y - c.foot;
-            let q = p + v3(0.05 * up * (time * 0.6 + c.ph + up * 2.0).sin(), 0.0, 0.0);
-            if !show_fish {
-                return q;
-            }
-            let near = (-length_squared(p - fish_pos) / 0.2).exp();
-            q + fish_vel * (near * 0.5 * up)
-        };
-        for c in &self.corals {
-            for &(a0, b0) in &c.segs {
-                let a = cam.project(swayed(a0, c));
-                let b = cam.project(swayed(b0, c));
-                let lit = (0.35 + 0.9 * (b0.y - c.foot)) * fog(b.z);
-                buf.stroke(a, b, c.tint * mn(lit, 0.85), 0);
-            }
-            for (i, &t) in c.tips.iter().enumerate() {
-                let p = cam.project(swayed(t, c) + v3(0.0, 0.02, 0.0));
-                let lit = mn((0.5 + 0.9 * (t.y - c.foot)) * fog(p.z), 1.0);
-                buf.plot(v3(p.x, p.y, p.z - 0.01), if i % 3 == 0 { b'o' } else { b'*' }, c.tint * lit);
-            }
-        }
-    }
-
-    /// The seabed, column by column from the eye outwards: each step fills
-    /// the rows it rises above the last.
-    fn draw_seabed(&mut self) {
-        let cam = self.cam;
-        let k = 1.0 / (cam.focal * cam.aspect);
-        let (cols, rows) = (self.cols, self.rows);
-        for c in 0..cols {
-            let dx = (c as f32 + 0.5 - cam.cx) * k;
-            let mut top = rows;
-            let mut d: f32 = 1.2;
-            while d < 13.0 && top > 0 {
-                let (wx, wz) = (cam.pos.x + dx * d, cam.pos.z - d);
-                let h = self.seabed.height(wx, wz);
-                let row = cam.cy - (h - cam.pos.y) * cam.focal / d;
-                let first = ((row - 0.5).ceil() as i64).max(0) as usize;
-                if first < top {
-                    for r in first..top {
-                        let i = r * cols + c;
-                        self.buf.depth[i] = d;
-                        self.buf.mat[i] = mat::SAND;
-                        self.buf.par[i] = v3(wx, h, wz);
-                    }
-                    top = first;
-                }
-                d += mx(0.03, d * 0.015);
-            }
-        }
-    }
-
-    /// Sand at a cell of the seabed: light drifting over it, slopes lit from
-    /// the left, ripple marks up close.
-    fn sand(&self, c: usize, r: usize, i: usize) -> (u8, V3) {
-        let (cam, time, buf, cols) = (&self.cam, self.time, &self.buf, self.cols);
-        let (p, zd) = (buf.par[i], buf.depth[i]);
-        let e = self.seabed.spread(p.x, p.z);
-        let (sx, sz) = self.seabed.slope(p.x, p.z);
-        if e < 1.0 && !self.seabed.bare {
-            // the body of the anemone: a dim grain that fades out into the sand
-            let nrm = norm_y(v3(-sx, 1.0, -sz));
-            let l = (0.08 + 0.16 * mx(0.0, dot(nrm, side_light()))) * smooth(1.1, 0.75, e) * arm_fog(zd);
-            if l < 0.07 {
-                return (0, V3::ZERO);
-            }
-            return (if l > 0.15 { b':' } else { b'.' }, anemone::DIM_TINT * (0.22 + l));
-        }
-        // past about as far behind the anemone as the eye is in front of it, haze
-        let fade = smooth(12.5, 7.5, zd);
-        if fade <= 0.0 {
-            return (0, V3::ZERO);
-        }
-        // the lit lip of a dune, where the sand behind it is a good way further off
-        // (on level ground the row above is `down / (down - 1)` times as far away)
-        let down = r as f32 + 0.5 - cam.cy;
-        let lip = r > 0
-            && down > 1.6
-            && zd < 7.0
-            && buf.mat[i - cols] == mat::SAND
-            && buf.depth[i - cols] > zd * down / (down - 1.0) * 1.25 + 0.3;
-        if !((c & 1) == 0 || lip) {
-            return (0, V3::ZERO);
-        }
-        let mut b = 0.4 + 0.6 * vnoise(p.x * 1.25 + time * 0.07, p.z * 1.25 - time * 0.05);
-        b *= clampf(0.62 + 4.5 * (0.7 * sx - 0.45 * sz), 0.12, 1.5);
-        if lip {
-            b = mx(b, 0.7) * 1.25;
-        }
-        b *= 1.0 + 0.35 * (p.z * 11.0 + 4.0 * vnoise(p.x * 0.7, p.z * 0.7)).sin() * smooth(6.5, 3.5, zd);
-        b *= fade;
-        // it is dark under the anemone
-        if !self.seabed.bare {
-            let (ex, ez) = (p.x / (self.anemone.rx * 1.25), p.z / 1.0);
-            b *= 0.15 + 0.85 * smooth(0.45, 1.25, (ex * ex + ez * ez).sqrt());
-        }
-        if self.show_crab {
-            let (dx, dz) = (p.x - self.crab.pos.x, (p.z - self.crab.pos.z) * 1.3);
-            b *= 0.2 + 0.8 * smooth(0.12, 0.42, (dx * dx + dz * dz).sqrt());
-        }
-        if b <= 0.1 {
-            return (0, V3::ZERO);
-        }
-        (if b > 0.52 { b':' } else { b'.' }, v3(0.56, 0.58, 0.68) * (0.3 + 0.55 * mn(b, 1.3)))
-    }
-
-    fn draw_particles(&mut self) {
-        let time = self.time;
-        let cam = &self.cam;
-        let buf = &mut self.buf;
-        let blue = rgb(104.0, 160.0, 250.0);
-        for s in &self.snow {
-            let p = cam.project(s.p);
-            if p.z < 0.6 {
-                continue;
-            }
-            let w = 0.5 + 0.5 * (time * s.sp + s.ph).sin();
-            let b = 0.3 + 0.7 * w * w;
-            let g = if b < 0.5 {
-                b'.'
-            } else if b < 0.8 {
-                b'+'
-            } else {
-                b'*'
-            };
-            buf.plot(p, g, blue * (b * (0.45 + 0.55 * fog(p.z))));
-        }
-        let dust = rgb(226.0, 204.0, 164.0);
-        let (cols, rows) = (self.cols, self.rows);
-        for s in &self.silt {
-            let p = cam.project(s.p);
-            if p.z < 0.6 {
-                continue;
-            }
-            if s.grain {
-                buf.plot(p, if s.v.y > 0.0 { b'\'' } else { b',' }, dust * (0.9 * fog(p.z)));
-                continue;
-            }
-            // thick at first and hiding what is behind it; thinned out, it only shows against the sand and the water
-            let f = 1.0 - s.age / s.life;
-            if f < 0.5 {
-                if !(p.x >= 0.0 && p.y >= 0.0 && p.x < cols as f32 && p.y < rows as f32) {
-                    continue;
-                }
-                let m = buf.mat[p.y as usize * cols + p.x as usize];
-                if m != mat::EMPTY && m != mat::SAND && m != mat::DIRECT {
-                    continue;
-                }
-            }
-            buf.plot(p, if f > 0.5 { b':' } else { b'.' }, dust * ((0.4 + 0.6 * f) * fog(p.z)));
-        }
-        let pale = rgb(170.0, 214.0, 255.0);
-        for b in self.bubbles.iter().filter(|b| b.delay <= 0.0) {
-            let p = cam.project(b.p);
-            if p.z < 0.6 {
-                continue;
-            }
-            let g = if b.size < 0.4 {
-                b'.'
-            } else if b.size < 0.75 {
-                b'o'
-            } else {
-                b'O'
-            };
-            buf.plot(p, g, pale * (0.85 * fog(p.z)));
-        }
-    }
-
-    /// What shows through where nothing was drawn: shafts of light.
-    #[inline(always)]
-    fn background(&self, c: usize, r: usize) -> (u8, V3) {
-        let cam = &self.cam;
-        let time = self.time;
-        // light falls in slanted lanes; the dashes on a lane creep downwards
-        let lane = (c + r) as i64;
-        if lane % 3 == 0 {
-            let band = vnoise(lane as f32 * 0.042 + time * 0.025, 3.7);
-            let mut inten = mx(0.0, band - 0.56) / 0.44;
-            inten *= smooth(cam.cy + 8.0, cam.cy - 14.0, r as f32);
-            if inten > 0.04 {
-                let shift = (time * 1.3) as i64;
-                if hash01(lane, (r as i64 - shift) >> 2) < 0.5 {
-                    return (b'/', v3(0.30, 0.37, 0.52) * (0.22 + 0.7 * inten));
-                }
-            }
-        }
-        (0, V3::ZERO)
-    }
-
     fn resolve(&mut self) {
         let mut n = 0;
-        let arm_n = anemone::RAMP.len() as f32;
         let body_n = fish::RAMP.len() as f32;
+        let who = who!(self);
+        let place = self.place.get();
+        let buf = &mut self.buf;
         for r in 0..self.rows {
             for c in 0..self.cols {
                 let i = r * self.cols + c;
-                match self.buf.mat[i] {
-                    mat::EMPTY => {
-                        let (g, col) = self.background(c, r);
-                        self.buf.glyph[i] = g;
-                        self.buf.color[i] = col;
-                    }
-                    mat::SAND => {
-                        let (mut g, mut col) = self.sand(c, r, i);
-                        if g == 0 {
-                            (g, col) = self.background(c, r);
-                        }
-                        self.buf.glyph[i] = g;
-                        self.buf.color[i] = col;
-                    }
+                match buf.mat[i] {
                     mat::DIRECT => {
                         n += 1;
                     }
                     mat::BODY => {
                         n += 1;
-                        let l = self.buf.lum[i];
-                        let (base, mark) = fish::skin(self.buf.par[i]);
+                        let l = buf.lum[i];
+                        let (base, mark) = fish::skin(buf.par[i]);
                         let (g, col) = match mark {
                             // the dark edge of a bar
                             3 => (b'|', base * (0.45 + 0.5 * l)),
@@ -683,7 +466,7 @@ impl ReefScene {
                             2 => (b'@', base),
                             1 => (b'0', base * mn(1.0, 0.6 + 0.6 * l)),
                             _ => {
-                                let e = self.buf.rim(c, r);
+                                let e = buf.rim(c, r);
                                 if e.edge && l < 0.5 {
                                     (rim_glyph(e.gx, e.gy, true), base * (0.3 + 0.6 * l))
                                 } else {
@@ -692,88 +475,31 @@ impl ReefScene {
                                 }
                             }
                         };
-                        self.buf.glyph[i] = g;
-                        self.buf.color[i] = col;
-                    }
-                    mat::ARM => {
-                        let l = self.buf.lum[i];
-                        let e = self.buf.rim(c, r);
-                        if e.edge {
-                            n += 1;
-                            let p = self.buf.par[i];
-                            let g = if e.gx.abs() + e.gy.abs() < 0.5 {
-                                stroke_glyph(p.y, p.z)
-                            } else {
-                                rim_glyph(e.gx, e.gy, false)
-                            };
-                            let lb = mx(l, 0.17);
-                            self.buf.glyph[i] = g;
-                            self.buf.color[i] =
-                                lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.15, 0.7, lb)) * (0.3 + 0.7 * lb);
-                        } else if l < 0.09 {
-                            self.buf.glyph[i] = 0;
-                            self.buf.color[i] = V3::ZERO;
-                        } else {
-                            n += 1;
-                            let k = ((l.powf(0.8) * arm_n) as usize).min(anemone::RAMP.len() - 1);
-                            self.buf.glyph[i] = anemone::RAMP[k];
-                            self.buf.color[i] =
-                                lerp3(anemone::DIM_TINT, anemone::TIP_TINT, smooth(0.1, 0.65, l)) * (0.3 + 0.72 * l);
-                        }
+                        buf.glyph[i] = g;
+                        buf.color[i] = col;
                     }
                     mat::SHELL | mat::LIMB => {
                         n += 1;
-                        (self.buf.glyph[i], self.buf.color[i]) = self.crab_cell(c, r);
+                        (buf.glyph[i], buf.color[i]) = crab_cell(buf, &self.crab, c, r);
                     }
-                    _ => {}
+                    _ => {
+                        if place.resolve(buf, c, r, self.time, who) {
+                            n += 1;
+                        }
+                    }
                 }
             }
         }
         self.char_count = n;
     }
 
-    fn crab_cell(&self, c: usize, r: usize) -> (u8, V3) {
-        let b = &self.buf;
-        let i = r * self.cols + c;
-        let (l, p) = (b.lum[i], b.par[i]);
-        let fill = crab::RAMP[((l.powf(0.85) * crab::RAMP.len() as f32) as usize).min(crab::RAMP.len() - 1)];
-        if b.mat[i] == mat::LIMB {
-            let base = crab::limb_color(p.x);
-            let e = b.rim(c, r);
-            if p.x < 2.0 && !self.crab.outlined_legs {
-                // a leg is a bundle of strokes that run along it, darker at its edges
-                return (stroke_glyph(p.y, p.z), base * ((0.42 + 0.58 * l) * if e.edge { 0.5 } else { 1.0 }));
-            }
-            if e.edge {
-                return (rim_glyph(e.gx, e.gy, true), base * (0.42 + 0.58 * l));
-            }
-            return (fill, base * (0.4 + 0.66 * l));
-        }
-        let eye = b.oid[i] != crab::SHELL_OID;
-        let (base, mark) = self.crab.skin(p, eye);
-        if mark == 2 {
-            return (b'@', base);
-        }
-        if eye {
-            return (b'0', base * mn(1.0, 0.55 + 0.6 * l));
-        }
-        let e = b.rim(c, r);
-        // only the sides get an outline: the shell is a few rows high
-        if e.edge && e.gx.abs() > e.gy.abs() {
-            return (if e.gx > 0.0 { b'(' } else { b')' }, base * (0.4 + 0.6 * l));
-        }
-        (fill, base * (0.4 + 0.66 * l))
-    }
-
     /// The status line, `tail 1.3 Hz   speed 0.46   chars 3995   30 fps`
     /// (the frame rate once `fps` is known), or only the characters and the
     /// frame rate with no fish.
     pub fn hud_text(&self) -> String {
+        let fish = self.fish();
         let mut text = if self.show_fish {
-            format!(
-                "tail {:.1} Hz   speed {:.2}   chars {}",
-                self.fish.hz as f64, self.fish.speed as f64, self.char_count
-            )
+            format!("tail {:.1} Hz   speed {:.2}   chars {}", fish.hz as f64, fish.speed as f64, self.char_count)
         } else {
             format!("chars {}", self.char_count)
         };
@@ -801,8 +527,9 @@ impl ReefScene {
     /// frame rate shown with three digits.
     fn hud_widest(&self) -> usize {
         let cells = "9".repeat((self.cols * self.rows).to_string().len());
+        let fish = self.fish();
         let text = if self.show_fish {
-            format!("tail {:.1} Hz   speed {:.2}   chars {cells}", self.fish.hz as f64, self.fish.speed as f64)
+            format!("tail {:.1} Hz   speed {:.2}   chars {cells}", fish.hz as f64, fish.speed as f64)
         } else {
             format!("chars {cells}")
         };
@@ -871,29 +598,80 @@ impl ReefScene {
     }
 }
 
-fn make_coral(rng: &mut Rng, base: V3, height: f32) -> Coral {
-    let ph = rng.range(0.0, TAU);
-    let tint = lerp3(rgb(226.0, 62.0, 84.0), rgb(236.0, 96.0, 60.0), rng.uni());
-    let mut c = Coral { segs: Vec::new(), tips: Vec::new(), ph, tint, foot: base.y };
-    fn grow(c: &mut Coral, rng: &mut Rng, p: V3, ang: f32, len: f32, depth: i32) {
-        let dz = rng.range(-0.12, 0.12);
-        let q = p + v3(ang.sin(), ang.cos(), dz) * len;
-        c.segs.push((p, q));
-        if depth == 0 {
-            c.tips.push(q);
-            return;
-        }
-        let kids = if rng.uni() < 0.25 { 3 } else { 2 };
-        for k in 0..kids {
-            let spread = (k as f32 / (kids - 1) as f32 - 0.5) * 1.1;
-            let a = ang * 0.75 + spread + rng.range(-0.2, 0.2);
-            let l = len * rng.range(0.62, 0.8);
-            grow(c, rng, q, a, l, depth - 1);
-        }
+/// The nearest points of two segments.
+fn closest(p1: V3, q1: V3, p2: V3, q2: V3) -> (V3, V3) {
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (c, b) = (dot(d1, r), dot(d1, d2));
+    let den = a * e - b * b;
+    let mut s = if den > 1e-6 { clampf((b * f - c * e) / den, 0.0, 1.0) } else { 0.0 };
+    let mut t = (b * s + f) / e;
+    if t < 0.0 {
+        t = 0.0;
+        s = clampf(-c / a, 0.0, 1.0);
+    } else if t > 1.0 {
+        t = 1.0;
+        s = clampf((b - c) / a, 0.0, 1.0);
     }
-    let ang = rng.range(-0.15, 0.15);
-    grow(&mut c, rng, base, ang, height * 0.3, 3);
-    c
+    (p1 + d1 * s, p2 + d2 * t)
+}
+
+fn draw_silt(buf: &mut CellBuffer, cam: &Camera, silt: &[Silt], cols: usize, rows: usize) {
+    let dust = rgb(226.0, 204.0, 164.0);
+    for s in silt {
+        let p = cam.project(s.p);
+        if p.z < 0.6 {
+            continue;
+        }
+        if s.grain {
+            buf.plot(p, if s.v.y > 0.0 { b'\'' } else { b',' }, dust * (0.9 * fog(p.z)));
+            continue;
+        }
+        // thick at first and hiding what is behind it; thinned out, it only shows against the sand and the water
+        let f = 1.0 - s.age / s.life;
+        if f < 0.5 {
+            if !(p.x >= 0.0 && p.y >= 0.0 && p.x < cols as f32 && p.y < rows as f32) {
+                continue;
+            }
+            let m = buf.mat[p.y as usize * cols + p.x as usize];
+            if m != mat::EMPTY && m != mat::SAND && m != mat::DIRECT {
+                continue;
+            }
+        }
+        buf.plot(p, if f > 0.5 { b':' } else { b'.' }, dust * ((0.4 + 0.6 * f) * fog(p.z)));
+    }
+}
+
+fn crab_cell(b: &CellBuffer, crab: &Crab, c: usize, r: usize) -> (u8, V3) {
+    let i = r * b.cols + c;
+    let (l, p) = (b.lum[i], b.par[i]);
+    let fill = crab::RAMP[((l.powf(0.85) * crab::RAMP.len() as f32) as usize).min(crab::RAMP.len() - 1)];
+    if b.mat[i] == mat::LIMB {
+        let base = crab::limb_color(p.x);
+        let e = b.rim(c, r);
+        if p.x < 2.0 && !crab.outlined_legs {
+            // a leg is a bundle of strokes that run along it, darker at its edges
+            return (stroke_glyph(p.y, p.z), base * ((0.42 + 0.58 * l) * if e.edge { 0.5 } else { 1.0 }));
+        }
+        if e.edge {
+            return (rim_glyph(e.gx, e.gy, true), base * (0.42 + 0.58 * l));
+        }
+        return (fill, base * (0.4 + 0.66 * l));
+    }
+    let eye = b.oid[i] != crab::SHELL_OID;
+    let (base, mark) = crab.skin(p, eye);
+    if mark == 2 {
+        return (b'@', base);
+    }
+    if eye {
+        return (b'0', base * mn(1.0, 0.55 + 0.6 * l));
+    }
+    let e = b.rim(c, r);
+    // only the sides get an outline: the shell is a few rows high
+    if e.edge && e.gx.abs() > e.gy.abs() {
+        return (if e.gx > 0.0 { b'(' } else { b')' }, base * (0.4 + 0.6 * l));
+    }
+    (fill, base * (0.4 + 0.66 * l))
 }
 
 #[inline(always)]
@@ -940,6 +718,13 @@ fn blur_v(src: &[V3], dst: &mut [V3], cols: usize, rows: usize, rad: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seabed::Seabed;
+
+    fn reef(s: &ReefScene) -> &Reef {
+        match &s.place {
+            Place::Reef(r) => r,
+        }
+    }
 
     #[test]
     fn a_frame_has_a_fish_and_an_anemone() {
@@ -954,7 +739,7 @@ mod tests {
         assert!(text.contains(':') && text.contains('0'));
         assert!(fish::RAMP.iter().any(|&g| text.as_bytes().contains(&g)));
         assert!(text.contains("tail ") && text.contains("chars "));
-        assert!(s.fish.pos.x.is_finite() && s.fish.pos.y.is_finite() && s.fish.pos.z.is_finite());
+        assert!(s.fish().pos.x.is_finite() && s.fish().pos.y.is_finite() && s.fish().pos.z.is_finite());
     }
 
     #[test]
@@ -1053,7 +838,7 @@ mod tests {
             s.advance(1.0 / 30.0);
         }
         s.render();
-        let f = &s.fish;
+        let f = s.fish();
         assert!(f.pos.x.is_finite() && f.pos.y.is_finite() && f.pos.z.is_finite());
         assert!(s.char_count > 500);
     }
@@ -1065,17 +850,20 @@ mod tests {
         let seeds =
             [6_168_680_868_707_000_123, 507_432_205_954_554_353, 3_141_592_653_589_793, 2_718_281_828_459, 77_777, 42];
         let starts: Vec<V3> =
-            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, |_| ()).fish.pos).collect();
+            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, |_| ()).fish().pos).collect();
         for (i, a) in starts.iter().enumerate() {
             for b in &starts[i + 1..] {
                 assert!(length(*a - *b) > 0.05, "{a:?} and {b:?}");
             }
         }
         // the same seed puts it in the same place
-        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], |_| ()).fish.pos, starts[3]);
+        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], |_| ()).fish().pos, starts[3]);
         // and `new` keeps the one start the parity test checks
-        assert_eq!(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos, ReefScene::new(190, 62, 2.0, seeds[1]).fish.pos);
-        assert!(length(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos - starts[0]) > 0.05);
+        assert_eq!(
+            ReefScene::new(190, 62, 2.0, seeds[0]).fish().pos,
+            ReefScene::new(190, 62, 2.0, seeds[1]).fish().pos
+        );
+        assert!(length(ReefScene::new(190, 62, 2.0, seeds[0]).fish().pos - starts[0]) > 0.05);
     }
 
     #[test]
@@ -1086,36 +874,37 @@ mod tests {
                     let a = ReefScene::new(c, r, 2.0, seed);
                     let mut b = ReefScene::scattered(c, r, 2.0, seed, |s| s.set_lowest(lowest));
                     let what = format!("seed {seed} {c}x{r} lowest {lowest}");
-                    assert!(a.snow.iter().zip(&b.snow).all(|(x, y)| x.p == y.p), "{what}");
-                    assert_eq!(a.corals.len(), b.corals.len(), "{what}");
-                    assert_eq!(a.anemone.arms.len(), b.anemone.arms.len(), "{what}");
-                    assert!(a
+                    let (ra, rb) = (reef(&a), reef(&b));
+                    assert!(ra.snow.iter().zip(&rb.snow).all(|(x, y)| x.p == y.p), "{what}");
+                    assert_eq!(ra.corals.len(), rb.corals.len(), "{what}");
+                    assert_eq!(ra.anemone.arms.len(), rb.anemone.arms.len(), "{what}");
+                    assert!(ra
                         .anemone
                         .arms
                         .iter()
-                        .zip(&b.anemone.arms)
+                        .zip(&rb.anemone.arms)
                         .all(|(x, y)| x.root == y.root && x.rest == y.rest));
                     // the start the scene's own dice give (the crab's first,
                     // on the sand as it was): in view, as high as `lowest`
                     // allows and no higher than the ceiling
-                    let sea = Seabed::new(b.seabed.rx, b.seabed.rz, seed, false);
+                    let sea = Seabed::new(rb.seabed.rx, rb.seabed.rz, seed, false);
                     let mut dice = Rng::new(seed ^ SCATTER_DICE);
-                    let mut crab = Crab::new(v3(-0.8 * b.ground.reach(-1.1), 0.0, -1.1), &sea);
-                    crab.scatter(&mut dice, &b.ground, &sea);
-                    let mut bounds = b.bounds;
+                    let mut crab = Crab::new(v3(-0.8 * rb.ground.reach(-1.1), 0.0, -1.1), &sea);
+                    crab.scatter(&mut dice, &rb.ground, &sea);
+                    let mut bounds = rb.bounds.clone();
                     bounds.crab = Some(crab.pos);
                     bounds.crab_claws_up = false;
                     let mut f = Fish::new();
                     f.scatter(&mut dice, &bounds, &sea);
                     let at = f.pos;
-                    assert_eq!(bounds.fit(at, 0.9).x, at.x, "{what}: {at:?}");
+                    assert_eq!(bounds.fit(&sea, at, 0.9).x, at.x, "{what}: {at:?}");
                     assert!(at.z >= bounds.z_lo && at.z <= bounds.z_hi, "{what}: {at:?}");
                     let (bed, top) = (bounds.bed(&sea, at.x, at.z), bounds.ceiling(at.z));
                     assert!(at.y >= lerp(bed, top, lowest) - 1e-4 && at.y <= top + 1e-4, "{what}: {at:?}");
                     // and it stays over the sand and in view for a minute
                     for k in 0..(30 * 60) {
                         b.advance(1.0 / 30.0);
-                        let q = b.fish.pos;
+                        let q = b.fish().pos;
                         assert!(q.y > 0.0 && q.y < bounds.top + 0.3, "{what}, frame {k}: {q:?}");
                         assert!(q.x.abs() < bounds.half_w + 0.5, "{what}, frame {k}: {q:?}");
                     }
@@ -1133,21 +922,21 @@ mod tests {
         for seed in seeds {
             let s = ReefScene::scattered(190, 62, 2.0, seed, |s| s.show_crab = false);
             assert!(s.silt.is_empty(), "seed {seed}: {} bits of silt", s.silt.len());
-            assert_eq!(s.bounds.crab, None, "seed {seed}");
+            assert_eq!(reef(&s).bounds.crab, None, "seed {seed}");
         }
     }
 
     #[test]
     fn scattered_starts_spread_out_instead_of_piling_on_the_edges() {
         let s = ReefScene::new(190, 62, 2.0, 7);
-        let b = s.bounds;
+        let (b, sea) = (&reef(&s).bounds, &reef(&s).seabed);
         let (mut on_side, mut on_top) = (0, 0);
         let n = 400;
         for k in 0..n {
             let mut f = Fish::new();
-            f.scatter(&mut Rng::new(k * 1_000_003 + 12_345), &b, &s.seabed);
+            f.scatter(&mut Rng::new(k * 1_000_003 + 12_345), b, sea);
             let p = f.pos;
-            let edge = b.fit(v3(b.half_w, 0.0, p.z), 0.9).x;
+            let edge = b.fit(sea, v3(b.half_w, 0.0, p.z), 0.9).x;
             if (p.x.abs() - edge).abs() < 1e-4 {
                 on_side += 1;
             }
@@ -1171,7 +960,7 @@ mod tests {
             let mut lo = f32::MAX;
             for _ in 0..(30 * 300) {
                 s.advance(1.0 / 30.0);
-                lo = lo.min(s.fish.pos.y);
+                lo = lo.min(s.fish().pos.y);
             }
             lo
         };
@@ -1180,7 +969,7 @@ mod tests {
         // at 1 the lowest it means to go is where it looks through the
         // glass, a third of the way up from eye level at its nearest
         let s = ReefScene::new(190, 62, 2.0, 7);
-        let (b, sea) = (s.bounds, &s.seabed);
+        let (b, sea) = (reef(&s).bounds.clone(), &reef(&s).seabed);
         let near = mn(2.35, b.eye.z * (1.0 - 0.86 / b.half_w));
         let glass = b.eye.y + (b.top - b.eye.y) * ((b.eye.z - near) / b.eye.z) * 0.3;
         assert!(up > mn(glass, 1.05) - 0.1, "at 1 the fish still went down to {up} (the glass {glass})");

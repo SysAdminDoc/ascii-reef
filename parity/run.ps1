@@ -4,12 +4,13 @@
 
 .DESCRIPTION
   Builds the original macOS saver's scene sources (parity/swift: Core,
-  CellBuffer, Seabed, Fish, Crab, Anemone, Scene, from upstream 1.1.0) with
-  the Swift toolchain for Windows, plus a small shim for the Apple simd
-  functions they call. Then runs that and the Rust `dump` example with the
-  same grids, seeds, times and options and compares the output byte for
-  byte: text of every frame, fish and crab state as raw float bits, and
-  hashes of the packed cell and glow buffers.
+  CellBuffer, Seabed, Fish, Crab, Anemone, Habitat, Reef, Aquarium, Clam,
+  Weed and Scene, from upstream 1.2.0) with the Swift toolchain for Windows,
+  plus a small shim for the Apple simd functions they call. Then runs that
+  and the Rust `dump` example with the same grids, seeds, times and options
+  and compares the output byte for byte: text of every frame, the state of
+  every fish and the crab as raw float bits, and hashes of the packed cell
+  and glow buffers.
 
   Needs the Swift toolchain for Windows (winget install Swift.Toolchain).
   A change to the simulation on purpose shows up here as a mismatch.
@@ -29,7 +30,14 @@ param(
         '120x40 2.1 8 45,120 1',
         '190x62 2 21 10,60,180 0 nofish',
         '214x60 2 13 15,50 0 nocrab',
-        '120x40 2.1 6 20,90 0 strokes'
+        '120x40 2.1 6 20,90 0 outlined',
+        '214x60 2 9 5,30,90 0 count=2',
+        '190x62 2 12 10,45,120 0 count=3,spread=0.3',
+        '120x40 2.1 14 20,80 0.5 count=4,fishsize=0.5',
+        '214x60 2 15 15,60,150 0 count=5,spread=0.5,fishsize=-0.4',
+        '60x190 2 17 10,50 0 count=5',
+        '190x62 2 16 10,40 0 crabsize=1',
+        '120x40 2.1 18 20,70 0 crabsize=-0.6,outlined,count=2,nofish'
     )
 )
 $ErrorActionPreference = 'Stop'
@@ -50,7 +58,7 @@ if ($runtime) { $env:Path = "$($runtime.FullName);$env:Path" }
 
 # the original sources, unchanged apart from the `import simd` line
 $sources = @()
-foreach ($name in 'Core', 'CellBuffer', 'Seabed', 'Fish', 'Crab', 'Anemone', 'Scene') {
+foreach ($name in 'Core', 'CellBuffer', 'Seabed', 'Fish', 'Crab', 'Anemone', 'Habitat', 'Reef', 'Aquarium', 'Clam', 'Weed', 'Scene') {
     $src = Join-Path $here "swift\$name.swift"
     $dst = Join-Path $work "$name.swift"
     $text = [IO.File]::ReadAllText($src) -replace '(?m)^import simd\r?\n', ''

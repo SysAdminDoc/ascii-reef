@@ -1,15 +1,16 @@
 import Foundation
 import simd
 
-/// The floor of the reef: dunes and a rise with the low body of the anemone on top of it.
-/// Everything stands on it and it hides what is behind its crests.
+/// The floor of a scene, as heights over a grid. Everything stands on it and it hides what is behind its crests.
 final class Seabed {
-    private static let cell: Float = 0.06
-    private static let x0: Float = -12
-    private static let z0: Float = -12
+    private let cell: Float
+    private let x0: Float
+    private let z0: Float
     private let nx: Int
     private let nz: Int
     private var grid: [Float]
+    /// which stone lies at each place of the grid, 0 where it is sand; empty when there are none
+    private var stones: [UInt8] = []
     let rx: Float
     let rz: Float
     /// plain sand, no anemone
@@ -20,21 +21,25 @@ final class Seabed {
     private var dents: [Dent] = []
     private var dug = (x0: Float(0), x1: Float(0), z0: Float(0), z1: Float(0))
 
+    /// The reef: dunes and a rise with the low body of the anemone on top of it.
     init(rx: Float, rz: Float, seed: UInt64, bare: Bool = false) {
         self.rx = rx
         self.rz = rz
         self.bare = bare
-        nx = Int(24 / Seabed.cell) + 1
-        nz = Int(17.4 / Seabed.cell) + 1
+        cell = 0.06
+        x0 = -12
+        z0 = -12
+        nx = Int(24 / cell) + 1
+        nz = Int(17.4 / cell) + 1
         grid = [Float](repeating: 0, count: nx * nz)
         let ox = Float(seed % 977) * 0.37, oz = Float(seed % 613) * 0.41
         let near: Float = seed & 1 == 0 ? 1 : -1
         for j in 0..<nz {
-            let z = Seabed.z0 + Float(j) * Seabed.cell
+            let z = z0 + Float(j) * cell
             // one dune close to the eye, off to a side
             let front = 0.24 * exp(-pow((z - 3.1) / 0.9, 2))
             for i in 0..<nx {
-                let x = Seabed.x0 + Float(i) * Seabed.cell
+                let x = x0 + Float(i) * cell
                 let e = spread(x, z)
                 let dunes = 0.2 * (vnoise(x * 0.33 + ox, z * 0.26 + oz) - 0.5)
                     + 0.16 * (vnoise(x * 0.85 + oz, z * 0.7 + ox) - 0.5)
@@ -47,8 +52,36 @@ final class Seabed {
         }
     }
 
+    /// Any floor: `shape` gives its height at a place and which stone lies there, 0 for none.
+    init(x: ClosedRange<Float>, z: ClosedRange<Float>, cell: Float, shape: (Float, Float) -> (Float, UInt8)) {
+        rx = 0
+        rz = 0
+        bare = true
+        self.cell = cell
+        x0 = x.lowerBound
+        z0 = z.lowerBound
+        nx = Int((x.upperBound - x.lowerBound) / cell) + 2
+        nz = Int((z.upperBound - z.lowerBound) / cell) + 2
+        grid = [Float](repeating: 0, count: nx * nz)
+        stones = [UInt8](repeating: 0, count: nx * nz)
+        for j in 0..<nz {
+            for i in 0..<nx {
+                (grid[j * nx + i], stones[j * nx + i]) = shape(x0 + Float(i) * cell, z0 + Float(j) * cell)
+            }
+        }
+    }
+
+    /// The stone at a place, 0 where the floor is loose.
+    func stone(_ x: Float, _ z: Float) -> UInt8 {
+        guard !stones.isEmpty else { return 0 }
+        let i = Int(clampf((x - x0) / cell + 0.5, 0, Float(nx - 1)))
+        let j = Int(clampf((z - z0) / cell + 0.5, 0, Float(nz - 1)))
+        return stones[j * nx + i]
+    }
+
     /// 1 on the edge of the anemone's body, less inside it.
     @inline(__always) func spread(_ x: Float, _ z: Float) -> Float {
+        guard rx > 0 else { return .greatestFiniteMagnitude }
         let ex = x / rx, ez = z / rz
         return (ex * ex + ez * ez).squareRoot()
     }
@@ -58,8 +91,8 @@ final class Seabed {
     }
 
     func height(_ x: Float, _ z: Float) -> Float {
-        let fx = clampf((x - Seabed.x0) / Seabed.cell, 0, Float(nx - 1) - 0.001)
-        let fz = clampf((z - Seabed.z0) / Seabed.cell, 0, Float(nz - 1) - 0.001)
+        let fx = clampf((x - x0) / cell, 0, Float(nx - 1) - 0.001)
+        let fz = clampf((z - z0) / cell, 0, Float(nz - 1) - 0.001)
         let i = Int(fx), j = Int(fz)
         let u = fx - Float(i), v = fz - Float(j)
         let k = j * nx + i
@@ -79,6 +112,7 @@ final class Seabed {
 
     /// Something pokes into the sand here.
     func press(_ x: Float, _ z: Float, radius: Float, depth: Float) {
+        guard stone(x, z) == 0 else { return }
         if let k = dents.firstIndex(where: { abs($0.x - x) < radius * 0.5 && abs($0.z - z) < radius * 0.5 }) {
             dents[k].depth = min(dents[k].depth + depth * 0.6, depth * 2.5)
         } else {
@@ -110,7 +144,7 @@ final class Seabed {
 
     /// How steeply it rises to the right and towards the eye.
     func slope(_ x: Float, _ z: Float) -> (x: Float, z: Float) {
-        let d = Seabed.cell
+        let d = cell
         return ((height(x + d, z) - height(x - d, z)) / (2 * d), (height(x, z + d) - height(x, z - d)) / (2 * d))
     }
 }

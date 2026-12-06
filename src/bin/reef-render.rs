@@ -4,8 +4,12 @@
 //!   reef-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
 //!               [--out frame.png] [--text] [--no-hud] [--debug] [--warp]
 //!               [--theme reef|green|amber|white] [--char-size 50..200] [--shift]
-//!               [--lowest 0..1] [--no-fish] [--no-crab] [--strokes]
+//!               [--lowest 0..1] [--no-fish] [--no-crab] [--outlined | --strokes]
+//!               [--fish 1..5] [--fish-size -0.95..2] [--spread 0..0.5] [--crab-size -0.95..2]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
+//!
+//! The sizes are next to the scene's own, as in the saver's options: 0 is as
+//! it is, 0.5 half as big again. `--spread` sets the school's sizes apart.
 //!
 //! `--shift` moves each PNG or video frame the cells the saver would have
 //! moved it by then, to spare OLED panels, on a run that starts in the
@@ -57,7 +61,11 @@ fn main() {
     let mut lowest = 0.0f32;
     let mut fish = true;
     let mut crab = true;
-    let mut strokes = false;
+    let mut outlined = false;
+    let mut count = 1usize;
+    let mut fish_size = 0.0f32;
+    let mut spread = 0.0f32;
+    let mut crab_size = 0.0f32;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -103,7 +111,28 @@ fn main() {
             "--shift" => shift = true,
             "--no-fish" => fish = false,
             "--no-crab" => crab = false,
-            "--strokes" => strokes = true,
+            "--outlined" => outlined = true,
+            "--strokes" => outlined = false,
+            "--fish" => {
+                let v = value();
+                count = v.parse().ok().filter(|n| (1..=5).contains(n)).unwrap_or_else(|| {
+                    eprintln!("--fish takes how many fish swim, 1 to 5, not {v}");
+                    exit(2);
+                });
+            }
+            "--fish-size" | "--crab-size" | "--spread" => {
+                let v = value();
+                let (lo, hi) = if a == "--spread" { (0.0, 0.5) } else { (-0.95, 2.0) };
+                let x = v.parse().ok().filter(|n: &f32| (lo..=hi).contains(n)).unwrap_or_else(|| {
+                    eprintln!("{a} takes a number from {lo} to {hi}, not {v}");
+                    exit(2);
+                });
+                match a.as_str() {
+                    "--fish-size" => fish_size = x,
+                    "--crab-size" => crab_size = x,
+                    _ => spread = x,
+                }
+            }
             "--lowest" => {
                 let v = value();
                 lowest = v.parse().ok().filter(|n: &f32| (0.0..=1.0).contains(n)).unwrap_or_else(|| {
@@ -132,7 +161,11 @@ fn main() {
     scene.set_lowest(lowest);
     scene.show_fish = fish;
     scene.show_crab = crab;
-    scene.crab.outlined_legs = !strokes;
+    scene.crab.outlined_legs = outlined;
+    scene.set_fish_count(count);
+    scene.set_fish_scale(1.0 + fish_size);
+    scene.set_fish_spread(spread);
+    scene.set_crab_scale(1.0 + crab_size);
     eprintln!(
         "grid {}x{}, cell {}x{} px, font {}, {} ({})",
         grid.cols, grid.rows, grid.cell_w, grid.cell_h, grid.font, gpu.adapter, gpu.kind
@@ -185,7 +218,7 @@ fn main() {
         }
         scene.render();
         if debug {
-            let f = &scene.fish;
+            let f = scene.fish();
             eprintln!(
                 "t={:.1} {} pos=({:.2}, {:.2}, {:.2}) yaw={:.0}° pitch={:.0}° speed={:.2}",
                 t,

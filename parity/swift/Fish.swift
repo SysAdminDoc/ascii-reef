@@ -18,9 +18,16 @@ struct SwimBounds {
     /// The crab, when there is one: the fish rides up over it.
     var crab: V3?
     var crabClawsUp = false
+    /// in a tank: how far to either side the glass is
+    var wall: Float?
+    /// the size of the fish next to the one of the reef: everything it keeps clear of by a body's length scales with it
+    var scale: Float = 1
+    /// in a tank: quiet places to hang in
+    var nooks: [V3] = []
 
     /// As high as the fish can be at this depth and still be in view whole.
     func ceiling(_ z: Float) -> Float {
+        if wall != nil { return top - 0.72 * scale }
         let k = max(eye.z - z, 1) / eye.z
         return max(eye.y + (top - eye.y) * k - 0.66, yLo + 0.45)
     }
@@ -28,6 +35,10 @@ struct SwimBounds {
     /// Pull a point back to where the whole fish is still in view: the
     /// nearer it comes, the less room there is.
     func fit(_ p: V3, side: Float = 0.9) -> V3 {
+        if let w = wall {
+            let xr = w - side * scale
+            return V3(min(max(p.x, -xr), xr), min(max(p.y, bed(p.x, p.z)), ceiling(p.z)), min(max(p.z, zLo), zHi))
+        }
         let k = max(eye.z - p.z, 1) / eye.z
         let xr = max(halfW * k - side, 0.3)
         return V3(min(max(p.x, -xr), xr), min(max(p.y, yLo), ceiling(p.z)), p.z)
@@ -39,7 +50,7 @@ struct SwimBounds {
         var y = yLo + seabed.height(x, z) + max(0.55 - yLo, 0) * smooth(1.3, 0.5, seabed.spread(x, z))
         if let c = crab {
             let dx = x - c.x, dz = z - c.z
-            y = max(y, c.y + 0.62 * smooth(0.8, 0.3, (dx * dx + dz * dz).squareRoot()))
+            y = max(y, c.y + 0.62 * scale * smooth(0.8, 0.3, (dx * dx + dz * dz).squareRoot()))
         }
         return y
     }
@@ -64,9 +75,15 @@ final class Fish {
     static let rimTint = rgb(208, 224, 255)
     static let eyeTint = rgb(255, 236, 170)
     static let ramp: [UInt8] = Array("-=+#@&%8BQ$".utf8)
-    static let oid: UInt16 = 1
     /// body length in world units
-    static let L: Float = 1.2
+    var size: Float
+    /// tells this fish from another one in front of it
+    let oid: UInt16
+
+    init(size: Float = 1.2, oid: UInt16 = 1) {
+        self.size = size
+        self.oid = oid
+    }
 
     // half height of the body along its length (0 = nose, 1 = root of the tail)
     private static let profS: [Float] = [0, 0.02, 0.06, 0.12, 0.20, 0.30, 0.42, 0.55, 0.68, 0.80, 0.90, 1.0]
@@ -150,11 +167,57 @@ final class Fish {
     private var legEffort: Float = 0.6
     private var legTime: Float = 0
 
+    /// In a tank: to and fro through all of it, a rest by the grass, a look at the crab, a look through the glass.
+    private func pickInTank(_ rng: inout RNG, _ b: SwimBounds, _ wall: Float) {
+        let mid = (b.yLo + b.top) / 2
+        if leg == .gazing || leg == .peering {
+            target = b.fit(V3((pos.x > 0 ? -1 : 1) * rng.range(0.2, 0.7) * wall, rng.range(mid - 0.2, mid + 0.3), b.zLo + 0.3))
+            leg = .cruise
+            legEffort = rng.range(0.45, 0.6)
+            return
+        }
+        sinceCrab += 1
+        if let c = b.crab, sinceCrab > 7 {
+            sinceCrab = -rng.int(6)
+            crabSide = pos.x > c.x ? 1 : -1
+            target = beside(c)
+            leg = .visit
+            legEffort = rng.range(0.4, 0.55)
+            return
+        }
+        if legCount == 1 || (sinceApproach > 5 && rng.uni() < 0.25) {
+            sinceApproach = 0
+            target = V3(rng.range(-0.25, 0.25) * wall, b.eye.y + rng.range(-0.25, -0.05), b.zHi)
+            leg = .approach
+            legEffort = rng.range(0.4, 0.55)
+            return
+        }
+        if !b.nooks.isEmpty && rng.uni() < 0.2 {
+            target = b.fit(b.nooks[rng.int(b.nooks.count)] + V3(rng.range(-0.1, 0.1), rng.range(-0.1, 0.1), 0))
+            leg = .toRest
+            legEffort = rng.range(0.35, 0.5)
+            return
+        }
+        for _ in 0..<10 {
+            target = b.fit(V3(rng.range(-wall, wall), 0, rng.range(b.zLo, b.zHi)))
+            target = b.level(V3(target.x, b.ceiling(target.z), target.z), rng.uni())
+            // mostly from one end of the tank towards the other, so it shows its side
+            let d = target - pos
+            if abs(d.x) > 0.45 * wall && abs(d.x) > 1.5 * abs(d.z) { break }
+        }
+        leg = .cruise
+        legEffort = rng.range(0.4, 0.75)
+    }
+
     private func pickTarget(_ rng: inout RNG, _ b: SwimBounds) {
         legCount += 1
         sinceApproach += 1
         legTime = 0
         restLeft = rng.range(3.5, 9)
+        if let wall = b.wall {
+            pickInTank(&rng, b, wall)
+            return
+        }
 
         if leg == .gazing || leg == .peering {
             // done looking: turn round and go back in among the arms
@@ -228,15 +291,19 @@ final class Fish {
     }
 
     /// Where to hang to look at the crab: off to one side, nose just over it.
-    private func beside(_ c: V3) -> V3 { V3(c.x + crabSide * 0.8, c.y + 0.62, c.z + 0.2) }
+    private func beside(_ c: V3) -> V3 {
+        let k = size / 1.2
+        return V3(c.x + crabSide * 0.8 * k, c.y + 0.62 * k, c.z + 0.2 * k)
+    }
 
     func update(dt: Float, t: Float, rng: inout RNG, bounds b: SwimBounds) {
         legTime += dt
         if leg == .visit || leg == .peering {
             if let c = b.crab { target = beside(c) } else { pickTarget(&rng, b) }
         }
+        let k = size / 1.2
         var to = target - pos
-        var dist = simd_length(to)
+        var dist = simd_length(to) / k
 
         switch leg {
         case .resting, .gazing:
@@ -269,7 +336,7 @@ final class Fish {
         }
         let resting = leg == .resting || leg == .gazing || leg == .peering
         to = target - pos
-        dist = simd_length(to)
+        dist = simd_length(to) / k
 
         let hl = max((to.x * to.x + to.z * to.z).squareRoot(), 1e-4)
         var wantYaw = atan2(to.z, to.x)
@@ -324,15 +391,22 @@ final class Fish {
         U = u0 * cos(roll) + s0 * sin(roll)
         S = s0 * cos(roll) - u0 * sin(roll)
 
-        vel = F * speed
+        vel = F * (speed * k)
         pos += vel * dt
+        if let w = b.wall {
+            // the glass does not give
+            let room = w - 0.3 * size
+            pos.x = clampf(pos.x, -room, room)
+            pos.z = clampf(pos.z, b.zLo - 0.2, b.zHi + 0.15)
+            pos.y = min(pos.y, b.top - 0.5 * size)
+        }
         if resting {
             pos += (target - pos) * min(1, dt * 0.2)
             pos.y += 0.03 * sin(t * 0.9) * dt
         }
         // and it rides up over the crown of the anemone, not through it:
         // the head and the tail have to clear it as well as the middle
-        let reach = F * (0.45 * Fish.L)
+        let reach = F * (0.45 * size)
         let head = pos + reach, tail = pos - reach
         let bed = max(b.bed(pos.x, pos.z), b.bed(head.x, head.z), b.bed(tail.x, tail.z))
         if pos.y < bed { pos.y += (bed - pos.y) * min(1, dt * 3) }
@@ -348,14 +422,14 @@ final class Fish {
     }
 
     @inline(__always) private func world(_ lx: Float, _ ly: Float, _ lz: Float) -> V3 {
-        pos + (F * lx + U * ly + S * lz) * Fish.L
+        pos + (F * lx + U * ly + S * lz) * size
     }
 
     /// Is a world point inside the body? Returns where to push it to if so.
     func pushOut(_ p: V3, margin: Float) -> V3? {
         let d = p - pos
         let lx = simd_dot(d, F), ly = simd_dot(d, U), lz = simd_dot(d, S)
-        let a = 0.54 * Fish.L + margin, b = 0.28 * Fish.L + margin, c = 0.17 * Fish.L + margin
+        let a = 0.54 * size + margin, b = 0.28 * size + margin, c = 0.17 * size + margin
         let q = (lx * lx) / (a * a) + (ly * ly) / (b * b) + (lz * lz) / (c * c)
         if q >= 1 || q < 1e-6 { return nil }
         let k = 1 / q.squareRoot()
@@ -435,8 +509,8 @@ final class Fish {
                 let jb = (j + 1) % NT
                 let a = V[i * NT + j], b = V[(i + 1) * NT + j]
                 let c = V[i * NT + jb], d = V[(i + 1) * NT + jb]
-                buf.tri(a, b, c, mat: Mat.body, oid: Fish.oid)
-                buf.tri(c, b, d, mat: Mat.body, oid: Fish.oid)
+                buf.tri(a, b, c, mat: Mat.body, oid: oid)
+                buf.tri(c, b, d, mat: Mat.body, oid: oid)
             }
         }
 
@@ -449,7 +523,7 @@ final class Fish {
             let z = w * (1 - (y * y) / (hh * hh)).squareRoot() * side
             var sp = cam.project(world(Fish.eyeAt.x, y, z + lateral(s)) + S * (side * 0.004))
             // only when the fish is so small that the eye could fall between cells
-            let cols = Fish.eyeR * Fish.L * cam.focal * cam.aspect / sp.z
+            let cols = Fish.eyeR * size * cam.focal * cam.aspect / sp.z
             if cols > 1.2 { continue }
             sp.z -= 0.012
             buf.plot(sp, ch("@"), Fish.eyeTint)

@@ -1,12 +1,7 @@
-//! Port of upstream 1.1.0's Seabed.swift: the floor of the reef, dunes and a
-//! rise with the low body of the anemone on top of it. Everything stands on
-//! it and it hides what is behind its crests.
+//! Port of parity/swift/Seabed.swift: the floor of a scene, as heights over
+//! a grid. Everything stands on it and it hides what is behind its crests.
 
 use crate::core::*;
-
-const CELL: f32 = 0.06;
-const X0: f32 = -12.0;
-const Z0: f32 = -12.0;
 
 /// A hollow something dug, with the sand it pushed aside heaped around it.
 #[derive(Clone, Copy, Debug)]
@@ -18,9 +13,14 @@ struct Dent {
 }
 
 pub struct Seabed {
+    cell: f32,
+    x0: f32,
+    z0: f32,
     nx: usize,
     nz: usize,
     grid: Vec<f32>,
+    /// which stone lies at each place of the grid, 0 where it is sand; empty when there are none
+    stones: Vec<u8>,
     pub rx: f32,
     pub rz: f32,
     /// plain sand, no anemone
@@ -31,20 +31,35 @@ pub struct Seabed {
 }
 
 impl Seabed {
+    /// The reef: dunes and a rise with the low body of the anemone on top of it.
     pub fn new(rx: f32, rz: f32, seed: u64, bare: bool) -> Seabed {
-        let nx = (24.0 / CELL) as usize + 1;
-        let nz = (17.4 / CELL) as usize + 1;
-        let mut s =
-            Seabed { nx, nz, grid: vec![0.0; nx * nz], rx, rz, bare, dents: Vec::new(), dug: (0.0, 0.0, 0.0, 0.0) };
+        let cell: f32 = 0.06;
+        let (x0, z0): (f32, f32) = (-12.0, -12.0);
+        let nx = (24.0 / cell) as usize + 1;
+        let nz = (17.4 / cell) as usize + 1;
+        let mut s = Seabed {
+            cell,
+            x0,
+            z0,
+            nx,
+            nz,
+            grid: vec![0.0; nx * nz],
+            stones: Vec::new(),
+            rx,
+            rz,
+            bare,
+            dents: Vec::new(),
+            dug: (0.0, 0.0, 0.0, 0.0),
+        };
         let ox = (seed % 977) as f32 * 0.37;
         let oz = (seed % 613) as f32 * 0.41;
         let near: f32 = if seed & 1 == 0 { 1.0 } else { -1.0 };
         for j in 0..nz {
-            let z = Z0 + j as f32 * CELL;
+            let z = z0 + j as f32 * cell;
             // one dune close to the eye, off to a side
             let front = 0.24 * (-((z - 3.1) / 0.9).powf(2.0)).exp();
             for i in 0..nx {
-                let x = X0 + i as f32 * CELL;
+                let x = x0 + i as f32 * cell;
                 let e = s.spread(x, z);
                 let dunes = 0.2 * (vnoise(x * 0.33 + ox, z * 0.26 + oz) - 0.5)
                     + 0.16 * (vnoise(x * 0.85 + oz, z * 0.7 + ox) - 0.5)
@@ -59,16 +74,58 @@ impl Seabed {
         s
     }
 
+    /// Any floor over x in `xs` and z in `zs`: `shape` gives its height at a
+    /// place and which stone lies there, 0 for none.
+    pub fn shaped(xs: (f32, f32), zs: (f32, f32), cell: f32, shape: impl Fn(f32, f32) -> (f32, u8)) -> Seabed {
+        let nx = ((xs.1 - xs.0) / cell) as usize + 2;
+        let nz = ((zs.1 - zs.0) / cell) as usize + 2;
+        let mut s = Seabed {
+            cell,
+            x0: xs.0,
+            z0: zs.0,
+            nx,
+            nz,
+            grid: vec![0.0; nx * nz],
+            stones: vec![0; nx * nz],
+            rx: 0.0,
+            rz: 0.0,
+            bare: true,
+            dents: Vec::new(),
+            dug: (0.0, 0.0, 0.0, 0.0),
+        };
+        for j in 0..nz {
+            for i in 0..nx {
+                let (h, stone) = shape(s.x0 + i as f32 * cell, s.z0 + j as f32 * cell);
+                s.grid[j * nx + i] = h;
+                s.stones[j * nx + i] = stone;
+            }
+        }
+        s
+    }
+
+    /// The stone at a place, 0 where the floor is loose.
+    pub fn stone(&self, x: f32, z: f32) -> u8 {
+        if self.stones.is_empty() {
+            return 0;
+        }
+        let i = clampf((x - self.x0) / self.cell + 0.5, 0.0, (self.nx - 1) as f32) as usize;
+        let j = clampf((z - self.z0) / self.cell + 0.5, 0.0, (self.nz - 1) as f32) as usize;
+        self.stones[j * self.nx + i]
+    }
+
     /// 1 on the edge of the anemone's body, less inside it.
     #[inline(always)]
     pub fn spread(&self, x: f32, z: f32) -> f32 {
+        if self.rx <= 0.0 {
+            return f32::MAX;
+        }
         let (ex, ez) = (x / self.rx, z / self.rz);
         (ex * ex + ez * ez).sqrt()
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {
-        let fx = clampf((x - X0) / CELL, 0.0, (self.nx - 1) as f32 - 0.001);
-        let fz = clampf((z - Z0) / CELL, 0.0, (self.nz - 1) as f32 - 0.001);
+        let fx = clampf((x - self.x0) / self.cell, 0.0, (self.nx - 1) as f32 - 0.001);
+        let fz = clampf((z - self.z0) / self.cell, 0.0, (self.nz - 1) as f32 - 0.001);
         let (i, j) = (fx as usize, fz as usize);
         let (u, v) = (fx - i as f32, fz - j as f32);
         let k = j * self.nx + i;
@@ -90,6 +147,9 @@ impl Seabed {
 
     /// Something pokes into the sand here.
     pub fn press(&mut self, x: f32, z: f32, radius: f32, depth: f32) {
+        if self.stone(x, z) != 0 {
+            return;
+        }
         let half = radius * 0.5;
         if let Some(d) = self.dents.iter_mut().find(|d| (d.x - x).abs() < half && (d.z - z).abs() < half) {
             d.depth = mn(d.depth + depth * 0.6, depth * 2.5);
@@ -133,7 +193,7 @@ impl Seabed {
 
     /// How steeply it rises to the right and towards the eye.
     pub fn slope(&self, x: f32, z: f32) -> (f32, f32) {
-        let d = CELL;
+        let d = self.cell;
         (
             (self.height(x + d, z) - self.height(x - d, z)) / (2.0 * d),
             (self.height(x, z + d) - self.height(x, z - d)) / (2.0 * d),

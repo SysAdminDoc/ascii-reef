@@ -9,6 +9,10 @@ enum Mat {
     static let shell: UInt8 = 4   // crab shell and eyes, shaded later like the fish
     static let limb: UInt8 = 5    // crab legs and claws, outlined like the arms
     static let sand: UInt8 = 6    // the seabed, shaded later from where on it the cell is
+    static let wall: UInt8 = 7    // the back of a tank
+    static let stone: UInt8 = 9   // a stone that is part of the floor
+    static let clam: UInt8 = 10   // a giant clam: its valves and the mantle between them
+    static let weed: UInt8 = 11   // a blade of sea grass
 }
 
 struct Vtx {

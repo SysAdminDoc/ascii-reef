@@ -1,23 +1,32 @@
 import Foundation
 import simd
 
-/// Everything in the water, and the pass that turns it into characters.
+/// Whoever is in the water, the place they are in, and the pass that turns it all into characters.
 final class ReefScene {
     let cols: Int
     let rows: Int
+    let kind: SceneKind
     let buf: CellBuffer
-    private(set) var cam = Camera()
+    let place: Habitat
+    var cam: Camera { place.cam }
     private(set) var time: Float = 0
     var showHUD = true
     /// How far down the fish swims, 0...1: 0 is all the way to the sand,
-    /// 1 keeps it at the top of its range.
+    /// 1 keeps it at the top.
     var lowest: Float {
-        get { bounds.lowest }
-        set { bounds.lowest = clampf(newValue, 0, 1) }
+        get { place.bounds.lowest }
+        set { place.bounds.lowest = clampf(newValue, 0, 1) }
     }
 
     var showFish = true
     var showCrab = true
+    /// next to the size this place gives them, 1 as it is
+    var fishScale: Float = 1 { didSet { sizeFish() } }
+    /// how many of the school swim, 1...5
+    var fishCount = 1 { didSet { fishCount = min(max(fishCount, 1), school.count) } }
+    /// how far the fish of a school are from one size, 0...1 either way
+    var fishSpread: Float = 0 { didSet { sizeFish() } }
+    var crabScale: Float = 1 { didSet { crab.resize(Crab.baseW * crabScale, ground: place.ground) } }
     /// shown in place of the status line
     var hudText: String?
     /// Set to keep a list of what could be heard, for putting sound to a recording: when, what,
@@ -25,130 +34,64 @@ final class ReefScene {
     var keepsCues = false
     private(set) var cues: [(time: Float, kind: Crab.Stir.Kind, force: Float, pan: Float)] = []
 
-    let fish = Fish()
+    let school: [Fish]
+    var fish: Fish { school[0] }
+    private var swimmers: ArraySlice<Fish> { showFish ? school.prefix(fishCount) : [] }
     let crab: Crab
-    let anemone: Anemone
-    let seabed: Seabed
+    private var seabed: Seabed { place.seabed }
     private(set) var charCount = 0
 
     /// rgb + glyph index (0 = nothing, otherwise ASCII code - 32), one per cell
     private(set) var cells: [UInt8]
     /// soft light around the characters, rgba per cell
     private(set) var glow: [UInt8]
+    /// light on what is behind the characters, rgba per cell
+    private(set) var backdrop: [UInt8]
+    var water: (top: V3, deep: V3) { place.water }
 
-    private struct Snow { var p: V3; var ph: Float; var sp: Float; var drift: Float }
-    private struct Bubble { var p: V3; var v: Float; var ph: Float; var size: Float; var delay: Float }
     /// Sand off the bottom: fine silt that hangs in the water, and grains that drop straight back.
     private struct Silt { var p: V3; var v: V3; var age: Float; var life: Float; var grain: Bool }
-    private struct Coral { var segs: [(a: V3, b: V3)]; var tips: [V3]; var ph: Float; var tint: V3; var foot: Float }
 
     private var rng: RNG
-    private var snow: [Snow] = []
-    private var bubbles: [Bubble] = []
     private var silt: [Silt] = []
-    private var corals: [Coral] = []
-    private var nextBurst: Float = 5
     private var acc: Float = 0
-    private let visW: Float
-    private let visH: Float
-    private let topY: Float
-    private var bounds: SwimBounds
-    private var ground: CrabGround
     private var crabRng: RNG
     private var glowA: [V3]
     private var glowB: [V3]
+    private var lit: [V3]
 
-    /// `crabOnly`: bare sand and the crab close up, to look at it.
-    init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64, crabOnly: Bool = false) {
+    init(cols: Int, rows: Int, cellAspect: Float, seed: UInt64, kind: SceneKind = .reef) {
         self.cols = max(cols, 8)
         self.rows = max(rows, 4)
+        self.kind = kind
         buf = CellBuffer(cols: self.cols, rows: self.rows)
         rng = RNG(seed)
         cells = [UInt8](repeating: 0, count: self.cols * self.rows * 4)
-        glow = [UInt8](repeating: 0, count: self.cols * self.rows * 4)
+        glow = cells
+        backdrop = cells
         glowA = [V3](repeating: .zero, count: self.cols * self.rows)
         glowB = glowA
+        lit = glowA
 
-        // Fit the view: a landscape screen shows more water to the sides,
-        // a portrait one more water above.
-        let gridAspect = Float(self.cols) / (Float(self.rows) * cellAspect)
-        let landscape = gridAspect >= 2.5 / 2.35
-        let zoom: Float = crabOnly ? 2.0 : 1
-        if landscape {
-            visH = 2.35 / zoom
-            visW = visH * gridAspect
-        } else {
-            visW = 2.5 / zoom
-            visH = visW / gridAspect
+        let grid = Grid(cols: self.cols, rows: self.rows, cellAspect: cellAspect)
+        switch kind {
+        case .aquarium: place = Aquarium(grid: grid, seed: seed, rng: &rng)
+        case .reef, .stage: place = Reef(grid: grid, seed: seed, rng: &rng, bare: kind == .stage)
         }
-        let horizon: Float = crabOnly ? (landscape ? 0.3 : 0.42) : (landscape ? 0.69 : 0.74)
-        cam.aspect = cellAspect
-        cam.focal = Float(self.rows) * cam.pos.z / visH
-        cam.cx = Float(self.cols) / 2
-        cam.cy = Float(self.rows) * horizon
-        topY = cam.pos.y + horizon * visH
-
-        let rx = clampf(visW * 0.24, 0.7, 1.1)
-        seabed = Seabed(rx: rx, rz: 0.7, seed: seed, bare: crabOnly)
-        anemone = Anemone(on: seabed, count: crabOnly ? 0 : Int(36 * rx / 0.9), rng: &rng)
-        bounds = SwimBounds(
-            seabed: seabed,
-            halfW: min(visW * 0.5, 3.8), top: min(topY, 3.6), eye: cam.pos,
-            yLo: 0.30, zLo: -0.7, zHi: 1.1, home: rx, homeZ: anemone.rz)
-
-        // as near as it comes, its feet are on the bottom row of the grid
-        let rowsBelow = max(Float(self.rows) - cam.cy - 0.5, 1)
-        let zFront = clampf(cam.pos.z - 0.48 * cam.focal / rowsBelow - 0.05, 1.1, 2.0)
-        ground = CrabGround(
-            seabed: seabed, halfW: min(visW * 0.5, 3.8), eye: cam.pos, zBack: -1.7, zFront: zFront, home: rx, homeZ: anemone.rz)
         // its own dice, so the fish swims the way it did before there was a crab
         crabRng = RNG(seed ^ 0xC4AB)
-        if crabOnly {
-            ground.stage = V3(0, 0, 1.3)
-            showFish = false
+        if kind == .stage { showFish = false }
+        crab = Crab(at: place.crabStart, ground: place.ground)
+        let place = place
+        school = (0..<5).map { i in
+            let f = Fish(size: place.fishSize, oid: i == 0 ? 1 : 300 + UInt16(i))
+            let k = place.fishSize / 1.2
+            f.pos = i == 0 ? place.fishStart
+                : place.bounds.fit(place.fishStart + V3(Float(i % 2 == 0 ? 1 : -1) * 0.7 * k * Float((i + 1) / 2), 0.25 * k * Float(i), -0.3 * k * Float(i)))
+            return f
         }
-        crab = Crab(at: crabOnly ? ground.stage! : V3(-0.8 * ground.reach(-1.1), 0, -1.1), ground: ground)
-
-        for _ in 0..<Int(70 * max(visW, visH) / 2.7) {
-            snow.append(Snow(
-                p: V3(rng.range(-visW, visW), rng.range(0.05, topY + 0.3), rng.range(-3, 3.2)),
-                ph: rng.range(0, TAU), sp: rng.range(0.4, 1.6), drift: rng.range(0.6, 1.4)))
-        }
-
-        // a few sea fans beside the anemone
-        let spots: [Float] = crabOnly ? [] : (landscape ? [-1.0, 1.0, -1.75] : [-1.0, 1.0])
-        for side in spots {
-            let x = side * (rx + rng.range(0.45, 0.8))
-            if abs(x) > visW * 0.5 + 0.2 { continue }
-            let footZ = rng.range(-0.3, 0.3)
-            let foot = V3(x, seabed.height(x, footZ), footZ)
-            corals.append(makeCoral(at: foot, height: rng.range(0.42, 0.66)))
-            ground.posts.append(foot)
-        }
-
-        fish.pos = V3(rx * 0.9, 1.5, 0.6)
-        // let the arms settle before the first frame
+        // let everything settle before the first frame
         for _ in 0..<90 { tick(1 / 60) }
-    }
-
-    private func makeCoral(at base: V3, height: Float) -> Coral {
-        var c = Coral(segs: [], tips: [], ph: rng.range(0, TAU),
-                      tint: lerp(rgb(226, 62, 84), rgb(236, 96, 60), rng.uni()), foot: base.y)
-        func grow(_ p: V3, _ ang: Float, _ len: Float, _ depth: Int) {
-            let q = p + V3(sin(ang), cos(ang), rng.range(-0.12, 0.12)) * len
-            c.segs.append((p, q))
-            if depth == 0 {
-                c.tips.append(q)
-                return
-            }
-            let kids = rng.uni() < 0.25 ? 3 : 2
-            for k in 0..<kids {
-                let spread = (Float(k) / Float(kids - 1) - 0.5) * 1.1
-                grow(q, ang * 0.75 + spread + rng.range(-0.2, 0.2), len * rng.range(0.62, 0.8), depth - 1)
-            }
-        }
-        grow(base, rng.range(-0.15, 0.15), height * 0.3, 3)
-        return c
     }
 
     // MARK: simulation
@@ -162,18 +105,24 @@ final class ReefScene {
         }
     }
 
+    private func cast() {
+        hazeFrom = place.hazeFrom
+        place.school = Array(swimmers)
+        place.crab = showCrab ? crab : nil
+    }
+
     private func tick(_ h: Float) {
         time += h
-        var movers: [Mover] = []
+        cast()
         if showFish {
-            bounds.crab = showCrab ? crab.pos : nil
-            bounds.crabClawsUp = showCrab && crab.rear > 0.5
-            fish.update(dt: h, t: time, rng: &rng, bounds: bounds)
-            movers.append(fish)
+            place.bounds.crab = showCrab ? crab.pos : nil
+            place.bounds.crabClawsUp = showCrab && crab.rear > 0.5
+            for f in swimmers { f.update(dt: h, t: time, rng: &rng, bounds: place.bounds) }
+            keepApart()
         }
         if showCrab {
-            crab.update(dt: h, t: time, rng: &crabRng, ground: ground, fish: showFish ? fish : nil)
-            movers.append(crab)
+            let nearest = swimmers.min { simd_length($0.pos - crab.pos) < simd_length($1.pos - crab.pos) }
+            crab.update(dt: h, t: time, rng: &crabRng, ground: place.ground, fish: nearest)
             for s in crab.takeStirs() {
                 if keepsCues {
                     cues.append((time, s.kind, s.force, clampf(cam.project(s.at).x / Float(cols) * 2 - 1, -1, 1)))
@@ -181,46 +130,48 @@ final class ReefScene {
                 stir(s)
             }
         }
-        anemone.step(dt: h, t: time, movers: movers)
-        seabed.relax(h)
+        place.step(dt: h, t: time, rng: &rng)
         settleSilt(h)
+    }
 
-        for i in 0..<snow.count {
-            var s = snow[i]
-            s.p.x += (0.03 * s.drift + 0.015 * sin(time * 0.2 + s.ph)) * h
-            s.p.y += (-0.012 + 0.01 * sin(time * 0.31 + s.ph * 2)) * h
-            if s.p.x > visW { s.p.x -= 2 * visW }
-            if s.p.y < 0.03 { s.p.y = topY + 0.3 }
-            snow[i] = s
-        }
+    /// how far each fish of the school is from the middle size, as a share of the spread
+    private static let sizeAt: [Float] = [0, 1, -1, 0.5, -0.5]
 
-        if time >= nextBurst {
-            nextBurst = time + rng.range(6, 15)
-            var o = V3(rng.range(-bounds.halfW, bounds.halfW) * 0.9, 0.05, rng.range(-0.6, 1.4))
-            o.y += seabed.height(o.x, o.z)
-            var delay: Float = 0
-            for _ in 0..<(4 + rng.int(6)) {
-                bubbles.append(Bubble(
-                    p: o + V3(rng.range(-0.05, 0.05), 0, rng.range(-0.05, 0.05)),
-                    v: rng.range(0.28, 0.5), ph: rng.range(0, TAU), size: rng.range(0.15, 0.8), delay: delay))
-                delay += rng.range(0.1, 0.45)
+    private func sizeFish() {
+        for (i, f) in school.enumerated() { f.size = place.fishSize * fishScale * (1 + fishSpread * ReefScene.sizeAt[i]) }
+    }
+
+    /// Two fish cannot be in one place: where their bodies, taken as a rod from snout to tail with some
+    /// thickness, would go into each other, each is pushed half the way out.
+    private func keepApart() {
+        let fish = Array(swimmers)
+        guard fish.count > 1 else { return }
+        for i in 0..<fish.count - 1 {
+            for j in (i + 1)..<fish.count {
+                let a = fish[i], b = fish[j]
+                let ra = 0.45 * a.size, rb = 0.45 * b.size
+                let (pa, pb) = closest(a.pos + a.F * ra, a.pos - a.F * ra, b.pos + b.F * rb, b.pos - b.F * rb)
+                let d = pb - pa, dist = simd_length(d)
+                let room = 0.27 * (a.size + b.size)
+                guard dist < room else { continue }
+                let away = dist > 1e-4 ? d / dist : V3(0, 1, 0)
+                let push = away * ((room - dist) * 0.5)
+                a.pos -= push
+                b.pos += push
             }
         }
-        var k = 0
-        while k < bubbles.count {
-            if bubbles[k].delay > 0 {
-                bubbles[k].delay -= h
-            } else {
-                bubbles[k].p.y += bubbles[k].v * h
-                bubbles[k].p.x += 0.07 * sin(time * 3.1 + bubbles[k].ph) * h
-                bubbles[k].size += 0.06 * h
-            }
-            if bubbles[k].p.y > topY + 0.3 {
-                bubbles.remove(at: k)
-            } else {
-                k += 1
-            }
-        }
+    }
+
+    /// The nearest points of two segments.
+    private func closest(_ p1: V3, _ q1: V3, _ p2: V3, _ q2: V3) -> (V3, V3) {
+        let d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2
+        let a = simd_dot(d1, d1), e = simd_dot(d2, d2), f = simd_dot(d2, r)
+        let c = simd_dot(d1, r), b = simd_dot(d1, d2)
+        let den = a * e - b * b
+        var s = den > 1e-6 ? clampf((b * f - c * e) / den, 0, 1) : 0
+        var t = (b * s + f) / e
+        if t < 0 { t = 0; s = clampf(-c / a, 0, 1) } else if t > 1 { t = 1; s = clampf((b - c) / a, 0, 1) }
+        return (p1 + d1 * s, p2 + d2 * t)
     }
 
     /// The sand gives where it is dug into, and what was lying loose on it goes up into the water.
@@ -279,124 +230,21 @@ final class ReefScene {
     // MARK: drawing
 
     func render() {
-        // the eye drifts a little, enough for the layers to slide over each other
-        cam.pos.x = seabed.bare ? 0 : 0.22 * sin(time * 0.045)
-        cam.pos.y = 0.45 + 0.03 * sin(time * 0.037)
-
+        cast()
+        place.look(time)
         buf.clear()
-        drawSeabed()
-        anemone.draw(buf, cam)
-        if showFish { fish.draw(buf, cam, time: time) }
-        if showCrab { crab.draw(buf, cam, time: time) }
-        drawCorals()
-        drawParticles()
+        place.draw(buf, t: time, cast: { cam in
+            for f in swimmers { f.draw(buf, cam, time: time) }
+            if showCrab { crab.draw(buf, cam, time: time) }
+        }, silt: drawSilt)
         resolve()
+        for i in lit.indices { lit[i] = .zero }
+        place.finish(buf, backdrop: &lit, t: time)
         if showHUD { drawHUD() }
         pack()
     }
 
-    /// Where a point of a sea fan is now. It sways with the water and, like
-    /// the arms of the anemone, goes along with the water the fish drags
-    /// past. The higher up the fan, the more it gives; the foot stays put.
-    @inline(__always) private func swayed(_ p: V3, _ c: Coral) -> V3 {
-        let up = p.y - c.foot
-        let q = p + V3(0.05 * up * sin(time * 0.6 + c.ph + up * 2), 0, 0)
-        guard showFish else { return q }
-        let near = exp(-simd_length_squared(p - fish.pos) / 0.2)
-        return q + fish.vel * (near * 0.5 * up)
-    }
-
-    private func drawCorals() {
-        for c in corals {
-            for s in c.segs {
-                let a = cam.project(swayed(s.a, c))
-                let b = cam.project(swayed(s.b, c))
-                let lit = (0.35 + 0.9 * (s.b.y - c.foot)) * fog(b.z)
-                buf.stroke(a, b, c.tint * min(lit, 0.85))
-            }
-            for (i, t) in c.tips.enumerated() {
-                let p = cam.project(swayed(t, c) + V3(0, 0.02, 0))
-                let lit = min((0.5 + 0.9 * (t.y - c.foot)) * fog(p.z), 1)
-                buf.plot(V3(p.x, p.y, p.z - 0.01), i % 3 == 0 ? ch("o") : ch("*"), c.tint * lit)
-            }
-        }
-    }
-
-    /// The seabed, column by column from the eye outwards: each step fills the rows it rises above the last.
-    private func drawSeabed() {
-        let k = 1 / (cam.focal * cam.aspect)
-        for c in 0..<cols {
-            let dx = (Float(c) + 0.5 - cam.cx) * k
-            var top = rows
-            var d: Float = 1.2
-            while d < 13 && top > 0 {
-                let wx = cam.pos.x + dx * d, wz = cam.pos.z - d
-                let h = seabed.height(wx, wz)
-                let row = cam.cy - (h - cam.pos.y) * cam.focal / d
-                let first = max(Int((row - 0.5).rounded(.up)), 0)
-                if first < top {
-                    for r in first..<top {
-                        let i = r * cols + c
-                        buf.depth[i] = d
-                        buf.mat[i] = Mat.sand
-                        buf.par[i] = V3(wx, h, wz)
-                    }
-                    top = first
-                }
-                d += max(0.03, d * 0.015)
-            }
-        }
-    }
-
-    /// Sand at a cell of the seabed: light drifting over it, slopes lit from the left, ripple marks up close.
-    private func sand(_ c: Int, _ r: Int, _ i: Int) -> (UInt8, V3) {
-        let p = buf.par[i], zd = buf.depth[i]
-        let e = seabed.spread(p.x, p.z)
-        let (sx, sz) = seabed.slope(p.x, p.z)
-        if e < 1 && !seabed.bare {
-            // the body of the anemone: a dim grain that fades out into the sand
-            let nrm = norm(V3(-sx, 1, -sz))
-            let l = (0.08 + 0.16 * max(0, simd_dot(nrm, sideLight))) * smooth(1.1, 0.75, e) * armFog(zd)
-            if l < 0.07 { return (0, .zero) }
-            return (l > 0.15 ? ch(":") : ch("."), Anemone.dimTint * (0.22 + l))
-        }
-        // past about as far behind the anemone as the eye is in front of it, haze
-        let fade = smooth(12.5, 7.5, zd)
-        if fade <= 0 { return (0, .zero) }
-        // the lit lip of a dune, where the sand behind it is a good way further off
-        // (on level ground the row above is `down / (down - 1)` times as far away)
-        let down = Float(r) + 0.5 - cam.cy
-        let lip = r > 0 && down > 1.6 && zd < 7 && buf.mat[i - cols] == Mat.sand
-            && buf.depth[i - cols] > zd * down / (down - 1) * 1.25 + 0.3
-        guard c & 1 == 0 || lip else { return (0, .zero) }
-        var b = 0.4 + 0.6 * vnoise(p.x * 1.25 + time * 0.07, p.z * 1.25 - time * 0.05)
-        b *= clampf(0.62 + 4.5 * (0.7 * sx - 0.45 * sz), 0.12, 1.5)
-        if lip { b = max(b, 0.7) * 1.25 }
-        b *= 1 + 0.35 * sin(p.z * 11 + 4 * vnoise(p.x * 0.7, p.z * 0.7)) * smooth(6.5, 3.5, zd)
-        b *= fade
-        // it is dark under the anemone
-        if !seabed.bare {
-            let ex = p.x / (anemone.rx * 1.25), ez = p.z / 1.0
-            b *= 0.15 + 0.85 * smooth(0.45, 1.25, (ex * ex + ez * ez).squareRoot())
-        }
-        if showCrab {
-            let dx = p.x - crab.pos.x, dz = (p.z - crab.pos.z) * 1.3
-            b *= 0.2 + 0.8 * smooth(0.12, 0.42, (dx * dx + dz * dz).squareRoot())
-        }
-        if b <= 0.1 { return (0, .zero) }
-        return (b > 0.52 ? ch(":") : ch("."), V3(0.56, 0.58, 0.68) * (0.3 + 0.55 * min(b, 1.3)))
-    }
-
-    private func drawParticles() {
-        let blue = rgb(104, 160, 250)
-        for s in snow {
-            let p = cam.project(s.p)
-            if p.z < 0.6 { continue }
-            let w = 0.5 + 0.5 * sin(time * s.sp + s.ph)
-            let b = 0.3 + 0.7 * w * w
-            let g: UInt8 = b < 0.5 ? ch(".") : (b < 0.8 ? ch("+") : ch("*"))
-            buf.plot(p, g, blue * (b * (0.45 + 0.55 * fog(p.z))))
-        }
+    private func drawSilt(_ cam: Camera) {
         let dust = rgb(226, 204, 164)
         for s in silt {
             let p = cam.project(s.p)
@@ -414,52 +262,15 @@ final class ReefScene {
             }
             buf.plot(p, f > 0.5 ? ch(":") : ch("."), dust * ((0.4 + 0.6 * f) * fog(p.z)))
         }
-        let pale = rgb(170, 214, 255)
-        for b in bubbles where b.delay <= 0 {
-            let p = cam.project(b.p)
-            if p.z < 0.6 { continue }
-            let g: UInt8 = b.size < 0.4 ? ch(".") : (b.size < 0.75 ? ch("o") : ch("O"))
-            buf.plot(p, g, pale * (0.85 * fog(p.z)))
-        }
-    }
-
-    /// What shows through where nothing was drawn: shafts of light.
-    @inline(__always) private func background(_ c: Int, _ r: Int) -> (UInt8, V3) {
-        // light falls in slanted lanes; the dashes on a lane creep downwards
-        let lane = c + r
-        if lane % 3 == 0 {
-            let band = vnoise(Float(lane) * 0.042 + time * 0.025, 3.7)
-            var inten = max(0, band - 0.56) / 0.44
-            inten *= smooth(cam.cy + 8, cam.cy - 14, Float(r))
-            if inten > 0.04 {
-                let shift = Int(time * 1.3)
-                if hash01(lane, (r - shift) >> 2) < 0.5 {
-                    return (ch("/"), V3(0.30, 0.37, 0.52) * (0.22 + 0.7 * inten))
-                }
-            }
-        }
-        return (0, .zero)
     }
 
     private func resolve() {
         var n = 0
-        let armN = Float(Anemone.ramp.count)
         let bodyN = Float(Fish.ramp.count)
         for r in 0..<rows {
             for c in 0..<cols {
                 let i = r * cols + c
                 switch buf.mat[i] {
-                case Mat.empty:
-                    let (g, col) = background(c, r)
-                    buf.glyph[i] = g
-                    buf.color[i] = col
-
-                case Mat.sand:
-                    var (g, col) = sand(c, r, i)
-                    if g == 0 { (g, col) = background(c, r) }
-                    buf.glyph[i] = g
-                    buf.color[i] = col
-
                 case Mat.direct:
                     n += 1
 
@@ -502,33 +313,8 @@ final class ReefScene {
                     n += 1
                     (buf.glyph[i], buf.color[i]) = crabCell(c, r)
 
-                case Mat.arm:
-                    let l = buf.lum[i]
-                    let e = buf.rim(c, r)
-                    if e.edge {
-                        n += 1
-                        let p = buf.par[i]
-                        let g: UInt8
-                        if abs(e.gx) + abs(e.gy) < 0.5 {
-                            g = strokeGlyph(p.y, p.z)
-                        } else {
-                            g = rimGlyph(e.gx, e.gy, round: false)
-                        }
-                        let lb = max(l, 0.17)
-                        buf.glyph[i] = g
-                        buf.color[i] = lerp(Anemone.dimTint, Anemone.tipTint, smooth(0.15, 0.7, lb)) * (0.3 + 0.7 * lb)
-                    } else if l < 0.09 {
-                        buf.glyph[i] = 0
-                        buf.color[i] = .zero
-                    } else {
-                        n += 1
-                        let k = min(Int(pow(l, 0.8) * armN), Anemone.ramp.count - 1)
-                        buf.glyph[i] = Anemone.ramp[k]
-                        buf.color[i] = lerp(Anemone.dimTint, Anemone.tipTint, smooth(0.1, 0.65, l)) * (0.3 + 0.72 * l)
-                    }
-
                 default:
-                    break
+                    if place.resolve(buf, c, r, t: time) { n += 1 }
                 }
             }
         }
@@ -608,6 +394,11 @@ final class ReefScene {
             glow[i * 4 + 1] = UInt8(clamp01(c.y) * 255)
             glow[i * 4 + 2] = UInt8(clamp01(c.z) * 255)
             glow[i * 4 + 3] = 255
+            let b = lit[i]
+            backdrop[i * 4] = UInt8(clamp01(b.x) * 255)
+            backdrop[i * 4 + 1] = UInt8(clamp01(b.y) * 255)
+            backdrop[i * 4 + 2] = UInt8(clamp01(b.z) * 255)
+            backdrop[i * 4 + 3] = 255
         }
     }
 

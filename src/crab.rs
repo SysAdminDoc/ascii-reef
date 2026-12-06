@@ -4,7 +4,7 @@
 
 use crate::cellbuffer::{mat, CellBuffer, Vtx};
 use crate::core::*;
-use crate::fish::{self, Fish};
+use crate::fish::Fish;
 use crate::seabed::Seabed;
 
 /// Something that pushes the arms of the anemone aside as it moves.
@@ -40,6 +40,11 @@ pub struct CrabGround {
     pub posts: Vec<V3>,
     /// set to keep the crab to a small patch around this place, for looking at it
     pub stage: Option<V3>,
+    /// in a tank: the places it goes between, how far about each it wanders
+    /// and how much it likes each
+    pub haunts: Vec<(V3, f32, f32)>,
+    /// things too big to climb over, and how far to keep from the middle of each
+    pub blocks: Vec<(V3, f32)>,
 }
 
 impl CrabGround {
@@ -49,7 +54,8 @@ impl CrabGround {
     }
 }
 
-pub const W: f32 = 0.28;
+/// shell width in world units, at its usual size
+pub const BASE_W: f32 = 0.28;
 pub const SHELL_OID: u16 = 2;
 pub const EYE_OID: u16 = 3;
 pub const LIMB_OID: u16 = 10;
@@ -183,6 +189,8 @@ pub struct Stir {
 }
 
 pub struct Crab {
+    /// shell width in world units
+    w: f32,
     stirs: Vec<Stir>,
     /// Legs drawn with an outline and a filling, like the claws, not as strokes.
     pub outlined_legs: bool,
@@ -255,10 +263,11 @@ pub struct Crab {
 
 impl Crab {
     pub fn new(start: V3, sea: &Seabed) -> Crab {
-        let pos = v3(start.x, sea.height(start.x, start.z) + STANCE * W, start.z);
+        let pos = v3(start.x, sea.height(start.x, start.z) + STANCE * BASE_W, start.z);
         let mut c = Crab {
+            w: BASE_W,
             stirs: Vec::new(),
-            outlined_legs: true,
+            outlined_legs: false,
             lively: true,
             fit: 0.0,
             fit_left: 3.0,
@@ -405,7 +414,7 @@ impl Crab {
         self.in_anemone = false;
         self.target = self.pos;
         self.yaw = rng.range(-PI, PI);
-        self.pos.y = sea.height(self.pos.x, self.pos.z) + STANCE * W;
+        self.pos.y = sea.height(self.pos.x, self.pos.z) + STANCE * self.w;
         self.body_y = self.pos.y;
         for i in 0..self.legs.len() {
             self.legs[i].foot = self.home(&self.legs[i], sea);
@@ -416,6 +425,32 @@ impl Crab {
         self.busy_left = rng.range(2.0, 30.0);
     }
 
+    /// Shell width in world units.
+    pub fn width(&self) -> f32 {
+        self.w
+    }
+
+    /// Grown or shrunk where it stands: the feet go down on the sand where
+    /// the new legs reach, the shell at its height over them.
+    pub fn resize(&mut self, w: f32, sea: &Seabed) {
+        if w == self.w {
+            return;
+        }
+        self.w = w;
+        for i in 0..self.legs.len() {
+            self.legs[i].foot = self.home(&self.legs[i], sea);
+            self.legs[i].from = self.legs[i].foot;
+            self.legs[i].swing = 1.0;
+        }
+        let mut floor: f32 = 0.0;
+        for l in &self.legs {
+            floor += sea.height(l.foot.x, l.foot.z);
+        }
+        self.body_y = floor / self.legs.len() as f32
+            + STANCE * self.w * (1.0 + 0.22 * self.rear + self.perk_now) * (1.0 - 0.3 * self.flat);
+        self.pos.y = self.body_y;
+    }
+
     /// What it did since the last call that moves the sand or can be heard.
     pub fn take_stirs(&mut self) -> Vec<Stir> {
         std::mem::take(&mut self.stirs)
@@ -423,7 +458,7 @@ impl Crab {
 
     #[inline(always)]
     fn world(&self, l: V3) -> V3 {
-        self.pos + (self.f * l.x + self.u * l.y + self.s * l.z) * W
+        self.pos + (self.f * l.x + self.u * l.y + self.s * l.z) * self.w
     }
 
     fn home(&self, l: &Leg, sea: &Seabed) -> V3 {
@@ -431,7 +466,7 @@ impl Crab {
         let s = v3(-self.yaw.sin(), 0.0, self.yaw.cos());
         // settled down, the feet stand further out from the hips
         let rest = l.hip + (l.rest - l.hip) * (1.0 + 0.3 * self.flat);
-        let mut p = self.pos + (f * rest.x + s * rest.z) * W + self.vel * (self.swing_time * l.slow) + l.nudge;
+        let mut p = self.pos + (f * rest.x + s * rest.z) * self.w + self.vel * (self.swing_time * l.slow) + l.nudge;
         p.y = sea.height(p.x, p.z);
         p
     }
@@ -451,6 +486,26 @@ impl Crab {
             let dx = rng.range(-0.15, 0.15);
             let dz = rng.range(-0.12, 0.12);
             self.target = stage + v3(dx, 0.0, dz);
+            return;
+        }
+        if !g.haunts.is_empty() {
+            self.in_anemone = false;
+            // somewhere else than where it is
+            let pos = self.pos;
+            let far: Vec<&(V3, f32, f32)> =
+                g.haunts.iter().filter(|h| length(v3(h.0.x - pos.x, 0.0, h.0.z - pos.z)) > 0.5).collect();
+            let mut pick = rng.uni() * far.iter().fold(0.0, |a, h| a + h.2);
+            let h = far
+                .iter()
+                .find(|h| {
+                    pick -= h.2;
+                    pick <= 0.0
+                })
+                .copied()
+                .unwrap_or(&g.haunts[0]);
+            let x = h.0.x + rng.range(-1.0, 1.0) * h.1;
+            let z = h.0.z + rng.range(-0.5, 0.5) * h.1;
+            self.target = v3(clampf(x, -g.reach(z), g.reach(z)), 0.0, clampf(z, g.z_back, g.z_front));
             return;
         }
         let r = rng.uni();
@@ -501,6 +556,9 @@ impl Crab {
         self.busy_left = if self.in_anemone { rng.range(15.0, 30.0) } else { rng.range(40.0, 90.0) };
         if g.stage.is_some() {
             self.busy_left = rng.range(8.0, 14.0);
+        }
+        if !g.haunts.is_empty() {
+            self.busy_left = rng.range(16.0, 38.0);
         }
         self.fidget_left = rng.range(4.0, 10.0);
         self.rest_yaw = rng.range(-PI, PI);
@@ -597,9 +655,9 @@ impl Crab {
         let mut near = false;
         let mut from = V3::ZERO;
         if let Some(f) = fish {
-            let half = f.f * (0.45 * fish::L);
+            let half = f.f * (0.45 * f.size);
             for p in [f.pos, f.pos + half, f.pos - half] {
-                if length(p - self.pos) < 0.75 {
+                if length(p - self.pos) < 0.75 * (f.size / 1.2) {
                     near = true;
                     from = p;
                 }
@@ -644,12 +702,13 @@ impl Crab {
     pub fn update(&mut self, dt: f32, t: f32, rng: &mut Rng, g: &CrabGround, sea: &Seabed, fish: Option<&Fish>) {
         self.clock = t;
         let before = self.vel;
-        self.watch(fish, rng, dt, g.stage.is_some());
-        if g.stage.is_some() {
-            // nobody to be startled by here, so it shows its claws now and then anyway
+        // alone, with nobody to be startled by, it shows its claws now and then anyway
+        let alone = g.stage.is_some() || (!g.haunts.is_empty() && fish.is_none());
+        self.watch(fish, rng, dt, alone);
+        if alone {
             self.show_left -= dt;
-            if self.show_left <= 0.0 {
-                self.show_left = rng.range(16.0, 24.0);
+            if self.show_left <= 0.0 && (g.stage.is_some() || !self.walking) {
+                self.show_left = if g.stage.is_some() { rng.range(16.0, 24.0) } else { rng.range(35.0, 70.0) };
                 self.alarm_left = 3.0;
                 self.dart = if rng.uni() < 0.5 { 1.0 } else { -1.0 };
                 self.startle(rng);
@@ -660,7 +719,7 @@ impl Crab {
         let mut dist = length(to);
         if self.walking {
             self.leg_time += dt;
-            if dist < 0.06 || self.leg_time > 90.0 {
+            if dist < 0.06 || self.leg_time > (if g.haunts.is_empty() { 90.0 } else { 25.0 }) {
                 self.arrive(rng, g);
             }
         } else if self.rear < 0.3 {
@@ -685,6 +744,13 @@ impl Crab {
                 let gap = length(off);
                 if gap < 0.5 && gap > 1e-4 {
                     dir = norm(dir + off * ((0.5 - gap) * 6.0 / gap), dir);
+                }
+            }
+            for b in &g.blocks {
+                let off = v3(self.pos.x - b.0.x, 0.0, self.pos.z - b.0.z);
+                let gap = length(off);
+                if gap < b.1 && gap > 1e-4 {
+                    dir = norm(dir + off * ((b.1 - gap) * 6.0 / gap), dir);
                 }
             }
             // side on to the way it is going, whichever way round is the smaller turn
@@ -747,6 +813,11 @@ impl Crab {
             }
         }
         self.pos += self.vel * dt;
+        if !g.haunts.is_empty() {
+            // it stays where the glass shows it
+            self.pos.x = clampf(self.pos.x, -g.reach(self.pos.z), g.reach(self.pos.z));
+            self.pos.z = clampf(self.pos.z, g.z_back, g.z_front);
+        }
 
         self.fit_left -= dt;
         if self.fit_left <= 0.0 {
@@ -771,7 +842,7 @@ impl Crab {
             floor += sea.height(l.foot.x, l.foot.z);
         }
         let want_y = floor / self.legs.len() as f32
-            + STANCE * W * (1.0 + 0.22 * self.rear + self.perk_now) * (1.0 - 0.3 * self.flat);
+            + STANCE * self.w * (1.0 + 0.22 * self.rear + self.perk_now) * (1.0 - 0.3 * self.flat);
         self.body_y += (want_y - self.body_y) * mn(1.0, dt * 6.0);
 
         // the shell goes with what the claws are doing, and is thrown back when the legs start or stop
@@ -791,11 +862,11 @@ impl Crab {
                 0.13 * (vnoise(t * 0.45, 6.1) - 0.5),
             ) * self.fit;
         }
-        let push = (self.vel - before) / W;
+        let push = (self.vel - before) / self.w;
         self.tilt.v += v3(dot(push, self.f), 0.0, -dot(push, self.s)) * 0.5;
         self.tilt.pull(lean, 40.0, 0.45, dt);
         self.tilt.x = clamp3(self.tilt.x, -0.3, 0.3);
-        self.pos.y = self.body_y + self.tilt.x.y * W;
+        self.pos.y = self.body_y + self.tilt.x.y * self.w;
 
         let e: f32 = 0.12;
         let (px, pz) = (self.pos.x, self.pos.z);
@@ -946,7 +1017,7 @@ impl Crab {
             let lead = going * l.side;
             // a foot goes no further from its hip than the leg is long
             let hip = self.world(l.hip);
-            let most = (UPPER_LEG + LOWER_LEG) * l.length * W;
+            let most = (UPPER_LEG + LOWER_LEG) * l.length * self.w;
             let mut h = self.home(&l, sea);
             let out = v3(h.x - hip.x, 0.0, h.z - hip.z);
             let far = length(out);
@@ -1019,7 +1090,7 @@ impl Crab {
     /// The tip of a claw on the sand, for where it digs in.
     fn claw_tip(&self, c: &Claw, sea: &Seabed) -> V3 {
         let dir = norm(self.f * c.aim.x + self.u * c.aim.y + self.s * c.aim.z, self.f);
-        let mut p = self.world(c.hand.x) + dir * (0.36 * W);
+        let mut p = self.world(c.hand.x) + dir * (0.36 * self.w);
         p.y = sea.height(p.x, p.z);
         p
     }
@@ -1040,7 +1111,7 @@ impl Crab {
 
             let sand = |me: &Crab, c: &Claw| {
                 let at = me.world(v3(c.spot.x, 0.0, c.spot.z * c.side));
-                mx((sea.height(at.x, at.z) - me.pos.y) / W + 0.27, -0.2)
+                mx((sea.height(at.x, at.z) - me.pos.y) / me.w + 0.27, -0.2)
             };
             if c.job != Job::Carry && (self.rear > 0.3 || (self.walking && !feeding)) {
                 drop_claw(&mut c, rng);
@@ -1191,13 +1262,13 @@ impl Crab {
 
     fn leg_joints(&self, l: &Leg) -> (V3, V3, V3, V3) {
         let hip = self.world(l.hip);
-        let upper = UPPER_LEG * l.length * W;
-        let lower = LOWER_LEG * l.length * W;
+        let upper = UPPER_LEG * l.length * self.w;
+        let lower = LOWER_LEG * l.length * self.w;
         // over an edge the foot hangs where the leg ends
         let span = l.foot - hip;
         let foot = hip + span * mn(1.0, (upper + lower) * 0.98 / mx(length(span), 1e-4));
         let knee = joint(hip, foot, upper, lower, self.u + self.s * (0.25 * l.side) + self.f * l.lean);
-        (hip, knee, lerp3(knee, foot, 0.55) + self.s * (0.03 * W * l.side), foot)
+        (hip, knee, lerp3(knee, foot, 0.55) + self.s * (0.03 * self.w * l.side), foot)
     }
 
     /// shoulder, elbow, wrist, hand and the way the claw points
@@ -1205,8 +1276,9 @@ impl Crab {
         let sh = self.world(SHOULDER * v3(1.0, 1.0, c.side));
         let hand = self.world(c.hand.x);
         let dir = norm(self.f * c.aim.x + self.u * c.aim.y + self.s * c.aim.z, self.f);
-        let wrist = hand - dir * (0.17 * W);
-        let elbow = joint(sh, wrist, UPPER_ARM * W, FOREARM * W, self.s * c.side - self.f * 0.3 + self.u * 0.2);
+        let wrist = hand - dir * (0.17 * self.w);
+        let elbow =
+            joint(sh, wrist, UPPER_ARM * self.w, FOREARM * self.w, self.s * c.side - self.f * 0.3 + self.u * 0.2);
         (sh, elbow, wrist, hand, dir)
     }
 
@@ -1216,26 +1288,26 @@ impl Crab {
         bones.clear();
         for l in &self.legs {
             let (hip, knee, _, foot) = self.leg_joints(l);
-            bones.push(Bone { a: hip, b: knee, r: 0.1 * W });
-            bones.push(Bone { a: knee, b: foot, r: 0.07 * W });
+            bones.push(Bone { a: hip, b: knee, r: 0.1 * self.w });
+            bones.push(Bone { a: knee, b: foot, r: 0.07 * self.w });
         }
         for c in &self.claws {
             let (sh, elbow, wrist, hand, dir) = self.claw_joints(c);
-            bones.push(Bone { a: sh, b: elbow, r: 0.07 * W });
-            bones.push(Bone { a: elbow, b: wrist, r: 0.07 * W });
-            bones.push(Bone { a: wrist, b: hand + dir * (0.4 * W), r: 0.13 * W });
+            bones.push(Bone { a: sh, b: elbow, r: 0.07 * self.w });
+            bones.push(Bone { a: elbow, b: wrist, r: 0.07 * self.w });
+            bones.push(Bone { a: wrist, b: hand + dir * (0.4 * self.w), r: 0.13 * self.w });
         }
         self.bones = bones;
     }
 
     pub fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
         let d = p - self.pos;
-        let far = 1.7 * W + margin;
+        let far = 1.7 * self.w + margin;
         if length_squared(d) > far * far {
             return None;
         }
         let (lx, ly, lz) = (dot(d, self.f), dot(d, self.u), dot(d, self.s));
-        let (a, b, c) = (0.45 * W + margin, 0.32 * W + margin, 0.52 * W + margin);
+        let (a, b, c) = (0.45 * self.w + margin, 0.32 * self.w + margin, 0.52 * self.w + margin);
         let q = (lx * lx) / (a * a) + (ly * ly) / (b * b) + (lz * lz) / (c * c);
         if q < 1.0 && q > 1e-6 {
             let k = 1.0 / q.sqrt();
@@ -1358,7 +1430,7 @@ impl Crab {
                     self.world(v3(0.455, -0.06, side * (0.05 + 0.03 * g))),
                     self.world(v3(0.43 + 0.03 * g, -0.125, side * (0.04 + 0.07 * g))),
                 ],
-                &[0.04 * W, 0.05 * W, 0.035 * W],
+                &[0.04 * self.w, 0.05 * self.w, 0.035 * self.w],
                 &[4.0, 4.3, 4.8],
                 LIMB_OID + 40 + i as u16,
                 1.0,
@@ -1387,7 +1459,7 @@ impl Crab {
                 buf,
                 cam,
                 &stalk,
-                &[0.05 * W, 0.045 * W, 0.042 * W, 0.04 * W],
+                &[0.05 * self.w, 0.045 * self.w, 0.042 * self.w, 0.04 * self.w],
                 &[0.5, 0.5, 0.5, 0.5],
                 LIMB_OID + 30 + i as u16,
                 1.0,
@@ -1406,7 +1478,7 @@ impl Crab {
                     let ang = k as f32 / K as f32 * TAU;
                     let lp = v3(a.sin() * ang.cos(), a.cos(), a.sin() * ang.sin());
                     lq[r * K + k] = lp;
-                    q[r * K + k] = eye + (gaze * lp.x + over * lp.y + across * lp.z) * (0.095 * W);
+                    q[r * K + k] = eye + (gaze * lp.x + over * lp.y + across * lp.z) * (0.095 * self.w);
                 }
             }
             self.surface(buf, cam, &q, &lq, R, K, eye, EYE_OID + i as u16, time);
@@ -1429,7 +1501,7 @@ impl Crab {
                 buf,
                 cam,
                 &[sh, elbow, wrist],
-                &[0.07 * W, 0.065 * W, 0.06 * W],
+                &[0.07 * self.w, 0.065 * self.w, 0.06 * self.w],
                 &[0.05, 0.15, 0.25],
                 LIMB_OID + 10 + n,
                 1.0,
@@ -1439,14 +1511,14 @@ impl Crab {
             // raised claws open towards each other, lowered ones upwards
             let wide = lerp3(self.u, self.s * -c.side, self.rear);
             let across = norm(wide - dir * dot(wide, dir), self.u);
-            let at = |along: f32, off: f32| hand + (dir * along + across * off) * W;
+            let at = |along: f32, off: f32| hand + (dir * along + across * off) * self.w;
 
             // the palm runs into the finger that does not move
             self.tube(
                 buf,
                 cam,
                 &[at(-0.17, 0.0), at(-0.05, 0.01), at(0.09, -0.02), at(0.23, -0.1), at(0.4, -0.09)],
-                &[0.07 * W, 0.13 * W, 0.115 * W, 0.06 * W, 0.018 * W],
+                &[0.07 * self.w, 0.13 * self.w, 0.115 * self.w, 0.06 * self.w, 0.018 * self.w],
                 &[2.0, 2.1, 2.3, 2.7, 3.0],
                 LIMB_OID + 12 + n,
                 1.0,
@@ -1459,8 +1531,8 @@ impl Crab {
             self.tube(
                 buf,
                 cam,
-                &[hinge, hinge + (along * 0.15 + out * 0.035) * W, hinge + along * (0.32 * W)],
-                &[0.065 * W, 0.05 * W, 0.014 * W],
+                &[hinge, hinge + (along * 0.15 + out * 0.035) * self.w, hinge + along * (0.32 * self.w)],
+                &[0.065 * self.w, 0.05 * self.w, 0.014 * self.w],
                 &[2.4, 2.7, 3.0],
                 LIMB_OID + 14 + n,
                 1.0,
@@ -1476,10 +1548,10 @@ impl Crab {
         let out = norm(v3(foot.x - hip.x, 0.0, foot.z - hip.z), self.s * l.side);
         let ctl = [
             hip,
-            lerp3(hip, knee, 0.5) + self.u * (0.04 * l.bow * W),
-            knee - self.u * (0.02 * W),
-            lerp3(knee, foot, 0.5) + out * (0.06 * l.bow * W) + self.u * (0.02 * W),
-            lerp3(knee, foot, 0.82) + out * (0.04 * l.bow * W),
+            lerp3(hip, knee, 0.5) + self.u * (0.04 * l.bow * self.w),
+            knee - self.u * (0.02 * self.w),
+            lerp3(knee, foot, 0.5) + out * (0.06 * l.bow * self.w) + self.u * (0.02 * self.w),
+            lerp3(knee, foot, 0.82) + out * (0.04 * l.bow * self.w),
             foot,
         ];
         // how thick it is at each of those, and half way between them
@@ -1499,12 +1571,12 @@ impl Crab {
                     + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
                     + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
                     * 0.5;
-                rad[k * 2 + step] = THICK[k * 2 + step] * W;
+                rad[k * 2 + step] = THICK[k * 2 + step] * self.w;
                 tone[k * 2 + step] = (k * 2 + step) as f32 / (spans * 2) as f32;
             }
         }
         pts[spans * 2] = foot;
-        rad[spans * 2] = THICK[spans * 2] * W;
+        rad[spans * 2] = THICK[spans * 2] * self.w;
         tone[spans * 2] = 1.0;
         (pts, rad, tone)
     }
@@ -1651,6 +1723,8 @@ mod tests {
             home_z: 0.7,
             posts: vec![v3(-1.6, 0.0, 0.1)],
             stage: None,
+            haunts: Vec::new(),
+            blocks: Vec::new(),
         };
         (g, sea)
     }

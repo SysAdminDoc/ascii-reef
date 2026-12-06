@@ -22,13 +22,6 @@
   Acceptance: The harness drags the window by its caption and sees the scene change between two captures taken mid-drag. A fully covered Settings window logs that it's resting and draws no frames until uncovered.
   Complexity: S
 
-- [ ] P3 — One to five fish
-  Why: Upstream now lets people pick 1 to 5 fish with a school spread setting.
-  Evidence: a0s/ascii-reef v1.2.0 release notes.
-  Touches: `src/fish.rs`, `src/scene.rs` (a list of fish sharing the anemone), `src/settings.rs`, `src/config.rs`, `parity/swift`.
-  Acceptance: 1 to 5 fish draw and swim. One fish matches today's frames exactly. `parity/run.ps1` passes against upstream 1.2.0 for each count.
-  Complexity: M
-
 - [ ] P3 — Aquarium scene, with a scene choice per display
   Why: Upstream added a second scene (an aquarium with a clam, sea grass and stones) and lets each display show Reef, Aquarium or Random.
   Evidence: a0s/ascii-reef v1.2.0 release notes.

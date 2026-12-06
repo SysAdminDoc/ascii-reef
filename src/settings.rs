@@ -1,9 +1,10 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
 //! The original macOS saver's options and defaults (music, volume, status
-//! line, since its 1.0.4 the fish's lowest level and since its 1.1.0 the
-//! fish, the crab and how its legs are drawn), plus the frame rate,
-//! the colors, the character size, and music, giving way to other sound
-//! and pausing on battery for the live wallpaper.
+//! line, and for the scene the fish's lowest level since its 1.0.4, the
+//! fish, the crab and how its legs are drawn since its 1.1.0, how many fish
+//! and how big since its 1.2.0), plus the frame rate, the colors, the
+//! character size, and music, giving way to other sound and pausing on
+//! battery for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
 use ascii_reef::ReefScene;
@@ -40,15 +41,115 @@ pub struct Settings {
     /// the wallpaper stops drawing while the PC saves power (battery, Energy
     /// Saver), instead of drawing 15 frames a second; off by default
     pub pause_on_battery: bool,
-    /// how far down the fish swims, in percent of the way from the sand
-    /// (0, the default) to the top of its range (100)
-    pub fish_lowest: u32,
-    /// the fish and the crab, each on by default
+    /// what's in the water on the reef
+    pub reef: SceneOptions,
+}
+
+/// What one scene has of its own (upstream 1.2.0's `SceneOptions`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneOptions {
+    /// the fish and the crab
     pub fish: bool,
     pub crab: bool,
-    /// the crab's legs drawn outlined and filled like its claws (the
-    /// default), or as strokes along them
+    /// how far down the fish swim, in percent of the way from the sand (0,
+    /// the default) to the top of their range (100)
+    pub lowest: u32,
+    /// the crab's legs drawn outlined and filled like its claws, or as
+    /// strokes along them (the default)
     pub outlined_legs: bool,
+    /// how many fish swim, FISH_COUNTS
+    pub fish_count: u32,
+    /// the fish's size and the crab's next to the one the scene gives them,
+    /// in percent, SIZES: 0 as it is
+    pub fish_size: i32,
+    pub crab_size: i32,
+    /// how far the fish of a school are from one size, either way, in
+    /// percent, SPREADS
+    pub fish_spread: u32,
+}
+
+/// How many fish can swim.
+pub const FISH_COUNTS: std::ops::RangeInclusive<u32> = 1..=5;
+
+/// The size range for the fish and the crab, in percent next to the usual.
+pub const SIZES: std::ops::RangeInclusive<i32> = -95..=200;
+
+/// The range of the school's spread of sizes, in percent either way.
+pub const SPREADS: std::ops::RangeInclusive<u32> = 0..=50;
+
+impl SceneOptions {
+    /// The reef's own: the fish and the crab, one fish at its usual size.
+    pub const REEF: SceneOptions = SceneOptions {
+        fish: true,
+        crab: true,
+        lowest: 0,
+        outlined_legs: false,
+        fish_count: 1,
+        fish_size: 0,
+        crab_size: 0,
+        fish_spread: 0,
+    };
+
+    /// The values `prefix` + Fish, Crab and the rest hold, or `d`'s where
+    /// there are none, each read back in range.
+    fn load(prefix: &str, d: SceneOptions) -> SceneOptions {
+        let get = |name: &str| read_dword(PCWSTR(named(prefix, name).as_ptr()));
+        SceneOptions {
+            fish: get("Fish").map_or(d.fish, |v| v != 0),
+            crab: get("Crab").map_or(d.crab, |v| v != 0),
+            lowest: get("FishLowest").map_or(d.lowest, |v| v.min(100)),
+            outlined_legs: get("OutlinedLegs").map_or(d.outlined_legs, |v| v != 0),
+            fish_count: get("FishCount").map_or(d.fish_count, |v| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end())),
+            // stored as the DWORD of a signed number
+            fish_size: get("FishSize").map_or(d.fish_size, |v| size_from(v as i32)),
+            crab_size: get("CrabSize").map_or(d.crab_size, |v| size_from(v as i32)),
+            fish_spread: get("FishSpread").map_or(d.fish_spread, |v| v.min(*SPREADS.end())),
+        }
+    }
+
+    fn values(&self, prefix: &str) -> Vec<(Vec<u16>, u32)> {
+        [
+            ("Fish", self.fish as u32),
+            ("Crab", self.crab as u32),
+            ("FishLowest", self.lowest.min(100)),
+            ("OutlinedLegs", self.outlined_legs as u32),
+            ("FishCount", self.fish_count.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end())),
+            ("FishSize", size_from(self.fish_size) as u32),
+            ("CrabSize", size_from(self.crab_size) as u32),
+            ("FishSpread", self.fish_spread.min(*SPREADS.end())),
+        ]
+        .into_iter()
+        .map(|(name, v)| (named(prefix, name), v))
+        .collect()
+    }
+
+    /// What the scene shows: the fish down to their lowest level, how many
+    /// and how big, the crab, its legs and its size.
+    pub fn apply(&self, scene: &mut ReefScene) {
+        scene.set_lowest(self.lowest());
+        scene.show_fish = self.fish;
+        scene.show_crab = self.crab;
+        scene.crab.outlined_legs = self.outlined_legs;
+        scene.set_fish_count(self.fish_count as usize);
+        scene.set_fish_scale(1.0 + size_from(self.fish_size) as f32 / 100.0);
+        scene.set_fish_spread(self.fish_spread.min(*SPREADS.end()) as f32 / 100.0);
+        scene.set_crab_scale(1.0 + size_from(self.crab_size) as f32 / 100.0);
+    }
+
+    /// The fish's lowest level as the scene wants it, 0.0..=1.0.
+    pub fn lowest(&self) -> f32 {
+        self.lowest.min(100) as f32 / 100.0
+    }
+}
+
+/// A stored size inside SIZES.
+pub fn size_from(v: i32) -> i32 {
+    v.clamp(*SIZES.start(), *SIZES.end())
+}
+
+/// A value's name with a scene's prefix, ready for the registry.
+fn named(prefix: &str, name: &str) -> Vec<u16> {
+    format!("{prefix}{name}").encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// The character size range, in percent.
@@ -85,10 +186,7 @@ impl Default for Settings {
             theme: Theme::Reef,
             char_size: 100,
             pause_on_battery: false,
-            fish_lowest: 0,
-            fish: true,
-            crab: true,
-            outlined_legs: true,
+            reef: SceneOptions::REEF,
         }
     }
 }
@@ -125,25 +223,13 @@ impl Settings {
             theme: read_dword(w!("Theme")).map_or(d.theme, Theme::from_index),
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
             pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
-            fish_lowest: read_dword(w!("FishLowest")).map_or(d.fish_lowest, |v| v.min(100)),
-            fish: read_dword(w!("Fish")).map_or(d.fish, |v| v != 0),
-            crab: read_dword(w!("Crab")).map_or(d.crab, |v| v != 0),
-            outlined_legs: read_dword(w!("OutlinedLegs")).map_or(d.outlined_legs, |v| v != 0),
+            reef: SceneOptions::load("", d.reef),
         }
     }
 
-    /// What the scene shows: the fish down to its lowest level, the crab
-    /// and its legs.
+    /// What the scene shows: who is in the water and how they look.
     pub fn apply(&self, scene: &mut ReefScene) {
-        scene.set_lowest(self.lowest());
-        scene.show_fish = self.fish;
-        scene.show_crab = self.crab;
-        scene.crab.outlined_legs = self.outlined_legs;
-    }
-
-    /// The fish's lowest level as the scene wants it, 0.0..=1.0.
-    pub fn lowest(&self) -> f32 {
-        self.fish_lowest.min(100) as f32 / 100.0
+        self.reef.apply(scene);
     }
 
     /// Volume as the player wants it, 0.0..=1.0.
@@ -167,7 +253,7 @@ impl Settings {
             )
             .ok()?;
         }
-        let values = [
+        let named = [
             (w!("Music"), self.music as u32),
             (w!("WallpaperMusic"), self.wallpaper_music as u32),
             (w!("WallpaperMusicGivesWay"), self.wallpaper_music_gives_way as u32),
@@ -178,11 +264,9 @@ impl Settings {
             (w!("Theme"), self.theme.index()),
             (w!("CharSize"), char_size_from(self.char_size)),
             (w!("PauseOnBattery"), self.pause_on_battery as u32),
-            (w!("FishLowest"), self.fish_lowest.min(100)),
-            (w!("Fish"), self.fish as u32),
-            (w!("Crab"), self.crab as u32),
-            (w!("OutlinedLegs"), self.outlined_legs as u32),
         ];
+        let scene = self.reef.values("");
+        let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
         let mut result = Ok(());
         for (name, v) in values {
             let r = unsafe { RegSetValueExW(key, name, None, REG_DWORD, Some(&v.to_le_bytes())) };
@@ -242,25 +326,69 @@ mod tests {
     #[test]
     fn the_fish_uses_every_height_by_default() {
         // upstream 1.0.4's default, 0.0
-        let d = Settings::default();
-        assert_eq!(d.fish_lowest, 0);
+        let d = SceneOptions::REEF;
+        assert_eq!(d.lowest, 0);
         assert_eq!(d.lowest(), 0.0);
-        let s = Settings { fish_lowest: 250, ..d };
-        assert_eq!(s.lowest(), 1.0);
-        assert_eq!(Settings { fish_lowest: 40, ..d }.lowest(), 0.4);
+        assert_eq!(SceneOptions { lowest: 250, ..d }.lowest(), 1.0);
+        assert_eq!(SceneOptions { lowest: 40, ..d }.lowest(), 0.4);
     }
 
     #[test]
     fn the_fish_and_the_crab_show_by_default() {
-        // upstream 1.1.0's defaults
-        let d = Settings::default();
-        assert!(d.fish && d.crab && d.outlined_legs);
+        // upstream 1.2.0's defaults: the legs as strokes now
+        let d = Settings::default().reef;
+        assert!(d.fish && d.crab && !d.outlined_legs);
         let mut scene = ReefScene::new(60, 20, 2.0, 7);
-        Settings { fish: false, crab: true, outlined_legs: false, fish_lowest: 40, ..d }.apply(&mut scene);
-        assert!(!scene.show_fish && scene.show_crab && !scene.crab.outlined_legs);
+        Settings { reef: SceneOptions { fish: false, outlined_legs: true, lowest: 40, ..d }, ..Settings::default() }
+            .apply(&mut scene);
+        assert!(!scene.show_fish && scene.show_crab && scene.crab.outlined_legs);
         assert_eq!(scene.lowest(), 0.4);
-        Settings { fish: true, crab: false, ..d }.apply(&mut scene);
-        assert!(scene.show_fish && !scene.show_crab && scene.crab.outlined_legs);
+        Settings { reef: SceneOptions { crab: false, ..d }, ..Settings::default() }.apply(&mut scene);
+        assert!(scene.show_fish && !scene.show_crab && !scene.crab.outlined_legs);
+    }
+
+    #[test]
+    fn one_fish_at_its_usual_size_by_default() {
+        // upstream 1.2.0's defaults
+        let d = Settings::default().reef;
+        assert_eq!((d.fish_count, d.fish_size, d.crab_size, d.fish_spread), (1, 0, 0, 0));
+        let mut scene = ReefScene::new(60, 20, 2.0, 7);
+        let width = scene.crab.width();
+        d.apply(&mut scene);
+        assert_eq!(scene.fish_count(), 1);
+        assert_eq!((scene.fish_scale(), scene.fish_spread(), scene.crab_scale()), (1.0, 0.0, 1.0));
+        assert!(scene.school.iter().all(|f| f.size == 1.2));
+        assert_eq!(scene.crab.width(), width);
+        // five fish half as big again, a fifth either way, the crab twice its size
+        SceneOptions { fish_count: 5, fish_size: 50, fish_spread: 20, crab_size: 100, ..d }.apply(&mut scene);
+        assert_eq!(scene.fish_count(), 5);
+        let sizes: Vec<f32> = scene.school.iter().map(|f| f.size).collect();
+        let want = [1.8, 1.8 * 1.2, 1.8 * 0.8, 1.8 * 1.1, 1.8 * 0.9];
+        assert!(sizes.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{sizes:?}");
+        assert!((scene.crab.width() - 2.0 * width).abs() < 1e-6);
+        // and back
+        d.apply(&mut scene);
+        assert!(scene.school.iter().all(|f| f.size == 1.2));
+        assert_eq!(scene.crab.width(), width);
+    }
+
+    #[test]
+    fn scene_values_read_back_in_range() {
+        assert_eq!(size_from(-500), -95);
+        assert_eq!(size_from(i32::MIN), -95);
+        assert_eq!(size_from(70), 70);
+        assert_eq!(size_from(i32::MAX), 200);
+        // a negative size is stored as its DWORD and comes back as it was
+        assert_eq!(size_from((-40i32) as u32 as i32), -40);
+        let v = SceneOptions { fish_count: 9, fish_size: -300, crab_size: 999, fish_spread: 80, ..SceneOptions::REEF }
+            .values("");
+        let get = |name: &str| v.iter().find(|(n, _)| *n == named("", name)).map(|(_, v)| *v);
+        assert_eq!(get("FishCount"), Some(5));
+        assert_eq!(get("FishSize"), Some((-95i32) as u32));
+        assert_eq!(get("CrabSize"), Some(200));
+        assert_eq!(get("FishSpread"), Some(50));
+        assert_eq!(get("OutlinedLegs"), Some(0));
+        assert_eq!(named("Tank", "Fish"), "TankFish".encode_utf16().chain([0]).collect::<Vec<_>>());
     }
 
     #[test]

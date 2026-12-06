@@ -6,7 +6,8 @@ ASCII Reef builds on other people's work.
 ASCII Reef for macOS, by a0s
   https://github.com/a0s/ascii-reef (MIT License)
   The fish, the anemone, the crab, the sea floor, the way characters are
-  picked and the music are a0s's design. The simulation here is a Rust port
+  picked and the music are a0s's design, and so are the school of up to five
+  fish and the size options (their 1.2.0). The simulation here is a Rust port
   of their Swift code.
 
 The look follows the ASCII aquarium clips posted by @ascii.lab.
