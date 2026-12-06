@@ -1,7 +1,7 @@
-//! Whether another app is playing sound on any output device, so the
-//! wallpaper's music can make way for a video, a call or a game. ASCII Reef's
-//! own processes, Windows' system sounds and sessions that only play silence
-//! don't count.
+//! Whether another app is playing sound on Windows' default output device or
+//! its default device for calls, so the wallpaper's music can make way for a
+//! video, a call or a game. ASCII Reef's own processes, Windows' system sounds
+//! and sessions that only play silence don't count.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,8 +10,8 @@ use windows::core::{Interface, Result, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eCommunications, eConsole, eRender, AudioSessionStateActive, ERole, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::Threading::{
@@ -34,6 +34,16 @@ pub const HOLD: Duration = Duration::from_secs(3);
 pub const SOON: Duration = Duration::from_secs(10);
 pub const MAX_HOLD: Duration = Duration::from_secs(30);
 
+/// How far apart two loud looks have to be to start a rest: not a look
+/// forced right after a scheduled one (one ping, seen twice), and not two
+/// looks either side of a pause in the loop (two pings seconds apart).
+pub const PAIR_MIN: Duration = Duration::from_millis(300);
+pub const PAIR_MAX: Duration = Duration::from_millis(1500);
+
+/// How long a device's session manager is kept before it's asked for again,
+/// so one that outlived a restart of Windows Audio doesn't go on unnoticed.
+const REFRESH: Duration = Duration::from_secs(60);
+
 /// Whether a session makes the music give way: playing, loud enough, not
 /// Windows' system sounds and not ASCII Reef.
 pub fn counts(active: bool, peak: f32, system: bool, ascii_reef: bool) -> bool {
@@ -45,12 +55,15 @@ pub fn held(heard: Option<Instant>, hold: Duration, now: Instant) -> bool {
     heard.is_some_and(|t| now.saturating_duration_since(t) < hold)
 }
 
-/// Turns looks into rests. A rest starts on two loud looks in a row, so an
-/// app's chat ping doesn't stop the music, except on the very first look,
-/// which has nothing before it. Once resting, every loud look keeps it going.
+/// Turns looks into rests. A rest starts on two loud looks in a row, between
+/// `PAIR_MIN` and `PAIR_MAX` apart, so a sound shorter than the half second
+/// between looks (most chat pings) doesn't stop the music. The very first
+/// look has nothing before it and counts alone. Once resting, every loud look
+/// keeps it going.
 pub struct Gate {
     fresh: bool,
-    last: bool,
+    /// when the last look heard sound, if it did
+    last: Option<Instant>,
     resting: bool,
     heard: Option<Instant>,
     hold: Duration,
@@ -59,7 +72,12 @@ pub struct Gate {
 
 impl Gate {
     pub fn new() -> Gate {
-        Gate { fresh: true, last: false, resting: false, heard: None, hold: HOLD, back: None }
+        Gate { fresh: true, last: None, resting: false, heard: None, hold: HOLD, back: None }
+    }
+
+    /// Whether the music should rest now, without a new look (one failed).
+    pub fn resting(&self, now: Instant) -> bool {
+        held(self.heard, self.hold, now)
     }
 
     /// One look's result in, whether the music should rest out.
@@ -68,7 +86,8 @@ impl Gate {
         if self.resting && !resting {
             self.back = Some(now);
         }
-        if loud && (resting || self.last || self.fresh) {
+        let pair = self.last.is_some_and(|t| (PAIR_MIN..=PAIR_MAX).contains(&now.saturating_duration_since(t)));
+        if loud && (resting || pair || self.fresh) {
             if !resting {
                 let soon = self.back.is_some_and(|b| now.saturating_duration_since(b) < SOON);
                 self.hold = if soon { (self.hold * 2).min(MAX_HOLD) } else { HOLD };
@@ -76,7 +95,7 @@ impl Gate {
             self.heard = Some(now);
         }
         self.fresh = false;
-        self.last = loud;
+        self.last = loud.then_some(now);
         self.resting = held(self.heard, self.hold, now);
         self.resting
     }
@@ -108,8 +127,10 @@ fn program(pid: u32) -> Option<PathBuf> {
 /// Listens for other apps' sound, a look at a time.
 pub struct OtherSound {
     devices: Option<IMMDeviceEnumerator>,
-    /// each output device's session manager, kept between looks by device ID
+    /// the default devices' session managers, kept between looks by device ID
     managers: Vec<(String, IAudioSessionManager2)>,
+    /// when `managers` was last emptied, so it's asked for again now and then
+    refreshed: Option<Instant>,
     gate: Gate,
     own: u32,
     /// the last failure logged, so a missing device isn't logged every look
@@ -118,19 +139,31 @@ pub struct OtherSound {
 
 impl OtherSound {
     pub fn new() -> OtherSound {
-        OtherSound { devices: None, managers: Vec::new(), gate: Gate::new(), own: std::process::id(), failure: None }
+        OtherSound {
+            devices: None,
+            managers: Vec::new(),
+            refreshed: None,
+            gate: Gate::new(),
+            own: std::process::id(),
+            failure: None,
+        }
     }
 
     /// Looks at the sound playing now. True while another app plays sound,
     /// and for a few seconds after it stops.
     pub fn playing(&mut self, now: Instant) -> bool {
-        let heard = match self.look() {
+        if self.refreshed.is_none_or(|t| now.saturating_duration_since(t) >= REFRESH) {
+            self.managers.clear();
+            self.refreshed = Some(now);
+        }
+        match self.look() {
             Ok(heard) => {
                 self.failure = None;
-                heard
+                self.gate.step(heard, now)
             }
             Err(e) => {
-                // no output device at all is the usual cause; nothing to give way to
+                // no output device at all is the usual cause; nothing to give
+                // way to, and the next look tries again from the start
                 let why = e.to_string();
                 if self.failure.as_ref() != Some(&why) {
                     log::info(format!("can't tell what else plays sound: {why}"));
@@ -138,14 +171,16 @@ impl OtherSound {
                 }
                 self.devices = None;
                 self.managers.clear();
-                false
+                self.gate.resting(now)
             }
-        };
-        self.gate.step(heard, now)
+        }
     }
 
-    /// The session manager of every output device that's plugged in, the
-    /// speakers and a headset alike: a call often plays on the headset.
+    /// The session managers of Windows' default output device and its
+    /// default device for calls (often a headset), once each. Other devices
+    /// stay out: a mixer app like Voicemeeter plays the default device's
+    /// sound, our music included, back out of one of them. Fails only when
+    /// neither can be had.
     fn managers(&mut self) -> Result<Vec<IAudioSessionManager2>> {
         let devices = match &self.devices {
             Some(d) => d.clone(),
@@ -155,30 +190,47 @@ impl OtherSound {
                 d
             }
         };
-        let all = unsafe { devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
-        let mut kept = Vec::new();
-        for i in 0..unsafe { all.GetCount()? } {
-            let device = unsafe { all.Item(i)? };
-            let id = unsafe {
-                let p = device.GetId()?;
-                let id = p.to_string().unwrap_or_default();
-                CoTaskMemFree(Some(p.0 as *const _));
-                id
-            };
-            let manager = match self.managers.iter().position(|(k, _)| *k == id) {
-                Some(at) => self.managers.swap_remove(at).1,
-                None => unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)? },
-            };
-            kept.push((id, manager));
+        let mut kept: Vec<(String, IAudioSessionManager2)> = Vec::new();
+        let mut failed = None;
+        for role in [eConsole, eCommunications] {
+            match self.manager(&devices, role) {
+                Ok((id, m)) if !kept.iter().any(|(k, _)| *k == id) => kept.push((id, m)),
+                Ok(_) => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        if let (true, Some(e)) = (kept.is_empty(), failed) {
+            return Err(e);
         }
         self.managers = kept;
         Ok(self.managers.iter().map(|(_, m)| m.clone()).collect())
     }
 
+    /// One default device's ID and session manager, the one kept from an
+    /// earlier look if the device is the same.
+    fn manager(&self, devices: &IMMDeviceEnumerator, role: ERole) -> Result<(String, IAudioSessionManager2)> {
+        let device = unsafe { devices.GetDefaultAudioEndpoint(eRender, role)? };
+        let id = unsafe {
+            let p = device.GetId()?;
+            let id = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            id
+        };
+        let manager = match self.managers.iter().find(|(k, _)| *k == id) {
+            Some((_, m)) => m.clone(),
+            None => unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)? },
+        };
+        Ok((id, manager))
+    }
+
     fn look(&mut self) -> Result<bool> {
         for manager in self.managers()? {
-            let sessions = unsafe { manager.GetSessionEnumerator()? };
-            for i in 0..unsafe { sessions.GetCount()? } {
+            // a device that stops answering is skipped, and asked for again next look
+            let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else {
+                self.managers.retain(|(_, m)| *m != manager);
+                continue;
+            };
+            for i in 0..unsafe { sessions.GetCount() }.unwrap_or(0) {
                 let Ok(session) = (unsafe { sessions.GetSession(i) }) else { continue };
                 // the cheap tests first: most sessions are idle or silent
                 if !unsafe { session.GetState() }.is_ok_and(|s| s == AudioSessionStateActive) {
@@ -255,6 +307,28 @@ mod tests {
         // and once resting, a single loud look keeps it going
         let got = rests(&mut g, t0, 1, &[false, false, false, false, true, false, false, false, false, false]);
         assert!(got.iter().all(|&r| r), "{got:?}");
+    }
+
+    #[test]
+    fn two_looks_count_by_time_not_by_turn() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut g = Gate::new();
+        assert!(!g.step(false, t0));
+        // one ping seen by a scheduled look and a look forced 10 ms later
+        assert!(!g.step(true, t0 + ms(500)));
+        assert!(!g.step(true, t0 + ms(510)));
+        assert!(!g.step(false, t0 + ms(1010)));
+        // two pings either side of a 3 s pause in the loop (the tray menu)
+        assert!(!g.step(true, t0 + ms(1510)));
+        assert!(!g.step(true, t0 + ms(4510)));
+        // but sound on the look after that one is a pair again
+        assert!(g.step(true, t0 + ms(5010)));
+        // a failed look doesn't use up a fresh gate's first look
+        let mut g = Gate::new();
+        assert!(!g.resting(t0));
+        assert!(g.step(true, t0 + ms(500)));
+        assert!(g.resting(t0 + ms(500) + HOLD - ms(1)) && !g.resting(t0 + ms(500) + HOLD));
     }
 
     #[test]

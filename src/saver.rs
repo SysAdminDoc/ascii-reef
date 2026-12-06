@@ -787,18 +787,21 @@ impl App {
             }
         }
         // listening costs a look at every audio session, so only while the
-        // music could play; it starts with a look of its own, before the
-        // music has a chance to start over another app's sound
+        // music could play (`music_rest`'s other reasons); a look of its own
+        // whenever that changes starts it before the music can start, or
+        // drops "another app is playing sound" at once
         let s = &self.settings;
         let listen = s.wallpaper_music
             && s.wallpaper_music_gives_way
             && s.volume > 0
+            && !saving
             && !wallpaper::paused()
             && !FLAGS.with(|f| f.display_off.get());
+        let flipped = listen != self.others.is_some();
         if !listen {
             self.others = None;
         }
-        let due = wallpaper::take_check_now() | (now >= wall.next_check) | (listen && self.others.is_none());
+        let due = wallpaper::take_check_now() | (now >= wall.next_check) | flipped;
         let gone = due && !(wall.desktop.is_some_and(|d| d.alive()) && self.views.iter().all(|v| window_alive(v.hwnd)));
         let retry = due && !gone && wall.retry.due(now);
         let told = FLAGS.with(|f| f.lost.replace(false) | f.display_changed.replace(false));
