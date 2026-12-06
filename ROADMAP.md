@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — List ASCII Reef in awesome-windows and awesome-free-apps
-  Why: Most visits so far came from one Reddit thread, and neither list mentions ASCII Reef.
-  Evidence: 0PandaDEV/awesome-windows (3,256 stars) and Axorax/awesome-free-apps (8,153 stars) have no entry for it. Repo traffic for the 14 days to 2026-12-05: 29 of 103 views came from reddit.com.
-  Touches: one short description line in the README that both lists can reuse, then a pull request to each list following its contributing guide.
-  Acceptance: a pull request is open on each list, in its format, under Customization (awesome-windows) and Wallpaper Tools (awesome-free-apps).
-  Complexity: S
-
 - [ ] P3 — Upgrade windows-rs to 0.101 together with AccessKit
   Why: windows 0.101.0 (2026-11-30) is current, but `accesskit_windows` 0.35.2 still targets 0.62, and moving alone would build two copies of the bindings.
   Evidence: crates.io pages for `windows` and `accesskit_windows`. The windows-rs 0.101 notes (COM implementations must be `'static + Send + Sync`, `VARIANT` no longer clears on drop).
