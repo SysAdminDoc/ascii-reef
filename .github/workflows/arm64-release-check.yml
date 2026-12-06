@@ -190,16 +190,16 @@ jobs:
             }
             Clear-Covers
             Shot 'desktop'
-            Run 'saver' $scr '/s' 12 @("version $([regex]::Escape($version))", 'full screen on \d+ monitor', 'scene \d+x\d+ cells')
+            Run 'saver' $scr '/s' 12 @("version $([regex]::Escape($version))", 'full screen on \d+ monitor', 'scene (Reef|Aquarium) \d+x\d+ cells')
             $form = [Windows.Forms.Form]::new()
             $form.ClientSize = [Drawing.Size]::new(280, 210)
             $form.Text = 'preview parent'
             $form.Show()
-            Run 'preview' $scr "/p $($form.Handle.ToInt64())" 6 @('preview in', 'scene \d+x\d+ cells')
+            Run 'preview' $scr "/p $($form.Handle.ToInt64())" 6 @('preview in', 'scene (Reef|Aquarium) \d+x\d+ cells')
             $form.Close()
             Run 'settings' $scr '/c' 5 @('settings window: first paint')
             Clear-Covers
-            Run 'wallpaper' $exe '/wallpaper' 12 @("version $([regex]::Escape($version))", 'wallpaper \(\w+ desktop\) on [1-9]', 'scene \d+x\d+ cells')
+            Run 'wallpaper' $exe '/wallpaper' 12 @("version $([regex]::Escape($version))", 'wallpaper \(\w+ desktop\) on [1-9]', 'scene (Reef|Aquarium) \d+x\d+ cells')
           } finally {
             $u = Start-Process "$env:ProgramFiles\ASCII Reef\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
             for ($i = 0; $i -lt 120 -and ((Test-Path $scr) -or (Test-Path $exe)); $i++) { Start-Sleep -Milliseconds 500 }
