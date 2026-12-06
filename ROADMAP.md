@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — Mute the wallpaper's music while another app plays sound
-  Why: Wallpaper music keeps playing on top of videos and calls, and Wallpaper Engine mutes its own audio for exactly this case.
-  Evidence: Wallpaper Engine's audio help page (mutes while other apps play audio, and recording tools can make that flap).
-  Touches: `music_rest` in `src/saver.rs` (an "other audio" reason), a watcher over `IAudioSessionManager2` session states, an option in `src/settings.rs` and `src/config.rs`, README.
-  Acceptance: a video playing in a browser fades the wallpaper music within 2 seconds, and the music comes back a few seconds after the video stops. ASCII Reef's own session and silent sessions don't count.
-  Complexity: M
-
 - [ ] P3 — Optional clock on the screen saver
   Why: Both other aquarium savers looked at here offer a clock, and a screen saver is often on a screen people glance at for the time.
   Evidence: xplus2/asciiquarium-underthec (`--time 24|12`). SereneScreen Marine Aquarium's clock.

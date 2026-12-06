@@ -1,8 +1,8 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
 //! The original macOS saver's options and defaults (music, volume, status
 //! line and, since its 1.0.4, the fish's lowest level), plus the frame rate,
-//! the colors, the character size, and music and pausing on battery for the
-//! live wallpaper.
+//! the colors, the character size, and music, giving way to other sound
+//! and pausing on battery for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
 
@@ -21,6 +21,9 @@ pub struct Settings {
     /// play it on the live wallpaper too; off by default, since the
     /// wallpaper runs all day
     pub wallpaper_music: bool,
+    /// the wallpaper's music fades out while another app plays sound (a
+    /// video, a call) and comes back after; on by default
+    pub wallpaper_music_gives_way: bool,
     /// 0..=100, for both
     pub volume: u32,
     /// the status line in the top left corner
@@ -64,6 +67,7 @@ impl Default for Settings {
         Settings {
             music: true,
             wallpaper_music: false,
+            wallpaper_music_gives_way: true,
             volume: 60,
             status_line: true,
             frame_rate: 30,
@@ -98,6 +102,8 @@ impl Settings {
         Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
             wallpaper_music: read_dword(w!("WallpaperMusic")).map_or(d.wallpaper_music, |v| v != 0),
+            wallpaper_music_gives_way: read_dword(w!("WallpaperMusicGivesWay"))
+                .map_or(d.wallpaper_music_gives_way, |v| v != 0),
             volume: read_dword(w!("Volume")).map_or(d.volume, |v| v.min(100)),
             status_line: read_dword(w!("StatusLine")).map_or(d.status_line, |v| v != 0),
             frame_rate: read_dword(w!("FrameRate")).map_or(d.frame_rate, frame_rate_from),
@@ -137,6 +143,7 @@ impl Settings {
         let values = [
             (w!("Music"), self.music as u32),
             (w!("WallpaperMusic"), self.wallpaper_music as u32),
+            (w!("WallpaperMusicGivesWay"), self.wallpaper_music_gives_way as u32),
             (w!("Volume"), self.volume.min(100)),
             (w!("StatusLine"), self.status_line as u32),
             (w!("FrameRate"), frame_rate_from(self.frame_rate)),
@@ -197,6 +204,8 @@ mod tests {
         let d = Settings::default();
         assert!(d.music);
         assert!(!d.wallpaper_music);
+        // and once it's on, a video or a call comes first
+        assert!(d.wallpaper_music_gives_way);
     }
 
     #[test]

@@ -47,6 +47,7 @@ use ascii_reef::ReefScene;
 
 use crate::log;
 use crate::music::Music;
+use crate::othersound::OtherSound;
 use crate::settings::Settings;
 use crate::wallpaper::{self, Desktop, Retry, Wallpaper};
 
@@ -527,6 +528,8 @@ struct App {
     power: Vec<HPOWERNOTIFY>,
     seeds: u64,
     wall: Option<Wallpaper>,
+    /// wallpaper: listens for other apps' sound while its music may play
+    others: Option<OtherSound>,
     /// seconds of scene drawn so far, for the slow shift that spares OLED
     /// panels: time paused, covered or with the displays off doesn't count
     drawn: f64,
@@ -803,7 +806,16 @@ impl App {
         if due {
             let monitors: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
             let look = wallpaper::look(&monitors);
-            self.busy = look.busy;
+            // listening costs a look at every audio session, so only while
+            // the music would play
+            let s = &self.settings;
+            let other = if s.wallpaper_music && s.wallpaper_music_gives_way && s.volume > 0 {
+                self.others.get_or_insert_with(OtherSound::new).playing(now)
+            } else {
+                self.others = None;
+                false
+            };
+            self.busy = look.busy.or(other.then_some("another app is playing sound"));
             for (i, (v, c)) in self.views.iter_mut().zip(look.covered).enumerate() {
                 if v.covered != c {
                     log::info(format!("monitor {i} {}", if c { "covered; not drawing it" } else { "uncovered" }));
@@ -1120,6 +1132,7 @@ pub fn run(mode: Mode) -> i32 {
         power: Vec::new(),
         seeds: 0,
         wall: None,
+        others: None,
         drawn: 0.0,
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,

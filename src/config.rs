@@ -45,9 +45,10 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 9] = [
+const ROWS: [Item; 10] = [
     Item::Music,
     Item::WallMusic,
+    Item::GiveWay,
     Item::Volume,
     Item::Status,
     Item::Battery,
@@ -228,6 +229,7 @@ fn style_caption(hwnd: HWND, palette: &Palette) {
 enum Item {
     Music,
     WallMusic,
+    GiveWay,
     Volume,
     Status,
     Battery,
@@ -238,9 +240,10 @@ enum Item {
     Done,
 }
 
-const ORDER: [Item; 10] = [
+const ORDER: [Item; 11] = [
     Item::Music,
     Item::WallMusic,
+    Item::GiveWay,
     Item::Volume,
     Item::Status,
     Item::Battery,
@@ -387,7 +390,11 @@ thread_local! {
 
 impl Ui {
     fn enabled(&self, item: Item) -> bool {
-        item != Item::Volume || self.s.music || self.s.wallpaper_music
+        match item {
+            Item::Volume => self.s.music || self.s.wallpaper_music,
+            Item::GiveWay => self.s.wallpaper_music,
+            _ => true,
+        }
     }
 
     fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
@@ -544,6 +551,10 @@ impl Ui {
     }
 
     fn activate(&mut self, item: Item) -> After {
+        // focus can sit on a row the tray just grayed out
+        if !self.enabled(item) {
+            return After::Nothing;
+        }
         match item {
             Item::Music => {
                 self.s.music = !self.s.music;
@@ -551,6 +562,10 @@ impl Ui {
             }
             Item::WallMusic => {
                 self.s.wallpaper_music = !self.s.wallpaper_music;
+                self.save();
+            }
+            Item::GiveWay => {
+                self.s.wallpaper_music_gives_way = !self.s.wallpaper_music_gives_way;
                 self.save();
             }
             Item::Status => {
@@ -720,21 +735,29 @@ impl Ui {
         for (item, label, on) in [
             (Item::Music, "Play music in the screen saver", self.s.music),
             (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
+            (Item::GiveWay, "Quiet while other apps play sound", self.s.wallpaper_music_gives_way),
             (Item::Status, "Show the status line", self.s.status_line),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
         ] {
             let r = row(item);
             let y = mid(&r);
-            let hot = self.hover == Some(item);
+            let live = self.enabled(item);
+            let hot = live && self.hover == Some(item);
             let b = rect(PAD, y - 9.0, PAD + 18.0, y + 9.0);
-            if on {
+            if on && !live {
+                // an outline and a gray tick, which a contrast theme's GrayText keeps apart
+                fill(b, 4.0, p.field);
+                stroke(b, 4.0, p.off, 1.5);
+            } else if on {
                 fill(b, 4.0, if hot { p.accent_hot } else { p.accent });
                 if hot && p.contrast {
                     // a contrast theme has no lighter shade to hover with
                     stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 6.0, p.edge_hot, 1.5);
                 }
+            }
+            if on {
                 unsafe {
-                    brush.SetColor(&p.on_accent);
+                    brush.SetColor(if live { &p.on_accent } else { &p.dim });
                     rt.DrawLine(
                         Vector2 { X: PAD + 4.5, Y: y + 0.5 },
                         Vector2 { X: PAD + 8.0, Y: y + 4.0 },
@@ -752,9 +775,20 @@ impl Ui {
                 }
             } else {
                 fill(b, 4.0, p.field);
-                stroke(b, 4.0, if hot { p.edge_hot } else { p.edge }, 1.5);
+                stroke(
+                    b,
+                    4.0,
+                    if hot {
+                        p.edge_hot
+                    } else if live {
+                        p.edge
+                    } else {
+                        p.off
+                    },
+                    1.5,
+                );
             }
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), p.text);
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_R, r.bottom), if live { p.text } else { p.dim });
         }
 
         // sliders
