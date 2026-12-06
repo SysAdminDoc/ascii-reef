@@ -42,7 +42,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use ascii_reef::gpu::{Gpu, Grid, WindowTarget};
+use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY};
 use ascii_reef::ReefScene;
 
 use crate::log;
@@ -497,6 +497,22 @@ struct App {
     power: Vec<HPOWERNOTIFY>,
     seeds: u64,
     wall: Option<Wallpaper>,
+    /// when the run began, for the slow shift that spares OLED panels
+    started: Instant,
+    /// seconds between those shifts, `SHIFT_EVERY` unless `ASCIIREEF_SHIFT_EVERY` says
+    shift_every: f64,
+    /// where the picture sits now, in whole cells
+    shift: (i32, i32),
+}
+
+/// Seconds between the picture's one-cell moves. `ASCIIREEF_SHIFT_EVERY`
+/// shortens them for testing.
+fn shift_every() -> f64 {
+    std::env::var("ASCIIREEF_SHIFT_EVERY")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.5)
+        .unwrap_or(SHIFT_EVERY)
 }
 
 fn monitor_rects() -> Vec<RECT> {
@@ -789,6 +805,12 @@ impl App {
     /// seconds. False when the GPU went away.
     fn frame(&mut self, step: f32, steps: u32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
+        // the preview box is too small to burn in and too small to spare a cell
+        let shift = if preview { (0, 0) } else { burn_in_shift(self.started.elapsed().as_secs_f64(), self.shift_every) };
+        if shift != self.shift {
+            self.shift = shift;
+            log::info(format!("picture moved to ({}, {}) cells", shift.0, shift.1));
+        }
         for v in &mut self.views {
             if v.covered {
                 continue;
@@ -851,6 +873,7 @@ impl App {
             scene.render();
             match target.rtv() {
                 Some(rtv) => {
+                    v.grid.shift = shift;
                     v.grid.draw(&self.gpu, scene, self.settings.theme, rtv);
                 }
                 None => target.clear(&self.gpu),
@@ -1053,6 +1076,9 @@ pub fn run(mode: Mode) -> i32 {
         power: Vec::new(),
         seeds: 0,
         wall: None,
+        started: Instant::now(),
+        shift_every: shift_every(),
+        shift: (0, 0),
     };
     if wallpaper {
         match Wallpaper::start() {

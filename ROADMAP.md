@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Shift the scene and the status line slowly to spare OLED panels
-  Why: The anemone, the seabed and the status line sit on the same pixels for hours, and static high-contrast content is what burns in on OLED.
-  Evidence: ASUS's OLED care FAQ. Aerial #124 (moving text for OLED). Burn-in comments on upstream's announcement thread. The status line is fixed in the top left corner (README).
-  Touches: the grid offset in `src/saver.rs` and `src/gpu.rs` (or the camera in `src/scene.rs`), a `reef-render` flag to show the offset at a given time.
-  Acceptance: the whole picture moves one cell at a time, at most every 2 minutes, around a box two cells wide, and nothing static stays on the same pixels longer than 10 minutes. A unit test checks the offset sequence.
-  Complexity: M
-
 - [ ] P2 — Port upstream's 1.0.4 motion
   Why: Upstream's fish now swims up and down with a "Fish's lowest level" option, the anemone's arms ease back, and the sea fans lean after the fish, so the Windows scene moves less than the macOS one.
   Evidence: a0s/ascii-reef v1.0.4 release notes (2026-12-04).

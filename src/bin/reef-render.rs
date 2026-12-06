@@ -3,15 +3,18 @@
 //!
 //!   reef-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
 //!               [--out frame.png] [--text] [--no-hud] [--debug] [--warp]
-//!               [--theme reef|green|amber|white] [--char-size 50..200]
+//!               [--theme reef|green|amber|white] [--char-size 50..200] [--shift]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
+//!
+//! `--shift` moves each frame the cell the saver would have moved it to by
+//! then, to spare OLED panels (none in the first two minutes).
 
 use std::io::Write;
 use std::process::exit;
 use std::time::Instant;
 
 use ascii_reef::core::PI;
-use ascii_reef::gpu::{Gpu, Grid, Offscreen, Theme};
+use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, Offscreen, Theme, SHIFT_EVERY};
 use ascii_reef::ReefScene;
 
 fn fail(msg: &str) -> ! {
@@ -48,6 +51,7 @@ fn main() {
     let mut video: Option<(f64, f64, f64)> = None;
     let mut theme = Theme::Reef;
     let mut char_size = 100u32;
+    let mut shift = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -90,6 +94,7 @@ fn main() {
                     video = Some((p[0], p[1], p[2]));
                 }
             }
+            "--shift" => shift = true,
             "--version" => {
                 println!("reef-render {}", ascii_reef::VERSION);
                 return;
@@ -125,6 +130,10 @@ fn main() {
         let mut out = stdout.lock();
         for _ in 0..(length * fps).round() as usize {
             scene.advance(step);
+            t += 1.0 / fps;
+            if shift {
+                grid.shift = burn_in_shift(t, SHIFT_EVERY);
+            }
             scene.render();
             if !grid.draw(&gpu, &scene, theme, target.rtv()) {
                 fail("draw failed");
@@ -173,6 +182,9 @@ fn main() {
             println!("{}", scene.text());
             continue;
         }
+        if shift {
+            grid.shift = burn_in_shift(t as f64, SHIFT_EVERY);
+        }
         if !grid.draw(&gpu, &scene, theme, target.rtv()) {
             fail("draw failed");
         }
@@ -186,7 +198,7 @@ fn main() {
             out.clone()
         };
         write_png(&path, pw, ph, &pixels).unwrap_or_else(|e| fail(&format!("could not write {path}: {e}")));
-        eprintln!("wrote {path} (t={t})");
+        eprintln!("wrote {path} (t={t}, moved {:?} cells)", grid.shift);
     }
     if frames > 0 {
         eprintln!("scene: {:.2} ms per frame", spent / frames as f64 * 1000.0);

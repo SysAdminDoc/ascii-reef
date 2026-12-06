@@ -331,6 +331,27 @@ impl SizeStops {
     }
 }
 
+/// How long the picture stays in one place before it moves a cell, seconds.
+pub const SHIFT_EVERY: f64 = 120.0;
+
+/// The offsets the picture walks round, a cell a step: the edge of a box
+/// two cells wide around where it starts.
+const SHIFT_RING: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+
+/// Where the picture sits, in whole cells, `secs` into a run: in the middle
+/// for the first `every` seconds, then a cell further round the ring each
+/// `every` seconds. The status line, the anemone's foot and the sea floor
+/// then never stay on the same pixels for long, which is what burns in on
+/// an OLED panel.
+pub fn burn_in_shift(secs: f64, every: f64) -> (i32, i32) {
+    let every = every.max(0.001);
+    if secs.is_nan() || secs < every {
+        return (0, 0);
+    }
+    let step = ((secs - every) / every).floor() as u64;
+    SHIFT_RING[(step % SHIFT_RING.len() as u64) as usize]
+}
+
 /// The character grid for one target: cell size, layout and the textures
 /// that go with them.
 pub struct Grid {
@@ -341,6 +362,8 @@ pub struct Grid {
     pub target_w: u32,
     pub target_h: u32,
     pub font: String,
+    /// where the picture is drawn, in whole cells from its place (`burn_in_shift`)
+    pub shift: (i32, i32),
     /// the character size setting, 1.0 for the usual cells
     size: f64,
     origin_x: f32,
@@ -366,6 +389,7 @@ impl Grid {
             target_w: 0,
             target_h: 0,
             font: String::new(),
+            shift: (0, 0),
             size: 1.0,
             origin_x: 0.0,
             origin_y: 0.0,
@@ -432,8 +456,8 @@ impl Grid {
         let pitch = (self.cols * 4) as u32;
         let tint = theme.tint();
         let u: [f32; 16] = [
-            self.origin_x,
-            self.origin_y,
+            self.origin_x + (self.shift.0 * self.cell_w as i32) as f32,
+            self.origin_y + (self.shift.1 * self.cell_h as i32) as f32,
             self.cell_w as f32,
             self.cell_h as f32,
             self.cols as f32,
@@ -653,6 +677,35 @@ mod tests {
             assert_eq!(cell_width(w, h, scale, s.stops[0] as f64 / 100.0), first);
             assert_eq!(cell_width(w, h, scale, *s.stops.last().unwrap() as f64 / 100.0), last);
         }
+    }
+
+    #[test]
+    fn the_picture_walks_a_cell_at_a_time_round_a_small_box() {
+        assert_eq!(burn_in_shift(0.0, SHIFT_EVERY), (0, 0));
+        assert_eq!(burn_in_shift(119.9, SHIFT_EVERY), (0, 0));
+        assert_eq!(burn_in_shift(f64::NAN, SHIFT_EVERY), (0, 0));
+        // a day, second by second
+        let mut at = burn_in_shift(0.0, SHIFT_EVERY);
+        let mut since = 0;
+        let mut seen = vec![at];
+        for s in 1..=86_400 {
+            let now = burn_in_shift(s as f64, SHIFT_EVERY);
+            assert!(now.0.abs() <= 1 && now.1.abs() <= 1, "{s}s: {now:?} is outside the box");
+            if now != at {
+                assert_eq!((now.0 - at.0).abs() + (now.1 - at.1).abs(), 1, "{s}s: {at:?} -> {now:?} is not one cell");
+                assert!(s - since >= 120, "{s}s: moved after only {}s", s - since);
+                since = s;
+                at = now;
+                if !seen.contains(&now) {
+                    seen.push(now);
+                }
+            }
+            assert!(s - since < 600, "{s}s: held {at:?} for 10 minutes");
+        }
+        assert_eq!(seen.len(), 9, "{seen:?}");
+        // the test knob speeds the same walk up
+        assert_eq!(burn_in_shift(1.5, 1.0), SHIFT_RING[0]);
+        assert_eq!(burn_in_shift(2.5, 1.0), SHIFT_RING[1]);
     }
 
     #[test]

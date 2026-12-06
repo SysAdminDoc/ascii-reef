@@ -13,6 +13,7 @@
 - Every step of the **Character size** slider now changes the picture. It stops only at sizes that give a different number of characters on the monitor Settings opens on, so the arrow keys never land on a size that looks the same as the last one. Before, the lowest steps on a small screen all drew the same grid. A size saved by an earlier version still draws exactly as it did.
 - The fish starts somewhere new each time, and in a different place on each monitor. It used to begin at the same spot beside the anemone. This follows ASCII Reef 1.3.0 for macOS by a0s.
 - The status line ends with the frame rate you're really getting, measured every half second, such as `30 fps`. It shows when a PC can't keep up with the rate you picked.
+- The whole picture moves one character every two minutes, going slowly round a small square, so the status line and the sea floor don't sit on the same pixels for hours. That spares OLED screens, which can keep a faint copy of anything left on them too long. The preview box stays still, and `reef-render --shift` draws frames the same way.
 
 ## v1.1.0 - 2026-12-03
 
