@@ -741,8 +741,9 @@ impl Ui {
                     fill(inner, 5.0, p.hot);
                 }
                 if hot && p.contrast {
-                    let ring = rect(inner.left + 2.0, inner.top + 2.0, inner.right - 2.0, inner.bottom - 2.0);
-                    stroke(ring, 4.0, if i == chosen { p.on_accent } else { p.edge_hot }, 1.5);
+                    // along the inside of the fill, clear of the descenders in "fps"
+                    let ring = rect(inner.left + 0.75, inner.top + 0.75, inner.right - 0.75, inner.bottom - 0.75);
+                    stroke(ring, 4.25, if i == chosen { p.on_accent } else { p.edge_hot }, 1.5);
                 }
                 text(name, &f.choice, s, if i == chosen { p.on_accent } else { p.quiet });
             }
