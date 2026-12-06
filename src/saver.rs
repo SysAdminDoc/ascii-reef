@@ -378,8 +378,8 @@ fn eco_qos() -> Result<Option<bool>> {
 /// that draws under one frame a second all along still gets a reading. The
 /// last reading stays up meanwhile.
 #[derive(Default)]
-struct FpsMeter {
-    fps: f32,
+pub(crate) struct FpsMeter {
+    pub(crate) fps: f32,
     shown: u32,
     since: Option<Instant>,
     last: Option<Instant>,
@@ -395,11 +395,11 @@ impl FpsMeter {
     /// Forget the count when the view stops drawing or its rate changes, so
     /// the next reading only counts frames at the new pace (upstream's
     /// Canvas.clear).
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = FpsMeter::default();
     }
 
-    fn shown(&mut self, now: Instant) {
+    pub(crate) fn shown(&mut self, now: Instant) {
         self.shown += 1;
         let stalled = match self.last {
             Some(t) => {

@@ -14,7 +14,7 @@ use ascii_reef::ReefScene;
 
 use crate::clock::TimeFormat;
 use crate::log;
-use crate::saver::{move_scene, random_seed, Pacer};
+use crate::saver::{move_scene, random_seed, FpsMeter, Pacer};
 use crate::settings::{frame_rate_from, Settings};
 
 const CLASS: PCWSTR = w!("AsciiReefSettingsScene");
@@ -31,7 +31,8 @@ pub struct Monitor {
 /// The monitor's grid at character size `size`, drawn for a box `pw` by `ph`
 /// pixels: its columns and rows, and the cell width to draw them at. The
 /// frame comes out up to twice the box's size, and scaling it down to the
-/// box smooths the small characters.
+/// box smooths the small characters. Cells are never under two pixels wide,
+/// though, so a big grid in a small box can come out bigger than that.
 pub fn picture(m: Monitor, size: f64, pw: u32, ph: u32) -> (usize, usize, u32) {
     let (cols, rows, _) = grid_size(m.w, m.h, m.scale, size);
     let cw = (2 * pw as usize / cols.max(1)).min(ph as usize / rows.max(1)).max(2);
@@ -48,11 +49,21 @@ pub struct Preview {
     pacer: Option<Pacer>,
     /// the frame rate last logged
     fps: u32,
+    /// the frame rate it really gets, for the status line
+    meter: FpsMeter,
     clock: Option<(String, Instant)>,
     seeds: u64,
     frames: u64,
     resting: bool,
-    failed: bool,
+    /// draws that failed in a row, and when to try again
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+/// How long to wait before trying again after `failures` failed draws in a
+/// row: a second, doubling up to half a minute.
+fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs(1u64 << failures.saturating_sub(1).min(5)).min(Duration::from_secs(30))
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -105,25 +116,25 @@ impl Preview {
             scene: None,
             pacer: None,
             fps: 0,
+            meter: FpsMeter::default(),
             clock: None,
             seeds: 0,
             frames: 0,
             resting: false,
-            failed: false,
+            failures: 0,
+            retry_at: None,
         })
     }
 
     /// A frame if one is due, at `place` for monitor `m`. Returns when the
-    /// next one is due, or None while nothing draws: the Settings window is
-    /// minimized or hidden (`shown` false), or there's no graphics device.
+    /// next one is due (or the next try after a failed draw), or None while
+    /// the Settings window is minimized or hidden (`shown` false).
     pub fn tick(&mut self, s: &Settings, place: RECT, m: Monitor, shown: bool, now: Instant) -> Option<Instant> {
-        if self.failed {
-            return None;
-        }
         if !shown {
             if !self.resting {
                 self.resting = true;
                 self.pacer = None;
+                self.meter.clear();
                 log::info(format!(
                     "settings preview: resting after {} frames while the window is minimized or hidden",
                     self.frames
@@ -139,6 +150,14 @@ impl Preview {
         if self.fps != fps {
             log::info(format!("settings preview: {fps} frames per second"));
             self.fps = fps;
+            self.meter.clear();
+        }
+        // after a failed draw, not before its time is up (a message wakes the loop sooner)
+        if let Some(at) = self.retry_at {
+            if now < at {
+                return Some(at);
+            }
+            self.retry_at = None;
         }
         let pacer = match &mut self.pacer {
             Some(p) if p.fps == fps => {
@@ -153,20 +172,35 @@ impl Preview {
         let (step, slots) = (pacer.step(), pacer.frame(now));
         let next = pacer.next();
         match self.draw(s, place, m, step, slots) {
-            Ok(true) => Some(next),
+            Ok(true) => {
+                if self.failures > 0 {
+                    self.failures = 0;
+                    log::info("settings preview: drawing again");
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_SHOWNA);
+                    }
+                }
+                Some(next)
+            }
             Ok(false) => {
                 log::warn("settings preview: the GPU was removed or reset; starting it again");
                 self.drop_gpu();
                 Some(next)
             }
             Err(e) => {
-                log::error(format!("settings preview: cannot draw: {e}"));
-                self.failed = true;
+                // hidden meanwhile, and tried again from scratch a little later,
+                // as a driver update or a lost device may well pass
+                self.failures = self.failures.saturating_add(1);
+                let wait = retry_after(self.failures);
+                log::error(format!("settings preview: cannot draw: {e}; trying again in {} s", wait.as_secs()));
                 self.drop_gpu();
+                self.pacer = None;
+                self.meter.clear();
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                 }
-                None
+                self.retry_at = Some(now + wait);
+                self.retry_at
             }
         }
     }
@@ -237,7 +271,7 @@ impl Preview {
         let (Some(scene), Some(target)) = (&mut self.scene, &self.target) else { return Ok(false) };
         scene.show_hud = s.status_line;
         scene.clock = clock;
-        scene.fps = self.fps as f32;
+        scene.fps = self.meter.fps;
         s.apply(scene);
         move_scene(scene, step, slots);
         scene.render();
@@ -250,6 +284,7 @@ impl Preview {
         if !target.present() {
             return Ok(false);
         }
+        self.meter.shown(Instant::now());
         self.frames += 1;
         Ok(true)
     }
@@ -279,5 +314,12 @@ mod tests {
         // a big grid in a small box still gets cells two pixels wide
         let (c, _, cw) = picture(Monitor { w: 3840, h: 2160, scale: 1.0 }, 0.5, 300, 170);
         assert!(c > 300 && cw == 2, "{c} of {cw}");
+    }
+
+    #[test]
+    fn a_failed_draw_is_tried_again_later_and_later() {
+        let waits: Vec<u64> = (1..=8).map(|n| retry_after(n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(retry_after(u32::MAX).as_secs(), 30);
     }
 }

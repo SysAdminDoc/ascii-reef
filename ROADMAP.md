@@ -15,6 +15,13 @@
 
 ### P3
 
+- [ ] P3 — Keep the Settings reef moving during a drag, and rest it while covered
+  Why: Dragging Settings by its title bar freezes the reef until you let go, and a Settings window buried under other windows keeps drawing at the full frame rate.
+  Evidence: The loop in `src/config.rs` peeks messages itself, so it doesn't run inside Windows' modal move loop (WM_ENTERSIZEMOVE to WM_EXITSIZEMOVE). `WindowTarget::present` in `src/gpu.rs` ignores DXGI_STATUS_OCCLUDED.
+  Touches: `src/config.rs` (a timer that draws during the move loop), `src/preview.rs`, `src/gpu.rs` (present reports occlusion).
+  Acceptance: The harness drags the window by its caption and sees the scene change between two captures taken mid-drag. A fully covered Settings window logs that it's resting and draws no frames until uncovered.
+  Complexity: S
+
 - [ ] P3 — One to five fish
   Why: Upstream now lets people pick 1 to 5 fish with a school spread setting.
   Evidence: a0s/ascii-reef v1.2.0 release notes.

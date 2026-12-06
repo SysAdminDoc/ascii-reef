@@ -443,6 +443,9 @@ struct Ui {
     zoom: f32,
     /// W, or WIDE with the scene beside the options
     width: f32,
+    /// the monitor the window was last on: the scene's outline, its line
+    /// about characters and the size stops are drawn for it
+    monitor: Monitor,
     error: bool,
     painted: bool,
 }
@@ -1070,7 +1073,17 @@ impl Ui {
                     unsafe { rt.SetDpi(self.dpi, self.dpi) };
                 }
                 let r = unsafe { *(lp.0 as *const RECT) };
+                self.redraw();
                 Some((LRESULT(0), After::Move(r)))
+            }
+            // onto another monitor of the same scale, which may have another shape
+            WM_MOVE => {
+                let m = monitor(self.hwnd);
+                if m != self.monitor {
+                    self.monitor = m;
+                    self.redraw();
+                }
+                None
             }
             WM_MOUSEMOVE => {
                 let (x, y) = self.to_dip(lp);
@@ -1327,6 +1340,8 @@ fn open(owner: Option<HWND>) -> Result<()> {
     let icon = unsafe { LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))) }.unwrap_or_default();
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        // a new size, as on a move to another scale, repaints it all
+        style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(wndproc),
         hInstance: hinst,
         hIcon: icon,
@@ -1403,6 +1418,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
             dpi,
             zoom,
             width,
+            monitor: monitor(hwnd),
             error: false,
             painted: false,
         })
