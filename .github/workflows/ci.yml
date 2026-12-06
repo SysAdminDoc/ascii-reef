@@ -48,15 +48,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # every step names the toolchain, so a failed install can't fall back
+      # to the runner's stable and pass anyway
       - name: Rust toolchain at rust-version
         shell: pwsh
         run: |
-          $msrv = (Select-String -Path Cargo.toml -Pattern '^rust-version = "(.+)"').Matches[0].Groups[1].Value
+          $msrv = (Select-String -Path Cargo.toml -Pattern '^rust-version = "([^"]+)"').Matches[0].Groups[1].Value
+          if (-not $msrv) { throw "no rust-version in Cargo.toml" }
           rustup toolchain install $msrv --profile minimal --no-self-update
-          rustup default $msrv
-          rustc --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $v = rustc +$msrv --version
+          if ($LASTEXITCODE -or $v -notmatch "^rustc $([regex]::Escape($msrv))[. ]") { throw "expected rustc $msrv, got '$v'" }
+          $v
+          "MSRV=$msrv" >> $env:GITHUB_ENV
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check at the minimum Rust version
-        run: cargo check --locked --all-targets
+        shell: pwsh
+        run: cargo +$env:MSRV check --locked --all-targets

@@ -371,7 +371,8 @@ fn eco_qos() -> Result<Option<bool>> {
 /// starts the count over after a gap of 3 s. Here a stall does it too: a
 /// gap of more than a second between two frames that's also several times
 /// the gap before it (an open tray menu, the GPU starting over, a minimized
-/// window), so a stall that short doesn't drag the next reading down. A PC
+/// window), so a single stall that short doesn't drag the next reading
+/// down. Two stalls a frame apart read as the slow pace they look like. A PC
 /// that draws under one frame a second all along still gets a reading. The
 /// last reading stays up meanwhile.
 #[derive(Default)]
@@ -1369,6 +1370,18 @@ mod tests {
         assert!((m.fps - 0.8).abs() < 0.01, "{}", m.fps);
         m.shown(at(15.75));
         assert!((m.fps - 0.8).abs() < 0.01, "{}", m.fps);
+        // a gap over a second is a stall only past 4 times the one before:
+        // after 0.4 s gaps, 1.4 s still counts and 1.7 s doesn't
+        for (gap, stall) in [(1.4, false), (1.7, true)] {
+            let mut m = FpsMeter::default();
+            for s in [0.0, 0.4, 0.8] {
+                m.shown(at(s));
+            }
+            assert!((m.fps - 2.5).abs() < 0.01, "{}", m.fps);
+            m.shown(at(0.8 + gap));
+            let want = if stall { 2.5 } else { 1.0 / gap as f32 };
+            assert!((m.fps - want).abs() < 0.01, "gap {gap}: {} instead of {want}", m.fps);
+        }
     }
 
     #[test]
