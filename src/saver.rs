@@ -495,7 +495,7 @@ struct View {
     /// hidden behind a maximized or full-screen window, so not drawn
     covered: bool,
     /// the clock's text on its last frame; None until it draws, and again
-    /// when it has to draw afresh (uncovered, new settings), so a paused
+    /// when it has to draw afresh (new settings, a new scale), so a paused
     /// wallpaper still shows what's current
     clock_shown: Option<Option<String>>,
 }
@@ -908,11 +908,13 @@ impl App {
                 continue;
             }
             let mut rc = RECT::default();
-            if unsafe { GetClientRect(v.hwnd, &mut rc) }.is_err() {
-                continue;
-            }
+            let sized = unsafe { GetClientRect(v.hwnd, &mut rc) }.is_ok();
             let (w, h) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
-            if w < 16 || h < 16 {
+            if !sized || w < 16 || h < 16 {
+                // nothing to draw is as current as it gets, or a paused
+                // wallpaper would try again every check; a new size comes
+                // with a new window (attach)
+                v.clock_shown = Some(clock.clone());
                 continue;
             }
             match &mut v.target {
