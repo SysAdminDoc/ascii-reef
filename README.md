@@ -1,11 +1,11 @@
 <p align="center">
   <img src="docs/demo.gif" width="720"
-       alt="A clownfish drawn in text characters swims up to the screen, looks out and turns back to its anemone">
+       alt="A clownfish drawn in text characters swims over its anemone and turns to face the screen, while a crab sits on the sand at the lower left">
 </p>
 
 # ASCII Reef
 
-![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-orange)
+![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-orange)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
@@ -15,12 +15,12 @@ A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS scr
 Nothing in it is a video. The fish, the crab and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="820" alt="The fish close to the screen, side on, in front of the anemone">
+  <img src="docs/screenshot.png" width="820" alt="The fish facing out from among the anemone's arms, with the crab on the sand at the lower right and red sea fans at both edges">
 </p>
 
 ## Install
 
-Download `AsciiReef-Setup-1.1.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
+Download `AsciiReef-Setup-1.2.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
 
 You can skip the installer, too. Download `AsciiReef.scr` from the same release (`AsciiReef-arm64.scr` on a Snapdragon or other ARM PC), right-click it and choose **Install**.
 
@@ -60,7 +60,7 @@ Each scene keeps its own fish and crab options, down the middle column. **Option
 What's only for the fish is grayed out while they're hidden, and the same goes for the crab. The spread is grayed out with one fish.
 
 <p align="center">
-  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
+  <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 60 percent, the status line on, the time off, 30 fps, Reef colors, character size 100 percent and the Random scene. In the middle, the options for the reef: one fish at 0 percent lowest and usual size, size spread grayed out, the crab shown with Strokes legs. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
 </p>
 
 The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It keeps moving while you drag the window around. It stops drawing while the window is minimized or sits on another virtual desktop, and while other windows cover nearly all of it. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
@@ -131,7 +131,7 @@ You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.
 .\build.ps1
 ```
 
-That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.1.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr` files.
+That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.2.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr` files.
 
 | Command | Result |
 | --- | --- |
