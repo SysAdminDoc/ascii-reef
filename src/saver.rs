@@ -344,8 +344,9 @@ fn on_battery_now() -> bool {
 /// Puts this process in EcoQoS: Windows runs it on efficient cores at an
 /// efficient clock speed. For the live wallpaper, which runs behind
 /// everything else for hours. Windows treats a process playing audio as high
-/// QoS anyway, so the music keeps full speed. Says whether it reads back on.
-fn eco_qos() -> Result<bool> {
+/// QoS anyway, so the music keeps full speed. Says whether it reads back on,
+/// or None when it was set but Windows can't read it back.
+fn eco_qos() -> Result<Option<bool>> {
     let size = std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
     let bit = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     let on = PROCESS_POWER_THROTTLING_STATE {
@@ -358,9 +359,11 @@ fn eco_qos() -> Result<bool> {
     unsafe {
         let me = GetCurrentProcess();
         SetProcessInformation(me, ProcessPowerThrottling, &on as *const _ as *const _, size)?;
-        GetProcessInformation(me, ProcessPowerThrottling, &mut back as *mut _ as *mut _, size)?;
+        if GetProcessInformation(me, ProcessPowerThrottling, &mut back as *mut _ as *mut _, size).is_err() {
+            return Ok(None);
+        }
     }
-    Ok(back.ControlMask & bit != 0 && back.StateMask & bit != 0)
+    Ok(Some(back.ControlMask & bit != 0 && back.StateMask & bit != 0))
 }
 
 /// Frame times on a fixed grid of 1/fps seconds. A frame moves the scene by
@@ -960,8 +963,9 @@ pub fn run(mode: Mode) -> i32 {
     // the wallpaper only; a screen saver has the screen to itself
     if wallpaper {
         match eco_qos() {
-            Ok(true) => log::info("EcoQoS on"),
-            Ok(false) => log::warn("EcoQoS was set but reads back off"),
+            Ok(Some(true)) => log::info("EcoQoS on"),
+            Ok(Some(false)) => log::warn("EcoQoS was set but reads back off"),
+            Ok(None) => log::info("EcoQoS on (Windows can't read it back here)"),
             Err(e) => log::warn(format!("no EcoQoS: {e}")),
         }
     }
@@ -1201,7 +1205,7 @@ mod tests {
     #[test]
     fn eco_qos_reads_back_on() {
         // sets it on the test process, which is harmless
-        assert!(eco_qos().unwrap());
+        assert_eq!(eco_qos().unwrap(), Some(true));
     }
 
     #[test]
