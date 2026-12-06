@@ -16,6 +16,7 @@ use crate::clock::TimeFormat;
 use crate::log;
 use crate::saver::{move_scene, random_seed, FpsMeter, Pacer};
 use crate::settings::{frame_rate_from, Settings};
+use crate::wallpaper;
 
 const CLASS: PCWSTR = w!("AsciiReefSettingsScene");
 
@@ -54,11 +55,18 @@ pub struct Preview {
     clock: Option<(String, Instant)>,
     seeds: u64,
     frames: u64,
-    resting: bool,
+    /// why it rests, while it does
+    resting: Option<&'static str>,
+    /// whether other windows hid it at the last look, and when that was
+    covered: Option<(Instant, bool)>,
     /// draws that failed in a row, and when to try again
     failures: u32,
     retry_at: Option<Instant>,
 }
+
+/// How often a scene that's showing looks at whether other windows cover
+/// it.
+const COVER_CHECK: Duration = Duration::from_millis(250);
 
 /// How long to wait before trying again after `failures` failed draws in a
 /// row: a second, doubling up to half a minute.
@@ -120,7 +128,8 @@ impl Preview {
             clock: None,
             seeds: 0,
             frames: 0,
-            resting: false,
+            resting: None,
+            covered: None,
             failures: 0,
             retry_at: None,
         })
@@ -129,7 +138,8 @@ impl Preview {
     /// A frame of the scene `kind` names if one is due, at `place` for
     /// monitor `m`. Returns when the next one is due (or the next try after a
     /// failed draw), or None while the Settings window is minimized or hidden
-    /// (`shown` false).
+    /// (`shown` false). While other windows hide the scene it rests too, and
+    /// returns when to look again.
     pub fn tick(
         &mut self,
         s: &Settings,
@@ -139,20 +149,24 @@ impl Preview {
         shown: bool,
         now: Instant,
     ) -> Option<Instant> {
-        if !shown {
-            if !self.resting {
-                self.resting = true;
+        let rest = if !shown {
+            Some("minimized or hidden")
+        } else if self.covered(now) {
+            Some("covered")
+        } else {
+            None
+        };
+        if let Some(why) = rest {
+            if self.resting != Some(why) {
+                self.resting = Some(why);
                 self.pacer = None;
                 self.meter.clear();
-                log::info(format!(
-                    "settings preview: resting after {} frames while the window is minimized or hidden",
-                    self.frames
-                ));
+                log::info(format!("settings preview: resting after {} frames while the window is {why}", self.frames));
             }
-            return None;
+            // nothing says when other windows move off it, so it looks again
+            return shown.then_some(now + COVER_CHECK);
         }
-        if self.resting {
-            self.resting = false;
+        if self.resting.take().is_some() {
             log::info(format!("settings preview: drawing again after {} frames", self.frames));
         }
         let fps = frame_rate_from(s.frame_rate);
@@ -216,6 +230,26 @@ impl Preview {
 
     pub fn frames(&self) -> u64 {
         self.frames
+    }
+
+    /// Whether the windows above Settings hide nearly all of the scene, as
+    /// the wallpaper counts a covered monitor, or Settings is on another
+    /// virtual desktop. Looked at once every `COVER_CHECK` at most.
+    fn covered(&mut self, now: Instant) -> bool {
+        if let Some((at, covered)) = self.covered {
+            if now.saturating_duration_since(at) < COVER_CHECK {
+                return covered;
+            }
+        }
+        let mut r = RECT::default();
+        let covered = unsafe {
+            let root = GetAncestor(self.hwnd, GA_ROOT);
+            !root.is_invalid()
+                && GetWindowRect(self.hwnd, &mut r).is_ok()
+                && (wallpaper::cloaked(root) || wallpaper::hidden_share(root, &r) >= wallpaper::COVERED_SHARE)
+        };
+        self.covered = Some((now, covered));
+        covered
     }
 
     fn drop_gpu(&mut self) {

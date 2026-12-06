@@ -412,7 +412,8 @@ fn contains(outer: &RECT, inner: &RECT) -> bool {
 
 /// How much of the desktop has to be hidden, by all the windows on it
 /// together, before a monitor rests. Lively Wallpaper pauses at 95% too.
-const COVERED_SHARE: f64 = 0.95;
+/// The scene in Settings rests at the same share.
+pub const COVERED_SHARE: f64 = 0.95;
 
 /// How much of `area` (0.0 to 1.0) the rectangles hide between them,
 /// overlaps counted once. Sweeps the strips between window edges and adds
@@ -493,51 +494,76 @@ fn invisible_layered(h: HWND, ex: u32) -> bool {
     read.is_ok() && flags.0 & LWA_ALPHA.0 != 0 && alpha == 0
 }
 
-/// Windows that can hide the desktop: visible, not minimized, not cloaked
-/// (another virtual desktop, a suspended app), not click-through or fully
-/// see-through overlays, not the shell's own windows, not this program's.
+/// Cloaked: on another virtual desktop, or held back by Windows (a
+/// suspended app).
+pub fn cloaked(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) };
+    cloaked != 0
+}
+
+/// `h` if it can hide what's under it: visible, not minimized, not cloaked
+/// (another virtual desktop, a suspended app), not a click-through or fully
+/// see-through overlay, not this program's, and not one of the shell's own
+/// windows unless `shell` says they count.
+unsafe fn cover_of(h: HWND, shell: bool) -> Option<Cover> {
+    if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    if pid == std::process::id() {
+        return None;
+    }
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TRANSPARENT.0 != 0 || invisible_layered(h, ex) || cloaked(h) {
+        return None;
+    }
+    let class = class_of(h);
+    if !shell && matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return None;
+    }
+    let mut rect = RECT::default();
+    let frame = DwmGetWindowAttribute(
+        h,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut rect as *mut RECT as *mut _,
+        std::mem::size_of::<RECT>() as u32,
+    );
+    if frame.is_err() && GetWindowRect(h, &mut rect).is_err() {
+        return None;
+    }
+    let zoomed_on = if IsZoomed(h).as_bool() {
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        (!mon.is_invalid() && GetMonitorInfoW(mon, &mut mi).as_bool()).then_some(mi.rcMonitor)
+    } else {
+        None
+    };
+    Some(Cover { rect, zoomed_on })
+}
+
+/// How much of `area` (screen pixels, 0.0 to 1.0) the windows above `hwnd`
+/// hide between them, counting the ones `cover_of` takes. The scene in
+/// Settings rests on it. The desktop and the taskbar count here: above
+/// Settings, they hide it like any window would.
+pub fn hidden_share(hwnd: HWND, area: &RECT) -> f64 {
+    let mut rects = Vec::new();
+    let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    // windows moving in the z-order meanwhile could send the walk round for ever
+    for _ in 0..4096 {
+        let Ok(h) = above else { break };
+        rects.extend(unsafe { cover_of(h, true) }.map(|c| c.rect));
+        above = unsafe { GetWindow(h, GW_HWNDPREV) };
+    }
+    covered_share(area, rects.into_iter())
+}
+
+/// Windows that can hide the desktop (`cover_of`).
 fn covers() -> Vec<Cover> {
     unsafe extern "system" fn each(h: HWND, data: LPARAM) -> BOOL {
         let list = &mut *(data.0 as *mut Vec<Cover>);
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
-            return TRUE;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == std::process::id() {
-            return TRUE;
-        }
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        if ex & WS_EX_TRANSPARENT.0 != 0 || invisible_layered(h, ex) {
-            return TRUE;
-        }
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
-        if cloaked != 0 {
-            return TRUE;
-        }
-        let class = class_of(h);
-        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
-            return TRUE;
-        }
-        let mut rect = RECT::default();
-        let frame = DwmGetWindowAttribute(
-            h,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut rect as *mut RECT as *mut _,
-            std::mem::size_of::<RECT>() as u32,
-        );
-        if frame.is_err() && GetWindowRect(h, &mut rect).is_err() {
-            return TRUE;
-        }
-        let zoomed_on = if IsZoomed(h).as_bool() {
-            let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            (!mon.is_invalid() && GetMonitorInfoW(mon, &mut mi).as_bool()).then_some(mi.rcMonitor)
-        } else {
-            None
-        };
-        list.push(Cover { rect, zoomed_on });
+        list.extend(cover_of(h, false));
         TRUE
     }
     let mut list: Vec<Cover> = Vec::new();

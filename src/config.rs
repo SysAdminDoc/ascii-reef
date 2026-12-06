@@ -548,7 +548,13 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// the scene beside the options, when there's room for it
+    static SCENE: RefCell<Option<Preview>> = const { RefCell::new(None) };
 }
+
+/// Ticks the scene while Windows runs its own message loop to move the
+/// window or show the window menu, where the loop in `open` can't.
+const SCENE_TIMER: usize = 1;
 
 impl Ui {
     fn enabled(&self, item: Item) -> bool {
@@ -1379,6 +1385,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         PostQuitMessage(0);
         return LRESULT(0);
     }
+    match msg {
+        // a drag by the title bar or the window menu runs Windows' own loop
+        // until it's over, so a timer keeps the scene going meanwhile
+        WM_ENTERSIZEMOVE | WM_ENTERMENULOOP if has_scene() => {
+            SetTimer(Some(hwnd), SCENE_TIMER, USER_TIMER_MINIMUM, None);
+            log::info("settings preview: on a timer while the window moves or shows its menu");
+        }
+        WM_EXITSIZEMOVE | WM_EXITMENULOOP if has_scene() => {
+            let _ = KillTimer(Some(hwnd), SCENE_TIMER);
+            log::info("settings preview: back from the timer");
+        }
+        WM_TIMER if wp.0 == SCENE_TIMER => {
+            // Windows rounds a timer up to its own tick (about 16 ms), so it
+            // looks at the minimum while a frame is coming, which a tick
+            // before its time costs next to nothing, and 4 times a second
+            // while the window is minimized
+            let ms = if tick_scene(hwnd).is_some() { USER_TIMER_MINIMUM } else { 250 };
+            SetTimer(Some(hwnd), SCENE_TIMER, ms, None);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
     // a message sent while the state is borrowed (by a call made from a
     // handler) gets the default treatment
     let handled = UI.with(|u| match u.try_borrow_mut() {
@@ -1505,9 +1533,23 @@ fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
 /// while it rests.
 fn scene_tick(scene: &mut Preview, hwnd: HWND) -> Option<Instant> {
     let m = monitor(hwnd);
-    let (s, kind, place) = UI.with(|u| u.borrow().as_ref().map(|ui| (ui.s, ui.shown, ui.scene_place(m))))?;
+    let (s, kind, place) = UI.with(|u| u.try_borrow().ok()?.as_ref().map(|ui| (ui.s, ui.shown, ui.scene_place(m))))?;
     let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
     scene.tick(&s, kind, place, m, shown, Instant::now())
+}
+
+/// Whether Settings shows the scene (it doesn't on a screen too narrow).
+fn has_scene() -> bool {
+    SCENE.with(|c| c.try_borrow().map(|s| s.is_some()).unwrap_or(true))
+}
+
+/// The scene's next frame if it's due (`scene_tick`), from the loop in
+/// `open` or from `SCENE_TIMER`.
+fn tick_scene(hwnd: HWND) -> Option<Instant> {
+    SCENE.with(|c| {
+        let mut scene = c.try_borrow_mut().ok()?;
+        scene.as_mut().and_then(|p| scene_tick(p, hwnd))
+    })
 }
 
 fn open(owner: Option<HWND>) -> Result<()> {
@@ -1613,7 +1655,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
 
     // the options work without the scene, so a scene that can't start is
     // only logged
-    let mut scene = if wide {
+    let scene = if wide {
         let place = UI.with(|u| u.borrow().as_ref().map(|ui| ui.scene_place(monitor(hwnd))));
         place.and_then(|p| {
             Preview::new(hwnd, p).map_err(|e| log::error(format!("settings preview: cannot start: {e}"))).ok()
@@ -1621,6 +1663,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
     } else {
         None
     };
+    SCENE.with(|c| *c.borrow_mut() = scene);
     let timer = unsafe {
         CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
             .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))
@@ -1637,9 +1680,10 @@ fn open(owner: Option<HWND>) -> Result<()> {
                 DispatchMessageW(&msg);
             }
         }
-        let next = scene.as_mut().and_then(|p| scene_tick(p, hwnd));
+        let next = tick_scene(hwnd);
         wait(timer, next);
     }
+    let scene = SCENE.with(|c| c.borrow_mut().take());
     if let Some(p) = &scene {
         log::info(format!("settings preview: {} frames", p.frames()));
     }
