@@ -62,8 +62,10 @@ pub struct ReefScene {
     glow_b: Vec<V3>,
 }
 
-/// Mixed into the seed for the dice that place a scattered fish (upstream's
-/// `seed ^ 0x5CA77E2`).
+/// Mixed into the seed for the dice that place a scattered fish, the same
+/// constant as upstream's `seed ^ 0x5CA77E2`. The places differ from
+/// upstream's all the same: its dice place the crab first, and `scatter`
+/// picks x within the view (see `Fish::scatter`).
 const SCATTER_DICE: u64 = 0x05CA_77E2;
 
 impl ReefScene {
@@ -88,7 +90,10 @@ impl ReefScene {
     }
 
     pub fn set_lowest(&mut self, v: f32) {
-        self.bounds.lowest = clampf(v, 0.0, 1.0);
+        // NaN would get past the clamp and into every height the fish picks
+        if !v.is_nan() {
+            self.bounds.lowest = clampf(v, 0.0, 1.0);
+        }
     }
 
     fn build(cols: usize, rows: usize, cell_aspect: f32, seed: u64, scattered: bool, lowest: f32) -> ReefScene {
@@ -777,6 +782,9 @@ mod tests {
         assert_eq!(s.lowest(), 1.0);
         s.set_lowest(-1.0);
         assert_eq!(s.lowest(), 0.0);
+        s.set_lowest(0.4);
+        s.set_lowest(f32::NAN);
+        assert_eq!(s.lowest(), 0.4, "NaN leaves it as it was");
     }
 
     #[test]

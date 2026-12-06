@@ -30,7 +30,13 @@ fn main() {
 
     let mut scene = ReefScene::new(cols, rows, aspect, seed);
     if let Some(lowest) = args.get(4) {
-        scene.set_lowest(lowest.parse().unwrap());
+        match lowest.parse::<f32>() {
+            Ok(v) if (0.0..=1.0).contains(&v) => scene.set_lowest(v),
+            _ => {
+                eprintln!("LOWEST is a number from 0 to 1, not {lowest}");
+                std::process::exit(2);
+            }
+        }
     }
     println!("grid {}x{} seed {}", scene.cols, scene.rows, seed);
     let mut now: f32 = 0.0;
