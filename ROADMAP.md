@@ -15,13 +15,6 @@
 
 ### P3
 
-- [ ] P3 — Check that dismissing the saver never leaks a key or gets stuck over an elevated window
-  Why: Lively's saver passes the dismiss keypress to the app underneath and can't be dismissed over an elevated app. Nobody has checked either case here.
-  Evidence: Lively #2874 and #2875. `src/saver.rs` quits on `WM_KEYDOWN`.
-  Touches: `src/saver.rs` (swallow the matching key up and character after a keydown dismiss, if the check finds a leak).
-  Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
-  Complexity: S
-
 - [ ] P3 — One to five fish
   Why: Upstream now lets people pick 1 to 5 fish with a school spread setting.
   Evidence: a0s/ascii-reef v1.2.0 release notes.
