@@ -494,6 +494,10 @@ struct View {
     screen: RECT,
     /// hidden behind a maximized or full-screen window, so not drawn
     covered: bool,
+    /// the clock's text on its last frame; None until it draws, and again
+    /// when it has to draw afresh (uncovered, new settings), so a paused
+    /// wallpaper still shows what's current
+    clock_shown: Option<Option<String>>,
 }
 
 impl View {
@@ -508,8 +512,17 @@ impl View {
             dpi: 0,
             screen: RECT::default(),
             covered: false,
+            clock_shown: None,
         }
     }
+}
+
+/// Whether a paused wallpaper owes a still frame: a monitor in view hasn't
+/// drawn since it had to, or shows another time than `clock`. Each monitor
+/// keeps its own, so one that was covered while the minute changed catches
+/// up once it's uncovered.
+fn still_due(views: &[View], clock: &Option<String>) -> bool {
+    views.iter().any(|v| !v.covered && v.clock_shown.as_ref() != Some(clock))
 }
 
 struct App {
@@ -533,8 +546,6 @@ struct App {
     others: Option<OtherSound>,
     /// the clock's text and when it was read
     clock: Option<(String, Instant)>,
-    /// the clock's text on the last frame drawn
-    shown_clock: Option<String>,
     /// seconds of scene drawn so far, for the slow shift that spares OLED
     /// panels: time paused, covered or with the displays off doesn't count
     drawn: f64,
@@ -789,6 +800,7 @@ impl App {
             if s != self.settings {
                 log::info(format!("settings changed: {s:?}"));
                 self.settings = s;
+                self.views.iter_mut().for_each(|v| v.clock_shown = None);
             }
         }
         // listening costs a look at every audio session, so only while the
@@ -839,6 +851,7 @@ impl App {
                 if dpi != 0 && dpi != v.dpi {
                     log::info(format!("monitor {i} DPI {} -> {dpi}", v.dpi));
                     v.dpi = dpi;
+                    v.clock_shown = None;
                 }
             }
             let wall = self.wall.as_mut().expect("wallpaper");
@@ -966,13 +979,13 @@ impl App {
             }
             v.frames += 1;
             v.fps.shown(Instant::now());
+            v.clock_shown = Some(clock.clone());
             drew = true;
         }
         // only time on screen counts towards the next move (a minimized
         // window draws nothing)
         if drew {
             self.drawn += step as f64 * steps as f64;
-            self.shown_clock = clock;
         }
         true
     }
@@ -1167,7 +1180,6 @@ pub fn run(mode: Mode) -> i32 {
         wall: None,
         others: None,
         clock: None,
-        shown_clock: None,
         drawn: 0.0,
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
@@ -1288,12 +1300,10 @@ pub fn run(mode: Mode) -> i32 {
                     idle = Some(why);
                     app.views.iter_mut().for_each(|v| v.fps.clear());
                 }
-                // the picture holds still while paused, but a clock on it
-                // keeps time
-                let seen = wallpaper::on_screen()
-                    && !FLAGS.with(|f| f.display_off.get())
-                    && app.views.iter().any(|v| !v.covered);
-                if seen && app.clock_text() != app.shown_clock {
+                // the picture holds still while paused, but a monitor that
+                // hasn't drawn it yet does, and a clock on it keeps time
+                let clock = app.clock_text();
+                if wallpaper::on_screen() && !FLAGS.with(|f| f.display_off.get()) && still_due(&app.views, &clock) {
                     if !app.frame(0.0, 0) && !app.recover() {
                         code = 1;
                         break 'run;
@@ -1617,5 +1627,35 @@ mod tests {
         assert_eq!(p.frame(now), 18, "0.3 s at 60 fps");
         assert!(p.next() > now);
         assert_eq!(p.frame(p.next()), 1);
+    }
+
+    #[test]
+    fn a_paused_wallpaper_keeps_every_monitor_current() {
+        let at = |t: &str| Some(t.to_string());
+        let mut views = vec![View::new(HWND::default()), View::new(HWND::default())];
+        // new windows draw once, clock or not
+        assert!(still_due(&views, &None));
+        views.iter_mut().for_each(|v| v.clock_shown = Some(at("9:06")));
+        assert!(!still_due(&views, &at("9:06")));
+        // the minute changes while the second monitor is covered; the first
+        // draws, and nothing more is due
+        views[1].covered = true;
+        assert!(still_due(&views, &at("9:07")));
+        views[0].clock_shown = Some(at("9:07"));
+        assert!(!still_due(&views, &at("9:07")));
+        // uncovered, the second catches up
+        views[1].covered = false;
+        assert!(still_due(&views, &at("9:07")));
+        views[1].clock_shown = Some(at("9:07"));
+        assert!(!still_due(&views, &at("9:07")));
+        // new settings or a new scale: the monitor draws again
+        views[1].clock_shown = None;
+        assert!(still_due(&views, &at("9:07")));
+        views[1].clock_shown = Some(at("9:07"));
+        // the clock turned off takes it off every monitor
+        assert!(still_due(&views, &None));
+        // every monitor covered: nothing to draw
+        views.iter_mut().for_each(|v| v.covered = true);
+        assert!(!still_due(&views, &at("9:08")));
     }
 }

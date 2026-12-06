@@ -104,7 +104,8 @@ fn expand(pattern: &str, am: &str, pm: &str, hour: u32, minute: u32) -> (String,
             }
             'm' => pad(&mut out, minute, n),
             's' => {
-                while out.ends_with(|x: char| !x.is_alphanumeric() && x != ' ') {
+                // spaces too, as in "HH : mm : ss"; text after brings its own
+                while out.ends_with(|x: char| !x.is_alphanumeric()) {
                     out.pop();
                 }
                 // and a unit after them, as in H'h'mm'm'ss's'
@@ -207,6 +208,9 @@ mod tests {
         // with their unit
         assert_eq!(at("H'h'mm'm'ss's'", "", "", 21, 7), "21h07m");
         assert_eq!(at("HH:mm:ss' Uhr'", "", "", 21, 7), "21:07");
+        // a separator with spaces round it
+        assert_eq!(at("HH : mm : ss", "", "", 21, 7), "21 : 07");
+        assert_eq!(at("h : mm : ss tt", "AM", "PM", 21, 41), "9 : 41 PM");
     }
 
     #[test]

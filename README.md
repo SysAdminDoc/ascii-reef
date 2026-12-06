@@ -64,13 +64,13 @@ The wallpaper is quiet until you turn on **Play music on the wallpaper** in Sett
 
 It also makes way for other sound. When another app starts playing something on your default speakers or on the device Windows uses for calls (often a headset), like a video in your browser or a call, the music fades out within a second or two and comes back about three seconds after that app goes quiet. Once the music is playing, a sound shorter than half a second (most chat pings) doesn't stop it. If the sound keeps starting again as soon as the music is back, the music waits longer each time, up to half a minute. Apps that keep a stream open on silence don't count, and neither do Windows' notification sounds or ASCII Reef itself. Mixer apps that play everything back out of your headset or speakers, the music included, are left out too: Voicemeeter, SteelSeries Sonar and Elgato Wave Link. Untick **Quiet while other apps play sound** in Settings to keep the music going over them.
 
-On battery the wallpaper draws 15 frames per second, like the screen saver. Turn on **Pause the wallpaper on battery** in Settings, or **Pause on battery** in its tray menu, and it stops drawing instead until you plug the PC back in. It does the same while Energy Saver is on.
+On battery the wallpaper draws 15 frames per second, like the screen saver. Turn on **Pause the wallpaper on battery** in Settings, or **Pause on battery** in its tray menu, and it holds a still picture instead until you plug the PC back in. It does the same while Energy Saver is on.
 
 Right-click its tray icon for these:
 
-- **Pause** freezes the picture where it is.
+- **Pause** freezes the picture where it is. Changes you make in Settings still show on it.
 - **Music** turns the wallpaper's music on or off.
-- **Pause on battery** stops the drawing while the PC runs on battery or Energy Saver is on.
+- **Pause on battery** holds the picture still while the PC runs on battery or Energy Saver is on.
 - **Settings...** opens the same settings as the screen saver.
 - **Start with Windows** brings it back each time you sign in. You can also turn that off on Task Manager's **Startup apps** page. It's grayed out when the wallpaper runs from `AsciiReef.scr`, because Windows always starts a `.scr` file as a screen saver and drops anything after its name.
 - **Quit**.
