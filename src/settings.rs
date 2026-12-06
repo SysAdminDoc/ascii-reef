@@ -132,8 +132,9 @@ impl SceneOptions {
     pub const TANK: SceneOptions = SceneOptions { fish: false, ..SceneOptions::REEF };
 
     /// The reef's options and the aquarium's from `get` (a stored value by
-    /// its name), each `load`ed. The aquarium's go by upstream's names, the
-    /// reef's with "Tank" in front. One choice of legs used to hold for both
+    /// its name), each `load`ed. The reef's go by the names they always had,
+    /// the aquarium's by the same with "Tank" in front, as upstream names
+    /// them. One choice of legs used to hold for both
     /// scenes, so an aquarium without legs of its own takes the reef's, as
     /// upstream 1.2.0 does.
     fn load_both(get: impl Fn(&str) -> Option<u32>, d: &Settings) -> (SceneOptions, SceneOptions) {
