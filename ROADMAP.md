@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — Upgrade windows-rs to 0.101 together with AccessKit
-  Why: windows 0.101.0 (2026-11-30) is current, but `accesskit_windows` 0.35.2 still targets 0.62, and moving alone would build two copies of the bindings.
-  Evidence: crates.io pages for `windows` and `accesskit_windows`. The windows-rs 0.101 notes (COM implementations must be `'static + Send + Sync`, `VARIANT` no longer clears on drop).
-  Touches: `Cargo.toml`, the one `#[implement]` type (`Notify` in `src/music.rs`, already `Send + Sync`). Nothing in `src/` uses `VARIANT` today.
-  Acceptance: `cargo tree -d` shows a single `windows` version. Clippy and the tests pass. `/s`, `/c` and `/wallpaper` run with music.
-  Complexity: M
-
 - [ ] P3 — Mute the wallpaper's music while another app plays sound
   Why: Wallpaper music keeps playing on top of videos and calls, and Wallpaper Engine mutes its own audio for exactly this case.
   Evidence: Wallpaper Engine's audio help page (mutes while other apps play audio, and recording tools can make that flap).
