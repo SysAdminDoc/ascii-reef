@@ -780,9 +780,11 @@ impl Ui {
                     fill(inner, 5.0, p.hot);
                 }
                 if hot && p.contrast {
-                    // along the inside of the fill, clear of the descenders in "fps"
-                    let ring = rect(inner.left + 0.75, inner.top + 0.75, inner.right - 0.75, inner.bottom - 0.75);
-                    stroke(ring, 4.25, if i == chosen { p.on_accent } else { p.edge_hot }, 1.5);
+                    // just outside the fill: inside it there's no room below the
+                    // descenders in "fps". The chosen one's ring is in the text
+                    // color, which shows against its highlight fill.
+                    let ring = rect(inner.left - 0.75, inner.top - 0.75, inner.right + 0.75, inner.bottom + 0.75);
+                    stroke(ring, 5.75, if i == chosen { p.outline } else { p.edge_hot }, 1.5);
                 }
                 text(name, &f.choice, s, if i == chosen { p.on_accent } else { p.quiet });
             }
