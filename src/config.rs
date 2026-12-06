@@ -396,6 +396,16 @@ impl Ui {
         }
     }
 
+    /// Show what the registry holds now; the wallpaper's tray menu writes
+    /// some of the same values while this window is open.
+    fn reload(&mut self) {
+        let now = Settings::load();
+        if now != self.s {
+            self.s = now;
+            self.redraw();
+        }
+    }
+
     fn save(&mut self) {
         match self.s.save() {
             Ok(()) => self.error = false,
@@ -967,6 +977,10 @@ impl Ui {
                 }
                 let k = 96.0 / self.dpi;
                 let (x, y) = (p.x as f32 * k, p.y as f32 * k);
+                // the wheel reaches this window while another one is active,
+                // so the tray may have changed a setting since WM_ACTIVATE
+                // read them: take it in first, or the save below undoes it
+                self.reload();
                 let under = ROWS.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y));
                 if let Some((item, (v, _, _))) = under.and_then(|i| self.slider(i).map(|s| (i, s))) {
                     let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32 / 120;
@@ -982,11 +996,7 @@ impl Ui {
                 // the wallpaper's tray menu may have changed a setting while
                 // this window was open; show it, and don't save over it
                 if (wp.0 & 0xffff) as u32 != WA_INACTIVE {
-                    let now = Settings::load();
-                    if now != self.s {
-                        self.s = now;
-                        self.redraw();
-                    }
+                    self.reload();
                 }
                 // the default handling still gives the window the focus
                 None
