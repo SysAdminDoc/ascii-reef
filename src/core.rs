@@ -6,7 +6,7 @@
 //! `y >= x ? y : x` (kept as `mn`/`mx`, argument order included), and
 //! Swift's `Float.pi` is rounded toward zero, one ulp below `f32::consts::PI`.
 
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct V3 {
@@ -77,6 +77,28 @@ impl SubAssign for V3 {
     fn sub_assign(&mut self, o: V3) {
         *self = *self - o;
     }
+}
+
+/// Element-wise product, as Swift's SIMD `*` of two vectors.
+impl Mul for V3 {
+    type Output = V3;
+    #[inline(always)]
+    fn mul(self, o: V3) -> V3 {
+        v3(self.x * o.x, self.y * o.y, self.z * o.z)
+    }
+}
+
+impl MulAssign<f32> for V3 {
+    #[inline(always)]
+    fn mul_assign(&mut self, s: f32) {
+        *self = *self * s;
+    }
+}
+
+/// `simd_clamp(x, V3(repeating: lo), V3(repeating: hi))`, element by element.
+#[inline(always)]
+pub fn clamp3(x: V3, lo: f32, hi: f32) -> V3 {
+    v3(clampf(x.x, lo, hi), clampf(x.y, lo, hi), clampf(x.z, lo, hi))
 }
 
 #[inline(always)]

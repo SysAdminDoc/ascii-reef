@@ -22,13 +22,6 @@
   Acceptance: 1 to 5 fish draw and swim. One fish matches today's frames exactly. `parity/run.ps1` passes against upstream 1.2.0 for each count.
   Complexity: M
 
-- [ ] P3 — Crab and seabed
-  Why: Upstream's biggest scene change is a Sally Lightfoot crab walking dunes with a rise and drifting silt.
-  Evidence: a0s/ascii-reef v1.1.0 release notes. Its Crab source alone is about 55 KB of Swift.
-  Touches: new `src/crab.rs` and `src/seabed.rs`, `src/scene.rs`, the Fish/Crab/Legs options in `src/settings.rs` and `src/config.rs`, `parity/swift`.
-  Acceptance: `parity/run.ps1` matches upstream 1.1.0 frame for frame with the crab on. Frames stay inside the 33 ms budget at 50% and 200% character size on an integrated GPU.
-  Complexity: L
-
 - [ ] P3 — Aquarium scene, with a scene choice per display
   Why: Upstream added a second scene (an aquarium with a clam, sea grass and stones) and lets each display show Reef, Aquarium or Random.
   Evidence: a0s/ascii-reef v1.2.0 release notes.

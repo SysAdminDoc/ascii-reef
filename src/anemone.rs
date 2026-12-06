@@ -2,7 +2,8 @@
 
 use crate::cellbuffer::{mat, CellBuffer, Vtx};
 use crate::core::*;
-use crate::fish::Fish;
+use crate::crab::Mover;
+use crate::seabed::Seabed;
 
 pub const NODES: usize = 12;
 pub const RAMP: &[u8] = b".:;io08";
@@ -22,13 +23,13 @@ pub struct Arm {
     pub rest: [V3; NODES],
     pub pos: [V3; NODES],
     pub prev: [V3; NODES],
-    /// how far the fish has bent each point away from where it rests: it
+    /// how far whoever passed has bent each point away from where it rests: it
     /// eases off over a few seconds, it does not spring back
     pub bend: [V3; NODES],
 }
 
 /// A sea anemone: arms are chains of points that sway in the surge, make
-/// room for the fish and then ease back to where they grew.
+/// room for the fish and the crab and then ease back to where they grew.
 pub struct Anemone {
     pub arms: Vec<Arm>,
     pub rx: f32,
@@ -36,13 +37,15 @@ pub struct Anemone {
 }
 
 impl Anemone {
-    pub fn new(rx: f32, rz: f32, count: usize, rng: &mut Rng) -> Anemone {
+    pub fn new(sea: &Seabed, count: usize, rng: &mut Rng) -> Anemone {
+        let (rx, rz) = (sea.rx, sea.rz);
         let n = NODES;
         let mut arms = Vec::with_capacity(count);
         for i in 0..count {
             let lon = i as f32 * 2.39996 + rng.range(-0.25, 0.25);
             let lat = 0.06 + 1.12 * ((i as f32 + 0.5) / count as f32).sqrt() + rng.range(-0.05, 0.05);
-            let root = v3(rx * lat.sin() * lon.cos(), 0.05 + 0.3 * lat.cos(), rz * lat.sin() * lon.sin());
+            let (root_x, root_z) = (rx * lat.sin() * lon.cos(), rz * lat.sin() * lon.sin());
+            let root = v3(root_x, sea.height(root_x, root_z), root_z);
             let tilt = lat * 0.5;
             let dir = norm_y(v3(tilt.sin() * lon.cos() * 1.15, tilt.cos(), tilt.sin() * lon.sin()));
             let outward = norm(v3(lon.cos(), 0.0, lon.sin()), v3(1.0, 0.0, 0.0));
@@ -78,7 +81,7 @@ impl Anemone {
         Anemone { arms, rx, rz }
     }
 
-    pub fn step(&mut self, dt: f32, t: f32, fish: &Fish) {
+    pub fn step(&mut self, dt: f32, t: f32, movers: &[&dyn Mover], sea: &Seabed) {
         let n = NODES;
         for arm in self.arms.iter_mut() {
             let root = arm.root;
@@ -101,29 +104,33 @@ impl Anemone {
                 // own; the arm only follows it.
                 let mut bend = arm.bend[k] * (-dt / lerp(1.8, 2.8, u)).exp();
                 let mut p = arm.pos[k];
-                // water dragged along by the fish
-                let fd = p - fish.pos;
-                let near = (-length_squared(fd) / 0.2).exp();
-                bend += fish.vel * (near * u * 0.8 * dt);
+                // water dragged along by whoever is passing
+                for m in movers {
+                    let near = (-length_squared(p - m.pos()) / 0.2).exp();
+                    bend += m.vel() * (near * u * 0.8 * dt);
+                }
                 let target = arm.rest[k] + surge + own + bend;
 
                 let v = (p - arm.prev[k]) * 0.9;
                 arm.prev[k] = p;
                 p += v + (target - p) * lerp(0.11, 0.03, u);
-                if let Some(q) = fish.push_out(p, rad) {
-                    // pushed aside, and it stays aside for a while
-                    let moved = (q - p) * 0.6;
-                    p += moved;
-                    bend += moved;
+                for m in movers {
+                    if let Some(q) = m.push_out(p, rad) {
+                        // pushed aside, and it stays aside for a while
+                        let moved = (q - p) * 0.6;
+                        p += moved;
+                        bend += moved;
+                    }
                 }
                 // pressed down, it lies on the sand, not in it
-                if p.y < rad {
-                    bend.y += rad - p.y;
-                    p.y = rad;
+                let floor = sea.height(p.x, p.z) + rad;
+                if p.y < floor {
+                    bend.y += floor - p.y;
+                    p.y = floor;
                 }
                 let bl = length(bend);
                 if bl > 0.9 {
-                    bend = bend * (0.9 / bl);
+                    bend *= 0.9 / bl;
                 }
                 arm.bend[k] = bend;
                 arm.pos[k] = p;

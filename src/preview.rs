@@ -238,7 +238,7 @@ impl Preview {
         scene.show_hud = s.status_line;
         scene.clock = clock;
         scene.fps = self.fps as f32;
-        scene.set_lowest(s.lowest());
+        s.apply(scene);
         move_scene(scene, step, slots);
         scene.render();
         match target.rtv() {

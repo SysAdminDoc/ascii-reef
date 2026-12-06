@@ -26,15 +26,18 @@ final class Anemone {
     var arms: [Arm] = []
     let rx: Float
     let rz: Float
+    private let seabed: Seabed
 
-    init(rx: Float, rz: Float, count: Int, rng: inout RNG) {
-        self.rx = rx
-        self.rz = rz
+    init(on seabed: Seabed, count: Int, rng: inout RNG) {
+        self.seabed = seabed
+        rx = seabed.rx
+        rz = seabed.rz
         let n = Anemone.nodes
         for i in 0..<count {
             let lon = Float(i) * 2.39996 + rng.range(-0.25, 0.25)
             let lat = 0.06 + 1.12 * ((Float(i) + 0.5) / Float(count)).squareRoot() + rng.range(-0.05, 0.05)
-            let root = V3(rx * sin(lat) * cos(lon), 0.05 + 0.3 * cos(lat), rz * sin(lat) * sin(lon))
+            let rootX = rx * sin(lat) * cos(lon), rootZ = rz * sin(lat) * sin(lon)
+            let root = V3(rootX, seabed.height(rootX, rootZ), rootZ)
             let tilt = lat * 0.5
             let dir = norm(V3(sin(tilt) * cos(lon) * 1.15, cos(tilt), sin(tilt) * sin(lon)))
             let outward = norm(V3(cos(lon), 0, sin(lon)), V3(1, 0, 0))
@@ -57,7 +60,7 @@ final class Anemone {
         }
     }
 
-    func step(dt: Float, t: Float, fish: Fish) {
+    func step(dt: Float, t: Float, movers: [Mover]) {
         let n = Anemone.nodes
         for a in 0..<arms.count {
             let root = arms[a].root
@@ -80,25 +83,29 @@ final class Anemone {
                 // own; the arm only follows it.
                 var bend = arms[a].bend[k] * exp(-dt / lerp(1.8, 2.8, u))
                 var p = arms[a].pos[k]
-                // water dragged along by the fish
-                let fd = p - fish.pos
-                let near = exp(-simd_length_squared(fd) / 0.2)
-                bend += fish.vel * (near * u * 0.8 * dt)
+                // water dragged along by whoever is passing
+                for m in movers {
+                    let near = exp(-simd_length_squared(p - m.pos) / 0.2)
+                    bend += m.vel * (near * u * 0.8 * dt)
+                }
                 let target = arms[a].rest[k] + surge + own + bend
 
                 let v = (p - arms[a].prev[k]) * 0.9
                 arms[a].prev[k] = p
                 p += v + (target - p) * lerp(0.11, 0.03, u)
-                if let q = fish.pushOut(p, margin: rad) {
-                    // pushed aside, and it stays aside for a while
-                    let moved = (q - p) * 0.6
-                    p += moved
-                    bend += moved
+                for m in movers {
+                    if let q = m.pushOut(p, margin: rad) {
+                        // pushed aside, and it stays aside for a while
+                        let moved = (q - p) * 0.6
+                        p += moved
+                        bend += moved
+                    }
                 }
                 // pressed down, it lies on the sand, not in it
-                if p.y < rad {
-                    bend.y += rad - p.y
-                    p.y = rad
+                let floor = seabed.height(p.x, p.z) + rad
+                if p.y < floor {
+                    bend.y += floor - p.y
+                    p.y = floor
                 }
                 let bl = simd_length(bend)
                 if bl > 0.9 { bend *= 0.9 / bl }

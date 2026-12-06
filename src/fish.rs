@@ -2,6 +2,7 @@
 
 use crate::cellbuffer::{mat, CellBuffer, Vtx};
 use crate::core::*;
+use crate::seabed::Seabed;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SwimBounds {
@@ -23,6 +24,9 @@ pub struct SwimBounds {
     /// the way up from the lowest it can go to the top of the range. 0 lets
     /// it go all the way down, 1 keeps it at the top.
     pub lowest: f32,
+    /// The crab, when there is one: the fish rides up over it.
+    pub crab: Option<V3>,
+    pub crab_claws_up: bool,
 }
 
 impl SwimBounds {
@@ -42,18 +46,22 @@ impl SwimBounds {
 
     /// As low as the fish goes at a place. Over the anemone that is higher:
     /// the arms get out of its way, the crown they grow from cannot.
-    pub fn bed(&self, x: f32, z: f32) -> f32 {
-        let (ex, ez) = (x / self.home, z / self.home_z);
-        self.y_lo + mx(0.77 - self.y_lo, 0.0) * smooth(1.3, 0.5, (ex * ex + ez * ez).sqrt())
+    pub fn bed(&self, sea: &Seabed, x: f32, z: f32) -> f32 {
+        let mut y = self.y_lo + sea.height(x, z) + mx(0.55 - self.y_lo, 0.0) * smooth(1.3, 0.5, sea.spread(x, z));
+        if let Some(c) = self.crab {
+            let (dx, dz) = (x - c.x, z - c.z);
+            y = mx(y, c.y + 0.62 * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
+        }
+        y
     }
 
     /// Bring a point at the top of the range down to a height to swim at,
     /// anywhere from the bottom of the range up, for a random `u` in 0..1.
     /// The two ends come up more often than the middle: the fish spends
     /// most of its time on the way from one height to another as it is.
-    pub fn level(&self, p: V3, u: f32) -> V3 {
+    pub fn level(&self, sea: &Seabed, p: V3, u: f32) -> V3 {
         let share = lerp(self.lowest, 1.0, 0.5 - 0.5 * (PI * u).cos());
-        v3(p.x, lerp(self.bed(p.x, p.z), p.y, share), p.z)
+        v3(p.x, lerp(self.bed(sea, p.x, p.z), p.y, share), p.z)
     }
 }
 
@@ -155,6 +163,8 @@ enum Leg {
     Resting,
     Approach,
     Gazing,
+    Visit,
+    Peering,
 }
 
 /// A clownfish: a bending body of revolution plus fins made of single rays.
@@ -179,6 +189,8 @@ pub struct Fish {
     leg: Leg,
     leg_count: i32,
     since_approach: i32,
+    since_crab: i64,
+    crab_side: f32,
     rest_left: f32,
     leg_effort: f32,
     leg_time: f32,
@@ -212,6 +224,8 @@ impl Fish {
             leg: Leg::Cruise,
             leg_count: 0,
             since_approach: 0,
+            since_crab: 0,
+            crab_side: 1.0,
             rest_left: 0.0,
             leg_effort: 0.6,
             leg_time: 0.0,
@@ -226,13 +240,15 @@ impl Fish {
             Leg::Resting => "resting",
             Leg::Approach => "approach",
             Leg::Gazing => "gazing",
+            Leg::Visit => "visit",
+            Leg::Peering => "peering",
         }
     }
 
     /// Put anywhere it might swim, at a height `level` picks, heading one
     /// way or the other, part way into whatever it does next. After
     /// upstream 1.3.0's `scatter`.
-    pub fn scatter(&mut self, rng: &mut Rng, b: &SwimBounds) {
+    pub fn scatter(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
         // as upstream 1.3.0, but across the width that's in view at that
         // depth: a pick over the whole width and pulled in by `fit` would
         // start one fish in three on the edge of the view
@@ -240,7 +256,7 @@ impl Fish {
             let z = rng.range(b.z_lo, b.z_hi);
             let edge = b.fit(v3(b.half_w, 0.0, z), 0.9).x;
             let x = rng.range(-edge, edge);
-            b.level(v3(x, b.ceiling(z), z), rng.uni())
+            b.level(sea, v3(x, b.ceiling(z), z), rng.uni())
         };
         self.pos = somewhere(rng);
         self.target = somewhere(rng);
@@ -254,13 +270,13 @@ impl Fish {
         self.since_approach = rng.int(5) as i32;
     }
 
-    fn pick_target(&mut self, rng: &mut Rng, b: &SwimBounds) {
+    fn pick_target(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
         self.leg_count += 1;
         self.since_approach += 1;
         self.leg_time = 0.0;
         self.rest_left = rng.range(3.5, 9.0);
 
-        if self.leg == Leg::Gazing {
+        if self.leg == Leg::Gazing || self.leg == Leg::Peering {
             // done looking: turn round and go back in among the arms
             let side: f32 = if self.pos.x > 0.0 { -1.0 } else { 1.0 };
             let x = side * rng.range(0.1, 0.6) * b.home;
@@ -269,6 +285,17 @@ impl Fish {
             self.target = v3(x, y, z);
             self.leg = Leg::Cruise;
             self.leg_effort = rng.range(0.45, 0.6);
+            return;
+        }
+
+        // and now and then it goes to see what the crab is up to
+        self.since_crab += 1;
+        if let Some(c) = b.crab.filter(|_| self.since_crab > 9) {
+            self.since_crab = -rng.int(8);
+            self.crab_side = if self.pos.x > c.x { 1.0 } else { -1.0 };
+            self.target = self.beside(c);
+            self.leg = Leg::Visit;
+            self.leg_effort = rng.range(0.4, 0.55);
             return;
         }
 
@@ -320,7 +347,7 @@ impl Fish {
             // screen has room for, so `fit` used to bring nearly every one
             // down to that one height, and there the fish stayed. What comes
             // out of `fit` is the top of the range now.
-            t = b.level(t, rng.uni());
+            t = b.level(sea, t, rng.uni());
             best = t;
             rest = is_rest;
             let d = t - self.pos;
@@ -334,8 +361,19 @@ impl Fish {
         self.leg_effort = if rest { rng.range(0.35, 0.5) } else { rng.range(0.42, 0.85) };
     }
 
-    pub fn update(&mut self, dt: f32, t: f32, rng: &mut Rng, b: &SwimBounds) {
+    /// Where to hang to look at the crab: off to one side, nose just over it.
+    fn beside(&self, c: V3) -> V3 {
+        v3(c.x + self.crab_side * 0.8, c.y + 0.62, c.z + 0.2)
+    }
+
+    pub fn update(&mut self, dt: f32, t: f32, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
         self.leg_time += dt;
+        if self.leg == Leg::Visit || self.leg == Leg::Peering {
+            match b.crab {
+                Some(c) => self.target = self.beside(c),
+                None => self.pick_target(rng, b, sea),
+            }
+        }
         let mut to = self.target - self.pos;
         let mut dist = length(to);
 
@@ -343,14 +381,14 @@ impl Fish {
             Leg::Resting | Leg::Gazing => {
                 self.rest_left -= dt;
                 if self.rest_left <= 0.0 {
-                    self.pick_target(rng, b);
+                    self.pick_target(rng, b, sea);
                 }
             }
             Leg::ToRest => {
                 if dist < 0.26 {
                     self.leg = Leg::Resting;
                 } else if self.leg_time > 24.0 {
-                    self.pick_target(rng, b);
+                    self.pick_target(rng, b, sea);
                 }
             }
             Leg::Approach => {
@@ -359,13 +397,30 @@ impl Fish {
                     self.rest_left = rng.range(3.5, 6.0);
                 }
             }
+            Leg::Visit => {
+                if dist < 0.3 || self.leg_time > 20.0 {
+                    self.leg = Leg::Peering;
+                    self.rest_left = rng.range(4.0, 7.0);
+                }
+            }
+            Leg::Peering => {
+                self.rest_left -= dt;
+                if b.crab_claws_up {
+                    // claws up: it bolts for the anemone
+                    self.pick_target(rng, b, sea);
+                    self.leg_effort = 0.85;
+                    self.effort = 0.9;
+                } else if self.rest_left <= 0.0 {
+                    self.pick_target(rng, b, sea);
+                }
+            }
             Leg::Cruise => {
                 if dist < 0.34 || self.leg_time > 22.0 {
-                    self.pick_target(rng, b);
+                    self.pick_target(rng, b, sea);
                 }
             }
         }
-        let resting = self.leg == Leg::Resting || self.leg == Leg::Gazing;
+        let resting = self.leg == Leg::Resting || self.leg == Leg::Gazing || self.leg == Leg::Peering;
         to = self.target - self.pos;
         dist = length(to);
 
@@ -388,6 +443,11 @@ impl Fish {
             let e = b.eye - self.pos;
             want_yaw = e.z.atan2(e.x) + 0.2 * (t * 0.8).sin() + 0.06 * (t * 1.9).sin();
             want_pitch = -0.05 + 0.05 * (t * 0.47).sin();
+            want_effort = 0.05;
+        } else if let Some(c) = b.crab.filter(|_| self.leg == Leg::Peering) {
+            let e = c - self.pos;
+            want_yaw = e.z.atan2(e.x) + 0.08 * (t * 0.9).sin();
+            want_pitch = clampf(e.y.atan2(mx((e.x * e.x + e.z * e.z).sqrt(), 1e-3)), -0.35, 0.0) * 0.7;
             want_effort = 0.05;
         }
 
@@ -434,7 +494,7 @@ impl Fish {
         // the head and the tail have to clear it as well as the middle
         let reach = self.f * (0.45 * L);
         let (head, tail) = (self.pos + reach, self.pos - reach);
-        let bed = mx(mx(b.bed(self.pos.x, self.pos.z), b.bed(head.x, head.z)), b.bed(tail.x, tail.z));
+        let bed = mx(mx(b.bed(sea, self.pos.x, self.pos.z), b.bed(sea, head.x, head.z)), b.bed(sea, tail.x, tail.z));
         if self.pos.y < bed {
             self.pos.y += (bed - self.pos.y) * mn(1.0, dt * 3.0);
         }

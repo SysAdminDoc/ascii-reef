@@ -10,9 +10,9 @@
 ![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
 
-A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the way characters are picked and the music are all a0s's design.
+A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone and a crab picks its way over the sand, all of it drawn in text characters, while a slow underwater ambient loop plays. The fish, the anemone, the crab, the way characters are picked and the music are all a0s's design.
 
-Nothing in it is a video. The fish and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
+Nothing in it is a video. The fish, the crab and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
 
 <p align="center">
   <img src="docs/screenshot.png" width="820" alt="The fish close to the screen, side on, in front of the anemone">
@@ -44,13 +44,16 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
-- **Fish's lowest.** How far down the fish swims. At 0%, the default, it goes all the way down among the anemone's arms and over the sand, then comes back up. At 100% it keeps near the top of its range, the way it swam in earlier versions. Anything between sets the bottom of its range part of the way up.
+- **Show the fish.** On by default. Turn it off for a reef with just the crab.
+- **Fish's lowest.** How far down the fish swims. At 0%, the default, it goes all the way down among the anemone's arms and over the sand, then comes back up. At 100% it keeps near the top of its range, the way it swam in earlier versions. Anything between sets the bottom of its range part of the way up. It's grayed out while the fish is hidden.
+- **Show the crab.** On by default. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when the fish comes too close.
+- **Crab's legs.** **Outlined** draws them with an outline and a filling, like its claws. **Strokes** draws them as lines that run along each leg.
 
 <p align="center">
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
-The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock and the fish's lowest level all show in it as you change them. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, drawn bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
+The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock, the fish, the crab and its legs all show in it as you change them. It stops drawing while the window is minimized. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, drawn bigger. A short one keeps the reef, since leaving it out wouldn't make the options any bigger.
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
@@ -83,21 +86,23 @@ If Explorer restarts, the wallpaper waits for the new desktop and carries on.
 
 Everything is drawn into a small depth-buffered rasterizer whose pixels are text cells. A 1080p monitor gets a grid of 214 by 60 characters at the usual size.
 
-Characters are picked the way you'd pick them by hand. A filled surface takes a glyph from a light-to-heavy ramp, `-=+#@&%8BQ$` on the fish and `.:;io08` on the anemone. Anything thin, such as a fin ray or the outline of an arm, takes the stroke that runs in its direction (`|`, `/`, `\` or `-`).
+Characters are picked the way you'd pick them by hand. A filled surface takes a glyph from a light-to-heavy ramp, `-=+#@&%8BQ$` on the fish, `:=+x#%@` on the crab and `.:;io08` on the anemone. Anything thin, such as a fin ray or the outline of an arm, takes the stroke that runs in its direction (`|`, `/`, `\` or `-`).
 
 | File | What's in it |
 | --- | --- |
 | `src/cellbuffer.rs` | The rasterizer. It fills triangles, draws strokes and finds the rim of each shape. |
 | `src/fish.rs` | The clownfish. Where it wants to go, how each tail beat pushes it, the bending body, the face and the fins, which are drawn as single rays. |
-| `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the fish's way and slowly eases back. |
-| `src/scene.rs` | Light shafts, sand, drifting specks, bubbles and sea fans, plus the step that turns shaded cells into characters. |
+| `src/crab.rs` | The crab. Its errands, the legs that step one at a time and the claws that dig, pick and snap. |
+| `src/seabed.rs` | The sea floor: low dunes, the rise the anemone sits on and the dents the crab leaves, which fill in again. |
+| `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the way of the fish and the crab and slowly eases back. |
+| `src/scene.rs` | Light shafts, the sand, drifting specks and silt, bubbles and sea fans, plus the step that turns shaded cells into characters. |
 | `src/gpu.rs`, `src/shader.hlsl` | One full-screen Direct3D 11 pass that looks each pixel up in a DirectWrite glyph atlas (`src/atlas.rs`) and adds a soft glow. A phosphor color is applied there too. |
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
 | `src/wallpaper.rs` | The live wallpaper. It finds the window behind the desktop icons, runs the tray icon and Start with Windows, and notices covered monitors. |
 | `src/config.rs` | The settings window. |
 | `src/preview.rs` | The live reef in the settings window, in a child window with its own swap chain. |
 
-A frame of the simulation takes about 1 ms of CPU. At the 50% character size there are up to four times as many cells, and it takes about 2.5 ms.
+A frame of the simulation takes about 1.5 ms of CPU. At the 50% character size there are up to four times as many cells, and it takes about 3 ms.
 
 ## The music
 
@@ -121,7 +126,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
-| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150` and `--lowest 0.5` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
+| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--no-crab` and `--strokes` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 

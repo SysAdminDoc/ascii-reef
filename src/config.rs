@@ -1,7 +1,7 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
-//! the options sheet in Settings.swift: its three options plus the
-//! wallpaper's music and Pause on battery, the frame rate, the colors and the
-//! character size, saved as soon as they change, and a Done button.
+//! the options sheet in Settings.swift: its options plus the wallpaper's
+//! music and Pause on battery, the frame rate, the colors and the character
+//! size, saved as soon as they change, and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
@@ -50,7 +50,7 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 11] = [
+const ROWS: [Item; 14] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -61,7 +61,10 @@ const ROWS: [Item; 11] = [
     Item::Rate,
     Item::Colors,
     Item::Size,
+    Item::Fish,
     Item::Lowest,
+    Item::Crab,
+    Item::Legs,
 ];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 /// The live scene goes beside the options, in a box this wide at most and
@@ -255,11 +258,14 @@ enum Item {
     Rate,
     Colors,
     Size,
+    Fish,
     Lowest,
+    Crab,
+    Legs,
     Done,
 }
 
-const ORDER: [Item; 12] = [
+const ORDER: [Item; 15] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -270,7 +276,10 @@ const ORDER: [Item; 12] = [
     Item::Rate,
     Item::Colors,
     Item::Size,
+    Item::Fish,
     Item::Lowest,
+    Item::Crab,
+    Item::Legs,
     Item::Done,
 ];
 
@@ -447,6 +456,8 @@ impl Ui {
         match item {
             Item::Volume => self.s.music || self.s.wallpaper_music,
             Item::GiveWay => self.s.wallpaper_music,
+            Item::Lowest => self.s.fish,
+            Item::Legs => self.s.crab,
             _ => true,
         }
     }
@@ -582,6 +593,7 @@ impl Ui {
         match item {
             Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
             Item::Colors => (self.s.theme.index() as usize, Theme::ALL.len()),
+            Item::Legs => (if self.s.outlined_legs { 0 } else { 1 }, 2),
             _ => (0, 0),
         }
     }
@@ -599,6 +611,13 @@ impl Ui {
                 let t = Theme::ALL[i.min(Theme::ALL.len() - 1)];
                 if t != self.s.theme {
                     self.s.theme = t;
+                    self.save();
+                }
+            }
+            Item::Legs => {
+                let outlined = i == 0;
+                if outlined != self.s.outlined_legs {
+                    self.s.outlined_legs = outlined;
                     self.save();
                 }
             }
@@ -641,7 +660,15 @@ impl Ui {
                 self.s.pause_on_battery = !self.s.pause_on_battery;
                 self.save();
             }
-            Item::Rate | Item::Colors => {
+            Item::Fish => {
+                self.s.fish = !self.s.fish;
+                self.save();
+            }
+            Item::Crab => {
+                self.s.crab = !self.s.crab;
+                self.save();
+            }
+            Item::Rate | Item::Colors | Item::Legs => {
                 let (i, n) = self.choice(item);
                 self.choose(item, (i + 1) % n);
             }
@@ -672,7 +699,7 @@ impl Ui {
         let (v, lo, hi) = slider.unwrap_or_default();
         let (small, page) = Ui::steps(item);
         let (chosen, choices) = self.choice(item);
-        let on_choice = choices > 0;
+        let on_choice = choices > 0 && self.enabled(item);
         match vk {
             VK_TAB => {
                 let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -693,7 +720,7 @@ impl Ui {
             VK_SPACE => {
                 self.keys = true;
                 let a = self.activate(self.focus);
-                if matches!(self.focus, Item::Music | Item::WallMusic) {
+                if matches!(self.focus, Item::Music | Item::WallMusic | Item::Fish | Item::Crab) {
                     self.redraw();
                 }
                 return a;
@@ -804,6 +831,8 @@ impl Ui {
             (Item::Status, "Show the status line", self.s.status_line),
             (Item::Clock, "Show the time", self.s.clock),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
+            (Item::Fish, "Show the fish", self.s.fish),
+            (Item::Crab, "Show the crab", self.s.crab),
         ] {
             let r = row(item, self.width);
             let y = mid(&r);
@@ -892,18 +921,31 @@ impl Ui {
         // choices
         let rates: Vec<String> = FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect();
         let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
-        for (item, label, names) in [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes)] {
+        let legs: Vec<String> = ["Outlined", "Strokes"].map(String::from).to_vec();
+        for (item, label, names) in
+            [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes), (Item::Legs, "Crab's legs", &legs)]
+        {
             let r = row(item, self.width);
-            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), p.text);
+            let live = self.enabled(item);
+            text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), if live { p.text } else { p.dim });
             let (chosen, n) = self.choice(item);
             fill(segment(item, 0, 1), 7.0, p.field);
             if p.contrast {
-                stroke(segment(item, 0, 1), 7.0, p.outline, 1.0);
+                stroke(segment(item, 0, 1), 7.0, if live { p.outline } else { p.off }, 1.0);
             }
             for (i, name) in names.iter().enumerate() {
                 let s = segment(item, i, n);
                 let inner = rect(s.left + 3.0, s.top + 3.0, s.right - 3.0, s.bottom - 3.0);
-                let hot = self.hover == Some(item) && self.hover_segment == Some(i);
+                let hot = live && self.hover == Some(item) && self.hover_segment == Some(i);
+                if !live {
+                    // the pick as a gray ring with gray text, which a contrast
+                    // theme's GrayText keeps apart from its window color
+                    if i == chosen {
+                        stroke(inner, 5.0, p.off, 1.5);
+                    }
+                    text(name, &f.choice, s, p.dim);
+                    continue;
+                }
                 if i == chosen {
                     fill(inner, 5.0, if hot { p.accent_hot } else { p.accent });
                 } else if hot {
@@ -1597,9 +1639,14 @@ mod tests {
     fn the_window_fits_the_screen() {
         // plenty of room: full size, with the scene
         assert_eq!(fit((1920, 1032), (16, 39), 96), (true, 1.0));
-        // 1366 by 768 at 150%: the scene still fits, a little smaller
-        let (wide, zoom) = fit((1366, 720), (22, 53), 144);
-        assert!(wide && (LEAST_ZOOM..1.0).contains(&zoom), "{zoom}");
+        // 1366 by 768 at 150%: the scene still fits, smaller
+        let (area, frame, dpi) = ((1366, 720), (22, 53), 144);
+        let (wide, zoom) = fit(area, frame, dpi);
+        assert!(wide && zoom < 1.0, "{zoom}");
+        let k = dpi as f32 / 96.0 * zoom;
+        assert!(WIDE * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
+        // and 1920 by 1080 at 150% gets it all at full size
+        assert_eq!(fit((1920, 1032), (22, 53), 144), (true, 1.0));
         // 1280 by 720 at 150%: the height sets the size with the scene or
         // without it, so the scene stays, and it all fits
         let (area, frame, dpi) = ((1280, 672), (22, 53), 144);

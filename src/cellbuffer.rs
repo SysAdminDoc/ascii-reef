@@ -10,6 +10,12 @@ pub mod mat {
     pub const BODY: u8 = 2;
     /// anemone tentacle
     pub const ARM: u8 = 3;
+    /// crab shell and eyes, shaded later like the fish
+    pub const SHELL: u8 = 4;
+    /// crab legs and claws, outlined like the arms
+    pub const LIMB: u8 = 5;
+    /// the seabed, shaded later from where on it the cell is
+    pub const SAND: u8 = 6;
 }
 
 #[derive(Clone, Copy, Debug, Default)]

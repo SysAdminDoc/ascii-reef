@@ -965,7 +965,7 @@ impl App {
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
             scene.clock = if thumbnail || preview { None } else { clock.clone() };
             scene.fps = v.fps.fps;
-            scene.set_lowest(self.settings.lowest());
+            self.settings.apply(scene);
             move_scene(scene, step, steps);
             scene.render();
             match target.rtv() {

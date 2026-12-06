@@ -2,6 +2,7 @@ import Foundation
 import simd
 
 struct SwimBounds {
+    var seabed: Seabed
     var halfW: Float  // half the width of the view at the anemone's depth
     var top: Float    // height of the top edge of the view there
     var eye: V3       // where the camera is
@@ -14,6 +15,9 @@ struct SwimBounds {
     /// the way up from the lowest it can go to the top of the range. 0 lets
     /// it go all the way down, 1 keeps it at the top.
     var lowest: Float = 0
+    /// The crab, when there is one: the fish rides up over it.
+    var crab: V3?
+    var crabClawsUp = false
 
     /// As high as the fish can be at this depth and still be in view whole.
     func ceiling(_ z: Float) -> Float {
@@ -32,8 +36,12 @@ struct SwimBounds {
     /// As low as the fish goes at a place. Over the anemone that is higher:
     /// the arms get out of its way, the crown they grow from cannot.
     func bed(_ x: Float, _ z: Float) -> Float {
-        let ex = x / home, ez = z / homeZ
-        return yLo + max(0.77 - yLo, 0) * smooth(1.3, 0.5, (ex * ex + ez * ez).squareRoot())
+        var y = yLo + seabed.height(x, z) + max(0.55 - yLo, 0) * smooth(1.3, 0.5, seabed.spread(x, z))
+        if let c = crab {
+            let dx = x - c.x, dz = z - c.z
+            y = max(y, c.y + 0.62 * smooth(0.8, 0.3, (dx * dx + dz * dz).squareRoot()))
+        }
+        return y
     }
 
     /// Bring a point at the top of the range down to a height to swim at,
@@ -129,12 +137,15 @@ final class Fish {
     var pect: Float = 0
     var F = V3(-1, 0, 0), U = V3(0, 1, 0), S = V3(0, 0, -1)
 
-    private enum Leg { case cruise, toRest, resting, approach, gazing }
+    private enum Leg { case cruise, toRest, resting, approach, gazing, visit, peering }
 
     private var target = V3(-0.8, 1.2, 0.3)
+    var mood: String { "\(leg)" }
     private var leg = Leg.cruise
     private var legCount = 0
     private var sinceApproach = 0
+    private var sinceCrab = 0
+    private var crabSide: Float = 1
     private var restLeft: Float = 0
     private var legEffort: Float = 0.6
     private var legTime: Float = 0
@@ -145,12 +156,23 @@ final class Fish {
         legTime = 0
         restLeft = rng.range(3.5, 9)
 
-        if leg == .gazing {
+        if leg == .gazing || leg == .peering {
             // done looking: turn round and go back in among the arms
             let side: Float = pos.x > 0 ? -1 : 1
             target = V3(side * rng.range(0.1, 0.6) * b.home, rng.range(1.1, 1.5), rng.range(0.2, 0.8))
             leg = .cruise
             legEffort = rng.range(0.45, 0.6)
+            return
+        }
+
+        // and now and then it goes to see what the crab is up to
+        sinceCrab += 1
+        if let c = b.crab, sinceCrab > 9 {
+            sinceCrab = -rng.int(8)
+            crabSide = pos.x > c.x ? 1 : -1
+            target = beside(c)
+            leg = .visit
+            legEffort = rng.range(0.4, 0.55)
             return
         }
 
@@ -205,8 +227,14 @@ final class Fish {
         legEffort = rest ? rng.range(0.35, 0.5) : rng.range(0.42, 0.85)
     }
 
+    /// Where to hang to look at the crab: off to one side, nose just over it.
+    private func beside(_ c: V3) -> V3 { V3(c.x + crabSide * 0.8, c.y + 0.62, c.z + 0.2) }
+
     func update(dt: Float, t: Float, rng: inout RNG, bounds b: SwimBounds) {
         legTime += dt
+        if leg == .visit || leg == .peering {
+            if let c = b.crab { target = beside(c) } else { pickTarget(&rng, b) }
+        }
         var to = target - pos
         var dist = simd_length(to)
 
@@ -221,10 +249,25 @@ final class Fish {
                 leg = .gazing
                 restLeft = rng.range(3.5, 6)
             }
+        case .visit:
+            if dist < 0.3 || legTime > 20 {
+                leg = .peering
+                restLeft = rng.range(4, 7)
+            }
+        case .peering:
+            restLeft -= dt
+            if b.crabClawsUp {
+                // claws up: it bolts for the anemone
+                pickTarget(&rng, b)
+                legEffort = 0.85
+                effort = 0.9
+            } else if restLeft <= 0 {
+                pickTarget(&rng, b)
+            }
         case .cruise:
             if dist < 0.34 || legTime > 22 { pickTarget(&rng, b) }
         }
-        let resting = leg == .resting || leg == .gazing
+        let resting = leg == .resting || leg == .gazing || leg == .peering
         to = target - pos
         dist = simd_length(to)
 
@@ -245,6 +288,11 @@ final class Fish {
             let e = b.eye - pos
             wantYaw = atan2(e.z, e.x) + 0.2 * sin(t * 0.8) + 0.06 * sin(t * 1.9)
             wantPitch = -0.05 + 0.05 * sin(t * 0.47)
+            wantEffort = 0.05
+        } else if leg == .peering, let c = b.crab {
+            let e = c - pos
+            wantYaw = atan2(e.z, e.x) + 0.08 * sin(t * 0.9)
+            wantPitch = clampf(atan2(e.y, max((e.x * e.x + e.z * e.z).squareRoot(), 1e-3)), -0.35, 0) * 0.7
             wantEffort = 0.05
         }
 

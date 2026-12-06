@@ -1,10 +1,12 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
 //! The original macOS saver's options and defaults (music, volume, status
-//! line and, since its 1.0.4, the fish's lowest level), plus the frame rate,
+//! line, since its 1.0.4 the fish's lowest level and since its 1.1.0 the
+//! fish, the crab and how its legs are drawn), plus the frame rate,
 //! the colors, the character size, and music, giving way to other sound
 //! and pausing on battery for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
+use ascii_reef::ReefScene;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -41,6 +43,12 @@ pub struct Settings {
     /// how far down the fish swims, in percent of the way from the sand
     /// (0, the default) to the top of its range (100)
     pub fish_lowest: u32,
+    /// the fish and the crab, each on by default
+    pub fish: bool,
+    pub crab: bool,
+    /// the crab's legs drawn outlined and filled like its claws (the
+    /// default), or as strokes along them
+    pub outlined_legs: bool,
 }
 
 /// The character size range, in percent.
@@ -78,6 +86,9 @@ impl Default for Settings {
             char_size: 100,
             pause_on_battery: false,
             fish_lowest: 0,
+            fish: true,
+            crab: true,
+            outlined_legs: true,
         }
     }
 }
@@ -115,7 +126,19 @@ impl Settings {
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
             pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
             fish_lowest: read_dword(w!("FishLowest")).map_or(d.fish_lowest, |v| v.min(100)),
+            fish: read_dword(w!("Fish")).map_or(d.fish, |v| v != 0),
+            crab: read_dword(w!("Crab")).map_or(d.crab, |v| v != 0),
+            outlined_legs: read_dword(w!("OutlinedLegs")).map_or(d.outlined_legs, |v| v != 0),
         }
+    }
+
+    /// What the scene shows: the fish down to its lowest level, the crab
+    /// and its legs.
+    pub fn apply(&self, scene: &mut ReefScene) {
+        scene.set_lowest(self.lowest());
+        scene.show_fish = self.fish;
+        scene.show_crab = self.crab;
+        scene.crab.outlined_legs = self.outlined_legs;
     }
 
     /// The fish's lowest level as the scene wants it, 0.0..=1.0.
@@ -156,6 +179,9 @@ impl Settings {
             (w!("CharSize"), char_size_from(self.char_size)),
             (w!("PauseOnBattery"), self.pause_on_battery as u32),
             (w!("FishLowest"), self.fish_lowest.min(100)),
+            (w!("Fish"), self.fish as u32),
+            (w!("Crab"), self.crab as u32),
+            (w!("OutlinedLegs"), self.outlined_legs as u32),
         ];
         let mut result = Ok(());
         for (name, v) in values {
@@ -222,6 +248,19 @@ mod tests {
         let s = Settings { fish_lowest: 250, ..d };
         assert_eq!(s.lowest(), 1.0);
         assert_eq!(Settings { fish_lowest: 40, ..d }.lowest(), 0.4);
+    }
+
+    #[test]
+    fn the_fish_and_the_crab_show_by_default() {
+        // upstream 1.1.0's defaults
+        let d = Settings::default();
+        assert!(d.fish && d.crab && d.outlined_legs);
+        let mut scene = ReefScene::new(60, 20, 2.0, 7);
+        Settings { fish: false, crab: true, outlined_legs: false, fish_lowest: 40, ..d }.apply(&mut scene);
+        assert!(!scene.show_fish && scene.show_crab && !scene.crab.outlined_legs);
+        assert_eq!(scene.lowest(), 0.4);
+        Settings { fish: true, crab: false, ..d }.apply(&mut scene);
+        assert!(scene.show_fish && !scene.show_crab && scene.crab.outlined_legs);
     }
 
     #[test]
