@@ -814,7 +814,8 @@ impl App {
     fn frame(&mut self, step: f32, steps: u32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
         // the preview box is too small to burn in and too small to spare a cell
-        let shift = if preview { (0, 0) } else { burn_in_shift(self.started.elapsed().as_secs_f64(), self.shift_every) };
+        let shift =
+            if preview { (0, 0) } else { burn_in_shift(self.started.elapsed().as_secs_f64(), self.shift_every) };
         if shift != self.shift {
             self.shift = shift;
             log::info(format!("picture moved to ({}, {}) cells", shift.0, shift.1));
