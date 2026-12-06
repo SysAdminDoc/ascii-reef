@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Run the wallpaper in EcoQoS
-  Why: The wallpaper runs in the background for hours, and Windows can schedule an EcoQoS process on efficient cores at lower clock speeds.
-  Evidence: Microsoft's Quality of Service page and `SetProcessInformation` (`ProcessPowerThrottling` with `PROCESS_POWER_THROTTLING_EXECUTION_SPEED`). The same page says the system treats a process playing audio as high QoS, so wallpaper music still gets full speed.
-  Touches: `/wallpaper` startup in `src/saver.rs` or `src/wallpaper.rs` (not `/s`).
-  Acceptance: `GetProcessInformation` reads the flag back and the log records it. Over a 10 minute run the wallpaper's frame count stays within 1% of the target rate on AC and on battery.
-  Complexity: S
-
 - [ ] P2 — Add a "pause on battery" choice for the wallpaper
   Why: On battery the wallpaper still draws 15 frames a second all day, and Lively users asked for a full stop on battery.
   Evidence: `frame_rate` in `src/saver.rs:262` caps battery at 15 fps but never pauses. Lively's Performance wiki offers pause on battery. Lively #2998.

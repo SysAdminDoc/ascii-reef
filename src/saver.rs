@@ -31,7 +31,9 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_SESSION_DISPLAY_STATUS};
 use windows::Win32::System::Threading::{
-    CreateMutexW, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    CreateMutexW, CreateWaitableTimerExW, GetCurrentProcess, GetProcessInformation, ProcessPowerThrottling,
+    SetProcessInformation, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::HiDpi::{
@@ -310,6 +312,28 @@ fn on_battery_now() -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
     // 0 offline, 1 online, 255 unknown
     unsafe { GetSystemPowerStatus(&mut s) }.is_ok() && s.ACLineStatus == 0
+}
+
+/// Puts this process in EcoQoS: Windows runs it on efficient cores at an
+/// efficient clock speed. For the live wallpaper, which runs behind
+/// everything else for hours. Windows treats a process playing audio as high
+/// QoS anyway, so the music keeps full speed. Says whether it reads back on.
+fn eco_qos() -> Result<bool> {
+    let size = std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
+    let bit = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    let on = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: bit,
+        StateMask: bit,
+    };
+    let mut back =
+        PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+    unsafe {
+        let me = GetCurrentProcess();
+        SetProcessInformation(me, ProcessPowerThrottling, &on as *const _ as *const _, size)?;
+        GetProcessInformation(me, ProcessPowerThrottling, &mut back as *mut _ as *mut _, size)?;
+    }
+    Ok(back.ControlMask & bit != 0 && back.StateMask & bit != 0)
 }
 
 /// Frame times on a fixed grid of 1/fps seconds. A frame moves the scene by
@@ -902,6 +926,14 @@ pub fn run(mode: Mode) -> i32 {
         // keep the handle open for the life of the process
         std::mem::forget(m);
     }
+    // the wallpaper only; a screen saver has the screen to itself
+    if wallpaper {
+        match eco_qos() {
+            Ok(true) => log::info("EcoQoS on"),
+            Ok(false) => log::warn("EcoQoS was set but reads back off"),
+            Err(e) => log::warn(format!("no EcoQoS: {e}")),
+        }
+    }
     if let Mode::Preview(parent) = mode {
         if !unsafe { IsWindow(Some(parent)) }.as_bool() {
             log::warn(format!("preview window {parent:?} does not exist"));
@@ -1132,6 +1164,12 @@ mod tests {
         for (setting, preview) in [(30, false), (60, false), (60, true)] {
             assert_eq!(frame_rate(setting, preview, true), 15);
         }
+    }
+
+    #[test]
+    fn eco_qos_reads_back_on() {
+        // sets it on the test process, which is harmless
+        assert!(eco_qos().unwrap());
     }
 
     #[test]
