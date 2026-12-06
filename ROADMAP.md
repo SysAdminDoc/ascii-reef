@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — Optional clock on the screen saver
-  Why: Both other aquarium savers looked at here offer a clock, and a screen saver is often on a screen people glance at for the time.
-  Evidence: xplus2/asciiquarium-underthec (`--time 24|12`). SereneScreen Marine Aquarium's clock.
-  Touches: `src/settings.rs`, `src/config.rs`, `src/saver.rs` (draw the time into the grid like the status line, 12 or 24 hour from the user's locale), README.
-  Acceptance: with the clock on, the time shows in the user's own 12 or 24 hour format, updates every minute and moves with the OLED shift. It's off by default.
-  Complexity: M
-
 - [ ] P3 — Live scene in the Settings window
   Why: Upstream 1.2.0's options window shows the scene live, so colors and character size can be judged before closing. Here they show only after Done.
   Evidence: a0s/ascii-reef v1.2.0 release notes.

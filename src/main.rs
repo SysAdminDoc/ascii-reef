@@ -9,6 +9,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod clock;
 mod config;
 mod log;
 mod music;

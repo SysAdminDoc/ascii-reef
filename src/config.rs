@@ -45,12 +45,13 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 10] = [
+const ROWS: [Item; 11] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
     Item::Volume,
     Item::Status,
+    Item::Clock,
     Item::Battery,
     Item::Rate,
     Item::Colors,
@@ -232,6 +233,7 @@ enum Item {
     GiveWay,
     Volume,
     Status,
+    Clock,
     Battery,
     Rate,
     Colors,
@@ -240,12 +242,13 @@ enum Item {
     Done,
 }
 
-const ORDER: [Item; 11] = [
+const ORDER: [Item; 12] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
     Item::Volume,
     Item::Status,
+    Item::Clock,
     Item::Battery,
     Item::Rate,
     Item::Colors,
@@ -572,6 +575,10 @@ impl Ui {
                 self.s.status_line = !self.s.status_line;
                 self.save();
             }
+            Item::Clock => {
+                self.s.clock = !self.s.clock;
+                self.save();
+            }
             Item::Battery => {
                 self.s.pause_on_battery = !self.s.pause_on_battery;
                 self.save();
@@ -737,6 +744,7 @@ impl Ui {
             (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
             (Item::GiveWay, "Quiet while other apps play sound", self.s.wallpaper_music_gives_way),
             (Item::Status, "Show the status line", self.s.status_line),
+            (Item::Clock, "Show the time", self.s.clock),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
         ] {
             let r = row(item);

@@ -28,6 +28,8 @@ pub struct Settings {
     pub volume: u32,
     /// the status line in the top left corner
     pub status_line: bool,
+    /// the time in the top right corner; off by default
+    pub clock: bool,
     /// frames per second, one of FRAME_RATES
     pub frame_rate: u32,
     pub theme: Theme,
@@ -70,6 +72,7 @@ impl Default for Settings {
             wallpaper_music_gives_way: true,
             volume: 60,
             status_line: true,
+            clock: false,
             frame_rate: 30,
             theme: Theme::Reef,
             char_size: 100,
@@ -106,6 +109,7 @@ impl Settings {
                 .map_or(d.wallpaper_music_gives_way, |v| v != 0),
             volume: read_dword(w!("Volume")).map_or(d.volume, |v| v.min(100)),
             status_line: read_dword(w!("StatusLine")).map_or(d.status_line, |v| v != 0),
+            clock: read_dword(w!("Clock")).map_or(d.clock, |v| v != 0),
             frame_rate: read_dword(w!("FrameRate")).map_or(d.frame_rate, frame_rate_from),
             theme: read_dword(w!("Theme")).map_or(d.theme, Theme::from_index),
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
@@ -146,6 +150,7 @@ impl Settings {
             (w!("WallpaperMusicGivesWay"), self.wallpaper_music_gives_way as u32),
             (w!("Volume"), self.volume.min(100)),
             (w!("StatusLine"), self.status_line as u32),
+            (w!("Clock"), self.clock as u32),
             (w!("FrameRate"), frame_rate_from(self.frame_rate)),
             (w!("Theme"), self.theme.index()),
             (w!("CharSize"), char_size_from(self.char_size)),

@@ -43,6 +43,8 @@ pub struct ReefScene {
     pub char_count: usize,
     /// frames shown a second, for the status line (0: not known yet)
     pub fps: f32,
+    /// the time, drawn top right (None: no clock)
+    pub clock: Option<String>,
 
     /// rgb + glyph index (0 = nothing, otherwise ASCII code - 32), one per cell
     pub cells: Vec<u8>,
@@ -170,6 +172,7 @@ impl ReefScene {
             anemone,
             char_count: 0,
             fps: 0.0,
+            clock: None,
             cells: vec![0; n * 4],
             glow: vec![0; n * 4],
             rng,
@@ -278,6 +281,7 @@ impl ReefScene {
         if self.show_hud {
             self.draw_hud();
         }
+        self.draw_clock();
         self.pack();
     }
 
@@ -487,6 +491,27 @@ impl ReefScene {
         }
     }
 
+    /// The clock, right-aligned on the status line's row with the same
+    /// margin, or a row lower where the status line would run into it.
+    fn draw_clock(&mut self) {
+        let Some(text) = self.clock.clone() else { return };
+        if !(self.rows > 24 && self.cols > 60) {
+            return;
+        }
+        let end = self.cols - 4;
+        let Some(start) = end.checked_sub(text.len()).filter(|&s| s >= 4) else { return };
+        let hud_end = if self.show_hud { 4 + self.hud_text().len() } else { 0 };
+        let row = if hud_end + 3 > start { 3 } else { 2 };
+        let tint = v3(0.50, 0.55, 0.63);
+        // with a blank cell either side, so a light ray never runs into the time
+        let padded = std::iter::once(32).chain(text.bytes()).chain(std::iter::once(32));
+        for (col, b) in (start - 1..=end).zip(padded) {
+            let i = row * self.cols + col;
+            self.buf.glyph[i] = if b == 32 { 0 } else { b };
+            self.buf.color[i] = tint;
+        }
+    }
+
     fn pack(&mut self) {
         let n = self.cols * self.rows;
         for i in 0..n {
@@ -636,6 +661,49 @@ mod tests {
         s.show_hud = false;
         s.render();
         assert!(!s.text().contains("tail"));
+    }
+
+    #[test]
+    fn the_clock_sits_top_right_only_when_asked() {
+        let mut s = ReefScene::new(190, 62, 2.0, 1);
+        s.render();
+        let plain: Vec<String> = s.text().lines().map(String::from).collect();
+        s.clock = Some("9:41 PM".into());
+        s.render();
+        let rows: Vec<String> = s.text().lines().map(String::from).collect();
+        // on the status line's row, 4 columns in from the right like the
+        // status line from the left, and nothing else changes
+        assert!(rows[2].starts_with("    tail ") && rows[2].ends_with("9:41 PM    "), "{:?}", rows[2]);
+        for (r, (a, b)) in plain.iter().zip(&rows).enumerate() {
+            if r != 2 {
+                assert_eq!(a, b, "row {r}");
+            }
+        }
+        // without the status line it keeps its place
+        s.show_hud = false;
+        s.render();
+        let row = s.text().lines().nth(2).unwrap().to_string();
+        assert!(row.ends_with("9:41 PM    ") && !row.contains("tail"), "{row:?}");
+        // a blank cell either side of it, whatever the scene draws there
+        let cols = s.cols;
+        s.buf.glyph[2 * cols..3 * cols].fill(b'/');
+        s.draw_clock();
+        let row: String =
+            s.buf.glyph[2 * cols..3 * cols].iter().map(|&g| if g == 0 { ' ' } else { g as char }).collect();
+        assert!(row.ends_with("/ 9:41 PM ///") && row.starts_with("////"), "{row:?}");
+        // where the status line would run into it, it drops a row
+        // (62 columns: the status line with its frame rate ends at 49 or 50)
+        let mut s = ReefScene::new(62, 30, 2.0, 1);
+        s.fps = 30.0;
+        s.clock = Some("12:59 AM".into());
+        s.render();
+        let rows: Vec<String> = s.text().lines().map(String::from).collect();
+        assert!(rows[3].ends_with("12:59 AM    ") && !rows[2].contains("AM"), "{:?} {:?}", rows[2], rows[3]);
+        // too small for it, like the status line
+        let mut s = ReefScene::new(40, 14, 2.0, 1);
+        s.clock = Some("9:41 PM".into());
+        s.render();
+        assert!(!s.text().contains("9:41"));
     }
 
     #[test]

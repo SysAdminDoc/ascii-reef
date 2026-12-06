@@ -39,6 +39,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Quiet while other apps play sound.** On by default, and grayed out while **Play music on the wallpaper** is off. See [Live wallpaper](#live-wallpaper).
 - **Volume.** One level for both. At 0 the music doesn't start at all.
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995   30 fps` readout in the top left corner. The last number is the frame rate you're really getting, so it shows when a PC can't keep up.
+- **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). The preview box leaves it out.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
@@ -46,14 +47,14 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Fish's lowest.** How far down the fish swims. At 0%, the default, it goes all the way down among the anemone's arms and over the sand, then comes back up. At 100% it keeps near the top of its range, the way it swam in earlier versions. Anything between sets the bottom of its range part of the way up.
 
 <p align="center">
-  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
+  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
 On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. Windows 11's Energy Saver does the same while it's on, plugged in or not. The live wallpaper can also stop drawing altogether at those times (see below). The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power. With `0`, ASCII Reef runs as if it were always plugged in: your frame rate and music stay as set on battery and under Energy Saver, and the wallpaper never pauses for them.
 
-Every two minutes the whole picture, status line included, moves one character up, down or sideways, slowly going round a small square. Each run starts at a random place on it, and time with the displays off or the wallpaper paused doesn't count. Nothing then sits on the same pixels for hours, which is what leaves a lasting mark on an OLED screen. The preview box stays still.
+Every two minutes the whole picture, status line and clock included, moves one character up, down or sideways, slowly going round a small square. Each run starts at a random place on it, and time with the displays off or the wallpaper paused doesn't count. Nothing then sits on the same pixels for hours, which is what leaves a lasting mark on an OLED screen. The preview box stays still.
 
 ## Live wallpaper
 

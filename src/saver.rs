@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
 use ascii_reef::ReefScene;
 
+use crate::clock::TimeFormat;
 use crate::log;
 use crate::music::Music;
 use crate::othersound::OtherSound;
@@ -530,6 +531,8 @@ struct App {
     wall: Option<Wallpaper>,
     /// wallpaper: listens for other apps' sound while its music may play
     others: Option<OtherSound>,
+    /// the clock's text and when it was read
+    clock: Option<(String, Instant)>,
     /// seconds of scene drawn so far, for the slow shift that spares OLED
     /// panels: time paused, covered or with the displays off doesn't count
     drawn: f64,
@@ -854,6 +857,24 @@ impl App {
         }
     }
 
+    /// The clock's text with the clock on, read again once a second, the
+    /// format with it, so a change in Region settings shows up.
+    fn clock_text(&mut self) -> Option<String> {
+        if !self.settings.clock {
+            self.clock = None;
+            return None;
+        }
+        let now = Instant::now();
+        if self.clock.as_ref().is_none_or(|(_, at)| now.duration_since(*at) >= Duration::from_secs(1)) {
+            let text = TimeFormat::load().now();
+            if self.clock.as_ref().is_none_or(|(old, _)| *old != text) {
+                log::info(format!("clock shows {text}"));
+            }
+            self.clock = Some((text, now));
+        }
+        self.clock.as_ref().map(|(t, _)| t.clone())
+    }
+
     /// One frame on every window, the scene moved `steps` times by `step`
     /// seconds. False when the GPU went away.
     fn frame(&mut self, step: f32, steps: u32) -> bool {
@@ -865,6 +886,7 @@ impl App {
             log::info(format!("picture {how} ({}, {}) cells", shift.0, shift.1));
             self.shift = Some(shift);
         }
+        let clock = self.clock_text();
         let mut drew = false;
         for v in &mut self.views {
             if v.covered {
@@ -924,6 +946,7 @@ impl App {
             // the status line needs room; never in the preview box
             let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
+            scene.clock = if thumbnail || preview { None } else { clock.clone() };
             scene.fps = v.fps.fps;
             scene.set_lowest(self.settings.lowest());
             move_scene(scene, step, steps);
@@ -1140,6 +1163,7 @@ pub fn run(mode: Mode) -> i32 {
         seeds: 0,
         wall: None,
         others: None,
+        clock: None,
         drawn: 0.0,
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
