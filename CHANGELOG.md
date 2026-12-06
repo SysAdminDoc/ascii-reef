@@ -11,6 +11,8 @@
 - The live wallpaper asks Windows to run it in EcoQoS, the low-power mode meant for background work. Windows can then keep it on the processor's efficient cores at an efficient clock speed for as long as it runs. The frame rate doesn't change, and the screen saver keeps full speed.
 - **Pause the wallpaper on battery**, a new option in Settings and in the wallpaper's tray menu (**Pause on battery**). With it on, the wallpaper stops drawing while the PC runs on battery or Energy Saver is on, and picks up again within a second of plugging in. It's off by default, so the wallpaper keeps drawing at 15 frames per second on battery as before. `ASCIIREEF_BATTERY=0` turns it off along with the rest of battery saving.
 - Every step of the **Character size** slider now changes the picture. It stops only at sizes that give a different number of characters on the monitor Settings opens on, so the arrow keys never land on a size that looks the same as the last one. Before, the lowest steps on a small screen all drew the same grid. A size saved by an earlier version still draws exactly as it did.
+- The fish starts somewhere new each time, and in a different place on each monitor. It used to begin at the same spot beside the anemone. This follows ASCII Reef 1.3.0 for macOS by a0s.
+- The status line ends with the frame rate you're really getting, measured every half second, such as `30 fps`. It shows when a PC can't keep up with the rate you picked.
 
 ## v1.1.0 - 2026-12-03
 

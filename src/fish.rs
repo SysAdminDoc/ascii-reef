@@ -201,6 +201,28 @@ impl Fish {
         }
     }
 
+    /// Put anywhere in its open water, heading one way or the other, part
+    /// way into whatever it does next. After upstream 1.3.0's `scatter`, on
+    /// this version's swim bounds (the open water leg's range).
+    pub fn scatter(&mut self, rng: &mut Rng, b: &SwimBounds) {
+        let somewhere = |rng: &mut Rng| {
+            let x = rng.range(-b.half_w, b.half_w);
+            let y = rng.range(b.y_lo + 0.35, b.top);
+            let z = rng.range(b.z_lo, b.z_hi);
+            b.fit(v3(x, y, z), 0.9)
+        };
+        self.pos = somewhere(rng);
+        self.target = somewhere(rng);
+        let ahead = if self.target.x > self.pos.x { 0.0 } else { PI };
+        self.yaw = wrap_angle(ahead + rng.range(-0.5, 0.5));
+        self.f = v3(self.yaw.cos(), 0.0, self.yaw.sin());
+        self.s = cross(self.f, self.u);
+        self.phase = rng.range(0.0, TAU);
+        // the look through the glass is not always the first thing it does
+        self.leg_count = rng.int(2) as i32;
+        self.since_approach = rng.int(5) as i32;
+    }
+
     fn pick_target(&mut self, rng: &mut Rng, b: &SwimBounds) {
         self.leg_count += 1;
         self.since_approach += 1;

@@ -41,6 +41,8 @@ pub struct ReefScene {
     pub fish: Fish,
     pub anemone: Anemone,
     pub char_count: usize,
+    /// frames shown a second, for the status line (0: not known yet)
+    pub fps: f32,
 
     /// rgb + glyph index (0 = nothing, otherwise ASCII code - 32), one per cell
     pub cells: Vec<u8>,
@@ -61,7 +63,20 @@ pub struct ReefScene {
 }
 
 impl ReefScene {
+    /// The scene for a seed, with the fish at the one place it always
+    /// starts (what the parity test checks against the Swift original).
     pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
+        ReefScene::build(cols, rows, cell_aspect, seed, false)
+    }
+
+    /// The same scene, but the fish starts anywhere it might swim. It
+    /// throws dice of its own for that, so the anemone, the sea fans and the
+    /// snow are the ones `new` makes for the seed.
+    pub fn scattered(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
+        ReefScene::build(cols, rows, cell_aspect, seed, true)
+    }
+
+    fn build(cols: usize, rows: usize, cell_aspect: f32, seed: u64, scattered: bool) -> ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
@@ -132,6 +147,7 @@ impl ReefScene {
             fish: Fish::new(),
             anemone,
             char_count: 0,
+            fps: 0.0,
             cells: vec![0; n * 4],
             glow: vec![0; n * 4],
             rng,
@@ -147,6 +163,11 @@ impl ReefScene {
             glow_b: vec![V3::ZERO; n],
         };
         scene.fish.pos = v3(rx * 0.9, 1.5, 0.6);
+        if scattered {
+            let mut dice = Rng::new(seed ^ 0x05CA_77E2);
+            let b = scene.bounds;
+            scene.fish.scatter(&mut dice, &b);
+        }
         // let the arms settle before the first frame
         for _ in 0..90 {
             scene.tick(1.0 / 60.0);
@@ -410,9 +431,17 @@ impl ReefScene {
         self.char_count = n;
     }
 
-    /// The status line, `tail 1.3 Hz   speed 0.46   chars 3995`.
+    /// The status line, `tail 1.3 Hz   speed 0.46   chars 3995   30 fps`
+    /// (the frame rate once `fps` is known).
     pub fn hud_text(&self) -> String {
-        format!("tail {:.1} Hz   speed {:.2}   chars {}", self.fish.hz as f64, self.fish.speed as f64, self.char_count)
+        let mut text = format!(
+            "tail {:.1} Hz   speed {:.2}   chars {}",
+            self.fish.hz as f64, self.fish.speed as f64, self.char_count
+        );
+        if self.fps > 0.0 {
+            text += &format!("   {:.0} fps", self.fps as f64);
+        }
+        text
     }
 
     fn draw_hud(&mut self) {
@@ -600,5 +629,55 @@ mod tests {
         let f = &s.fish;
         assert!(f.pos.x.is_finite() && f.pos.y.is_finite() && f.pos.z.is_finite());
         assert!(s.char_count > 500);
+    }
+
+    #[test]
+    fn a_scattered_fish_starts_somewhere_new_for_each_seed() {
+        // seeds like the saver's (random, 1 to 2^63 - 1); `Rng::new` folds
+        // some pairs of small neighbors together (its `| 1`), as Swift's does
+        let seeds =
+            [6_168_680_868_707_000_123, 507_432_205_954_554_353, 3_141_592_653_589_793, 2_718_281_828_459, 77_777, 42];
+        let starts: Vec<V3> = seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed).fish.pos).collect();
+        for (i, a) in starts.iter().enumerate() {
+            for b in &starts[i + 1..] {
+                assert!(length(*a - *b) > 0.05, "{a:?} and {b:?}");
+            }
+        }
+        // the same seed puts it in the same place
+        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3]).fish.pos, starts[3]);
+        // and `new` keeps the one start the parity test checks
+        assert_eq!(ReefScene::new(190, 62, 2.0, 1).fish.pos, ReefScene::new(190, 62, 2.0, 2).fish.pos);
+        assert!(length(ReefScene::new(190, 62, 2.0, 1).fish.pos - starts[0]) > 0.05);
+    }
+
+    #[test]
+    fn a_scattered_scene_is_the_same_reef_and_the_fish_stays_in_view() {
+        for seed in 1..=20 {
+            for (c, r) in [(190, 62), (60, 190), (120, 40)] {
+                let a = ReefScene::new(c, r, 2.0, seed);
+                let mut b = ReefScene::scattered(c, r, 2.0, seed);
+                assert!(a.snow.iter().zip(&b.snow).all(|(x, y)| x.p == y.p), "seed {seed}");
+                assert_eq!(a.corals.len(), b.corals.len());
+                // where it's put is a place the whole fish is in view
+                let mut f = Fish::new();
+                f.scatter(&mut Rng::new(seed), &b.bounds);
+                assert_eq!(b.bounds.fit(f.pos, 0.9), f.pos, "seed {seed} {c}x{r}");
+                assert!(f.pos.z >= b.bounds.z_lo && f.pos.z <= b.bounds.z_hi);
+                for _ in 0..(30 * 60) {
+                    b.advance(1.0 / 30.0);
+                }
+                let q = b.fish.pos;
+                assert!(q.x.is_finite() && q.y.is_finite() && q.z.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_line_shows_the_frame_rate_once_known() {
+        let mut s = ReefScene::new(190, 62, 2.0, 7);
+        assert!(!s.hud_text().contains("fps"));
+        s.fps = 29.6;
+        let text = s.hud_text();
+        assert!(text.starts_with("tail ") && text.ends_with(&format!("chars {}   30 fps", s.char_count)), "{text}");
     }
 }

@@ -366,6 +366,36 @@ fn eco_qos() -> Result<Option<bool>> {
     Ok(Some(back.ControlMask & bit != 0 && back.StateMask & bit != 0))
 }
 
+/// Frames shown a second over the last half second or so, for the status
+/// line: 0 until that's known. A gap of more than 3 s (a covered or paused
+/// wallpaper) starts the count over. Upstream 1.3.0 measures it this way.
+#[derive(Default)]
+struct FpsMeter {
+    fps: f32,
+    shown: u32,
+    since: Option<Instant>,
+}
+
+impl FpsMeter {
+    fn shown(&mut self, now: Instant) {
+        self.shown += 1;
+        let gap = self.since.map(|t| now.saturating_duration_since(t).as_secs_f64());
+        match gap {
+            Some(d) if d <= 3.0 => {
+                if d >= 0.5 {
+                    self.fps = (self.shown as f64 / d) as f32;
+                    self.since = Some(now);
+                    self.shown = 0;
+                }
+            }
+            _ => {
+                self.since = Some(now);
+                self.shown = 0;
+            }
+        }
+    }
+}
+
 /// Frame times on a fixed grid of 1/fps seconds. A frame moves the scene by
 /// the grid slots that passed since the last one, counted to the nearest
 /// slot: exactly one on a frame that's on time, timer jitter or not, so the
@@ -425,6 +455,7 @@ struct View {
     grid: Grid,
     scene: Option<ReefScene>,
     frames: u64,
+    fps: FpsMeter,
     /// the monitor's DPI when the window can't tell (0: ask the window)
     dpi: u32,
     /// the monitor, in screen coordinates (wallpaper)
@@ -441,6 +472,7 @@ impl View {
             grid: Grid::new(),
             scene: None,
             frames: 0,
+            fps: FpsMeter::default(),
             dpi: 0,
             screen: RECT::default(),
             covered: false,
@@ -801,16 +833,20 @@ impl App {
             if resized || stale {
                 self.seeds += 1;
                 let seed = random_seed(self.seeds);
-                v.scene = Some(ReefScene::new(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed));
+                // the fish starts somewhere new on every monitor and every start
+                let scene = ReefScene::scattered(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed);
+                let at = scene.fish.pos;
                 log::info(format!(
-                    "scene {}x{} cells of {}x{} px ({}), seed {seed}",
-                    v.grid.cols, v.grid.rows, v.grid.cell_w, v.grid.cell_h, v.grid.font
+                    "scene {}x{} cells of {}x{} px ({}), seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
+                    v.grid.cols, v.grid.rows, v.grid.cell_w, v.grid.cell_h, v.grid.font, at.x, at.y, at.z
                 ));
+                v.scene = Some(scene);
             }
             let (Some(scene), Some(target)) = (&mut v.scene, &v.target) else { continue };
             // the status line needs room; never in the preview box
             let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
+            scene.fps = v.fps.fps;
             move_scene(scene, step, steps);
             scene.render();
             match target.rtv() {
@@ -824,6 +860,7 @@ impl App {
                 return false;
             }
             v.frames += 1;
+            v.fps.shown(Instant::now());
         }
         true
     }
@@ -1206,6 +1243,27 @@ mod tests {
     fn eco_qos_reads_back_on() {
         // sets it on the test process, which is harmless
         assert_eq!(eco_qos().unwrap(), Some(true));
+    }
+
+    #[test]
+    fn the_fps_meter_counts_frames_over_half_a_second() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut m = FpsMeter::default();
+        // the first frame only starts the count; 15 more in half a second is 30 fps
+        for k in 0..15 {
+            m.shown(at(k as f64 / 30.0));
+            assert_eq!(m.fps, 0.0, "not known before half a second");
+        }
+        m.shown(at(0.5));
+        assert!((m.fps - 30.0).abs() < 0.01, "{}", m.fps);
+        // after a gap of 4 s it starts over and keeps the last reading meanwhile
+        m.shown(at(4.5));
+        assert!((m.fps - 30.0).abs() < 0.01, "{}", m.fps);
+        for k in 1..=8 {
+            m.shown(at(4.5 + k as f64 / 15.0));
+        }
+        assert!((m.fps - 15.0).abs() < 0.01, "{}", m.fps);
     }
 
     #[test]

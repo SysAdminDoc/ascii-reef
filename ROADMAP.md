@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Random start positions and fps in the status line
-  Why: The fish starts at the same spot every time, and the status line has no frame rate to check performance with. Upstream 1.3.0 added both.
-  Evidence: `src/fish.rs` starts at `pos: v3(0.9, 1.35, 0.35)`. a0s/ascii-reef v1.3.0 release notes.
-  Touches: `src/fish.rs` and `src/scene.rs` (start from the scene's seed), the status text in `src/saver.rs`, `parity/swift` refreshed from upstream.
-  Acceptance: two monitors, and two starts in a row, show the fish in different places. The status line shows the measured fps. `parity/run.ps1` still passes for a fixed seed.
-  Complexity: S
-
 - [ ] P2 — Shift the scene and the status line slowly to spare OLED panels
   Why: The anemone, the seabed and the status line sit on the same pixels for hours, and static high-contrast content is what burns in on OLED.
   Evidence: ASUS's OLED care FAQ. Aerial #124 (moving text for OLED). Burn-in comments on upstream's announcement thread. The status line is fixed in the top left corner (README).
