@@ -118,7 +118,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 
-Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub. The parity check needs Swift, so it only runs locally.
+Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub, and builds once more with the oldest Rust it supports (`rust-version` in `Cargo.toml`, 1.85 now). The parity check needs Swift, so it only runs locally.
 
 ## If something goes wrong
 

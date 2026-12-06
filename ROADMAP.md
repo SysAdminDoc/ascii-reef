@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — Build at the minimum Rust version in CI
-  Why: `Cargo.toml` promises Rust 1.85 (1.87 after the screen reader item), but CI only builds on stable, so a newer API can slip in without anyone noticing.
-  Evidence: `.github/workflows/ci.yml`, `rust-version` in `Cargo.toml`.
-  Touches: `.github/workflows/ci.yml` (one `cargo check --all-targets` job on the `rust-version` toolchain).
-  Acceptance: the job goes red when code uses an API newer than `rust-version` and is green on main.
-  Complexity: S
-
 - [ ] P3 — List ASCII Reef in awesome-windows and awesome-free-apps
   Why: Most visits so far came from one Reddit thread, and neither list mentions ASCII Reef.
   Evidence: 0PandaDEV/awesome-windows (3,256 stars) and Axorax/awesome-free-apps (8,153 stars) have no entry for it. Repo traffic for the 14 days to 2026-12-05: 29 of 103 views came from reddit.com.
