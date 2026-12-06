@@ -45,9 +45,18 @@ pub const PAIR_MAX: Duration = Duration::from_millis(1500);
 const REFRESH: Duration = Duration::from_secs(60);
 
 /// Whether a session makes the music give way: playing, loud enough, not
-/// Windows' system sounds and not ASCII Reef.
-pub fn counts(active: bool, peak: f32, system: bool, ascii_reef: bool) -> bool {
-    active && peak >= LOUD && !system && !ascii_reef
+/// Windows' system sounds and not one to leave out (ASCII Reef, a mixer).
+pub fn counts(active: bool, peak: f32, system: bool, left_out: bool) -> bool {
+    active && peak >= LOUD && !system && !left_out
+}
+
+/// Whether a program file is a mixer app that plays everything back out of
+/// a real device, our music included: Voicemeeter (every edition),
+/// SteelSeries Sonar and Elgato Wave Link. Counting one would have the
+/// music give way to itself.
+pub fn is_mixer(path: &Path) -> bool {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    ["voicemeeter", "steelseriessonar", "wavelink"].iter().any(|m| stem.starts_with(m))
 }
 
 /// True for `hold` after the last time something was heard.
@@ -82,7 +91,9 @@ impl Gate {
 
     /// One look's result in, whether the music should rest out.
     pub fn step(&mut self, loud: bool, now: Instant) -> bool {
-        let resting = held(self.heard, self.hold, now);
+        // sound heard on the look before and now, with the music resting, keeps
+        // it resting however long the loop stalled between them (the tray menu)
+        let resting = held(self.heard, self.hold, now) || (loud && self.resting && self.last.is_some());
         if self.resting && !resting {
             self.back = Some(now);
         }
@@ -133,8 +144,8 @@ pub struct OtherSound {
     refreshed: Option<Instant>,
     gate: Gate,
     own: u32,
-    /// the last failure logged, so a missing device isn't logged every look
-    failure: Option<String>,
+    /// the failures logged so far, so a missing device isn't logged every look
+    noted: Vec<String>,
 }
 
 impl OtherSound {
@@ -145,7 +156,7 @@ impl OtherSound {
             refreshed: None,
             gate: Gate::new(),
             own: std::process::id(),
-            failure: None,
+            noted: Vec::new(),
         }
     }
 
@@ -157,22 +168,23 @@ impl OtherSound {
             self.refreshed = Some(now);
         }
         match self.look() {
-            Ok(heard) => {
-                self.failure = None;
-                self.gate.step(heard, now)
-            }
+            Ok(heard) => self.gate.step(heard, now),
             Err(e) => {
                 // no output device at all is the usual cause; nothing to give
                 // way to, and the next look tries again from the start
-                let why = e.to_string();
-                if self.failure.as_ref() != Some(&why) {
-                    log::info(format!("can't tell what else plays sound: {why}"));
-                    self.failure = Some(why);
-                }
+                self.note(e.to_string());
                 self.devices = None;
                 self.managers.clear();
                 self.gate.resting(now)
             }
+        }
+    }
+
+    /// Logs a failure the first time it's seen.
+    fn note(&mut self, why: String) {
+        if self.noted.len() < 16 && !self.noted.contains(&why) {
+            log::info(format!("can't tell what else plays sound: {why}"));
+            self.noted.push(why);
         }
     }
 
@@ -181,7 +193,7 @@ impl OtherSound {
     /// stay out: a mixer app like Voicemeeter plays the default device's
     /// sound, our music included, back out of one of them. Fails only when
     /// neither can be had.
-    fn managers(&mut self) -> Result<Vec<IAudioSessionManager2>> {
+    fn managers(&mut self) -> Result<Vec<(String, IAudioSessionManager2)>> {
         let devices = match &self.devices {
             Some(d) => d.clone(),
             None => {
@@ -192,18 +204,20 @@ impl OtherSound {
         };
         let mut kept: Vec<(String, IAudioSessionManager2)> = Vec::new();
         let mut failed = None;
-        for role in [eConsole, eCommunications] {
+        for (role, name) in [(eConsole, "sound"), (eCommunications, "calls")] {
             match self.manager(&devices, role) {
                 Ok((id, m)) if !kept.iter().any(|(k, _)| *k == id) => kept.push((id, m)),
                 Ok(_) => {}
-                Err(e) => failed = Some(e),
+                Err(e) => failed = Some((name, e)),
             }
         }
-        if let (true, Some(e)) = (kept.is_empty(), failed) {
-            return Err(e);
+        match failed {
+            Some((_, e)) if kept.is_empty() => return Err(e),
+            Some((name, e)) => self.note(format!("no default device for {name}: {e}")),
+            None => {}
         }
-        self.managers = kept;
-        Ok(self.managers.iter().map(|(_, m)| m.clone()).collect())
+        self.managers = kept.clone();
+        Ok(kept)
     }
 
     /// One default device's ID and session manager, the one kept from an
@@ -224,13 +238,22 @@ impl OtherSound {
     }
 
     fn look(&mut self) -> Result<bool> {
-        for manager in self.managers()? {
+        let mut answered = false;
+        let mut failed = None;
+        for (id, manager) in self.managers()? {
             // a device that stops answering is skipped, and asked for again next look
-            let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else {
-                self.managers.retain(|(_, m)| *m != manager);
-                continue;
+            let listed = unsafe { manager.GetSessionEnumerator() }
+                .and_then(|sessions| unsafe { sessions.GetCount() }.map(|n| (sessions, n)));
+            let (sessions, count) = match listed {
+                Ok(l) => l,
+                Err(e) => {
+                    self.managers.retain(|(k, _)| *k != id);
+                    failed = Some(e);
+                    continue;
+                }
             };
-            for i in 0..unsafe { sessions.GetCount() }.unwrap_or(0) {
+            answered = true;
+            for i in 0..count {
                 let Ok(session) = (unsafe { sessions.GetSession(i) }) else { continue };
                 // the cheap tests first: most sessions are idle or silent
                 if !unsafe { session.GetState() }.is_ok_and(|s| s == AudioSessionStateActive) {
@@ -245,16 +268,24 @@ impl OtherSound {
                 let system = unsafe { control.IsSystemSoundsSession() } == S_OK;
                 let pid = unsafe { control.GetProcessId() }.unwrap_or(0);
                 let file = if pid == 0 || pid == self.own { None } else { program(pid) };
-                let ascii_reef = pid == self.own || file.as_deref().is_some_and(is_ascii_reef);
+                let left_out = pid == self.own || file.as_deref().is_some_and(|f| is_ascii_reef(f) || is_mixer(f));
                 if log::verbose() {
                     log::info(format!("sound from pid {pid} {file:?}, peak {peak:.4}, system {system}"));
                 }
-                if counts(true, peak, system, ascii_reef) {
+                if counts(true, peak, system, left_out) {
                     return Ok(true);
                 }
             }
         }
-        Ok(false)
+        match failed {
+            // nothing answered: the caller logs it and doesn't count it as quiet
+            Some(e) if !answered => Err(e),
+            Some(e) => {
+                self.note(format!("a sound device didn't answer: {e}"));
+                Ok(false)
+            }
+            None => Ok(false),
+        }
     }
 }
 
@@ -324,6 +355,17 @@ mod tests {
         assert!(!g.step(true, t0 + ms(4510)));
         // but sound on the look after that one is a pair again
         assert!(g.step(true, t0 + ms(5010)));
+        // a loop stalled past the hold (the tray menu) with sound still playing
+        // keeps the rest going, and a quiet look after the stall ends it
+        let mut g = Gate::new();
+        assert!(g.step(true, t0));
+        assert!(g.step(true, t0 + ms(500)));
+        assert!(g.step(true, t0 + ms(4500)), "sound on both sides of the stall");
+        assert!(g.step(false, t0 + ms(5000)));
+        assert!(!g.step(false, t0 + ms(8500)));
+        let mut g = Gate::new();
+        assert!(g.step(true, t0));
+        assert!(!g.step(false, t0 + ms(4000)), "no sound after the stall");
         // a failed look doesn't use up a fresh gate's first look
         let mut g = Gate::new();
         assert!(!g.resting(t0));
@@ -365,6 +407,22 @@ mod tests {
         }
         for p in [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Windows\System32\Bubbles.scr", ""] {
             assert!(!is_ascii_reef(Path::new(p)), "{p}");
+        }
+        // mixer apps play our music back out of a real device
+        for p in [
+            r"C:\Program Files (x86)\VB\Voicemeeter\voicemeeter8x64.exe",
+            r"C:\Program Files (x86)\VB\Voicemeeter\voicemeeterpro.exe",
+            r"C:\Program Files\SteelSeries\GG\apps\sonar\SteelSeriesSonar.exe",
+            r"C:\Program Files\Elgato\WaveLink\WaveLink.exe",
+        ] {
+            assert!(is_mixer(Path::new(p)), "{p}");
+        }
+        for p in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
+            "",
+        ] {
+            assert!(!is_mixer(Path::new(p)), "{p}");
         }
         // a process gives its program file
         let me = program(std::process::id()).expect("our own program");
