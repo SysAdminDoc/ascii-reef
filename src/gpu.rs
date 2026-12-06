@@ -338,18 +338,23 @@ pub const SHIFT_EVERY: f64 = 120.0;
 /// two cells wide around where it starts.
 const SHIFT_RING: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
 
-/// Where the picture sits, in whole cells, `secs` into a run: in the middle
-/// for the first `every` seconds, then a cell further round the ring each
-/// `every` seconds. The status line, the anemone's foot and the sea floor
-/// then never stay on the same pixels for long, which is what burns in on
-/// an OLED panel.
-pub fn burn_in_shift(secs: f64, every: f64) -> (i32, i32) {
+/// How many places the walk has: the middle, then the ring.
+pub const SHIFT_PLACES: u64 = SHIFT_RING.len() as u64 + 1;
+
+/// Where the picture sits, in whole cells, after `secs` seconds on screen:
+/// a step along the walk each `every` seconds, starting `start` steps in.
+/// Step 0 is the middle, and the steps after it go round the ring for good.
+/// The status line, the anemone's foot and the sea floor then never stay on
+/// the same pixels for long, which is what burns in on an OLED panel. A run
+/// that starts at a random step spreads short runs over every place, instead
+/// of all of them sitting in the middle for their first `every` seconds.
+pub fn burn_in_shift(secs: f64, every: f64, start: u64) -> (i32, i32) {
     let every = every.max(0.001);
-    if secs.is_nan() || secs < every {
-        return (0, 0);
+    let steps = if secs.is_nan() || secs < 0.0 { 0 } else { (secs / every).floor() as u64 };
+    match steps.saturating_add(start) {
+        0 => (0, 0),
+        k => SHIFT_RING[((k - 1) % SHIFT_RING.len() as u64) as usize],
     }
-    let step = ((secs - every) / every).floor() as u64;
-    SHIFT_RING[(step % SHIFT_RING.len() as u64) as usize]
 }
 
 /// The character grid for one target: cell size, layout and the textures
@@ -681,31 +686,48 @@ mod tests {
 
     #[test]
     fn the_picture_walks_a_cell_at_a_time_round_a_small_box() {
-        assert_eq!(burn_in_shift(0.0, SHIFT_EVERY), (0, 0));
-        assert_eq!(burn_in_shift(119.9, SHIFT_EVERY), (0, 0));
-        assert_eq!(burn_in_shift(f64::NAN, SHIFT_EVERY), (0, 0));
-        // a day, second by second
-        let mut at = burn_in_shift(0.0, SHIFT_EVERY);
-        let mut since = 0;
-        let mut seen = vec![at];
-        for s in 1..=86_400 {
-            let now = burn_in_shift(s as f64, SHIFT_EVERY);
-            assert!(now.0.abs() <= 1 && now.1.abs() <= 1, "{s}s: {now:?} is outside the box");
-            if now != at {
-                assert_eq!((now.0 - at.0).abs() + (now.1 - at.1).abs(), 1, "{s}s: {at:?} -> {now:?} is not one cell");
-                assert!(s - since >= 120, "{s}s: moved after only {}s", s - since);
-                since = s;
-                at = now;
-                if !seen.contains(&now) {
-                    seen.push(now);
+        assert_eq!(burn_in_shift(0.0, SHIFT_EVERY, 0), (0, 0));
+        assert_eq!(burn_in_shift(119.9, SHIFT_EVERY, 0), (0, 0));
+        assert_eq!(burn_in_shift(f64::NAN, SHIFT_EVERY, 0), (0, 0));
+        // no overflow, however long it runs
+        assert!(SHIFT_RING.contains(&burn_in_shift(f64::INFINITY, SHIFT_EVERY, SHIFT_PLACES - 1)));
+        // a day, second by second, from each place a run can start at
+        for start in 0..SHIFT_PLACES {
+            let mut at = burn_in_shift(0.0, SHIFT_EVERY, start);
+            assert_eq!(at, if start == 0 { (0, 0) } else { SHIFT_RING[start as usize - 1] }, "start {start}");
+            let (mut since, mut x_since, mut y_since) = (0, 0, 0);
+            let mut seen = vec![at];
+            for s in 1..=86_400 {
+                let now = burn_in_shift(s as f64, SHIFT_EVERY, start);
+                assert!(now.0.abs() <= 1 && now.1.abs() <= 1, "{s}s: {now:?} is outside the box");
+                if now != at {
+                    assert_eq!(
+                        (now.0 - at.0).abs() + (now.1 - at.1).abs(),
+                        1,
+                        "{s}s: {at:?} -> {now:?} is not one cell"
+                    );
+                    assert!(s - since >= 120, "{s}s: moved after only {}s", s - since);
+                    since = s;
+                    if now.0 != at.0 {
+                        x_since = s;
+                    }
+                    if now.1 != at.1 {
+                        y_since = s;
+                    }
+                    at = now;
+                    if !seen.contains(&now) {
+                        seen.push(now);
+                    }
                 }
+                // a column or a row of the picture moves within 10 minutes as well
+                assert!(s - x_since < 600, "{s}s, start {start}: no sideways move for 10 minutes");
+                assert!(s - y_since < 600, "{s}s, start {start}: no move up or down for 10 minutes");
             }
-            assert!(s - since < 600, "{s}s: held {at:?} for 10 minutes");
+            assert_eq!(seen.len(), if start == 0 { 9 } else { 8 }, "start {start}: {seen:?}");
         }
-        assert_eq!(seen.len(), 9, "{seen:?}");
         // the test knob speeds the same walk up
-        assert_eq!(burn_in_shift(1.5, 1.0), SHIFT_RING[0]);
-        assert_eq!(burn_in_shift(2.5, 1.0), SHIFT_RING[1]);
+        assert_eq!(burn_in_shift(1.5, 1.0, 0), SHIFT_RING[0]);
+        assert_eq!(burn_in_shift(2.5, 1.0, 0), SHIFT_RING[1]);
     }
 
     #[test]

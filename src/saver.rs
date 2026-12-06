@@ -42,7 +42,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY};
+use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
 use ascii_reef::ReefScene;
 
 use crate::log;
@@ -367,14 +367,22 @@ fn eco_qos() -> Result<Option<bool>> {
 }
 
 /// Frames shown a second over the last half second or so, for the status
-/// line: 0 until that's known. A gap of more than 3 s (a covered or paused
-/// wallpaper) starts the count over. Upstream 1.3.0 measures it this way.
+/// line: 0 until that's known. Upstream 1.3.0 measures it this way, and
+/// starts the count over after a gap of 3 s. Here a gap of more than a
+/// second between two frames does it (an open tray menu, the GPU starting
+/// over, a minimized window), so a stall that short doesn't drag the next
+/// reading down either. The last reading stays up meanwhile.
 #[derive(Default)]
 struct FpsMeter {
     fps: f32,
     shown: u32,
     since: Option<Instant>,
+    last: Option<Instant>,
 }
+
+/// The longest gap between two frames that still counts as drawing, seconds
+/// (the pacer goes down to about 4 frames per second).
+const FPS_STALL: f64 = 1.0;
 
 impl FpsMeter {
     /// Forget the count when the view stops drawing or its rate changes, so
@@ -386,9 +394,14 @@ impl FpsMeter {
 
     fn shown(&mut self, now: Instant) {
         self.shown += 1;
+        let stalled = match self.last {
+            Some(t) => now.saturating_duration_since(t).as_secs_f64() > FPS_STALL,
+            None => true,
+        };
+        self.last = Some(now);
         let gap = self.since.map(|t| now.saturating_duration_since(t).as_secs_f64());
         match gap {
-            Some(d) if d <= 3.0 => {
+            Some(d) if !stalled && d <= 3.0 => {
                 if d >= 0.5 {
                     self.fps = (self.shown as f64 / d) as f32;
                     self.since = Some(now);
@@ -504,10 +517,13 @@ struct App {
     power: Vec<HPOWERNOTIFY>,
     seeds: u64,
     wall: Option<Wallpaper>,
-    /// when the run began, for the slow shift that spares OLED panels
-    started: Instant,
+    /// seconds of scene drawn so far, for the slow shift that spares OLED
+    /// panels: time paused, covered or with the displays off doesn't count
+    drawn: f64,
     /// seconds between those shifts, `SHIFT_EVERY` unless `ASCIIREEF_SHIFT_EVERY` says
     shift_every: f64,
+    /// how far along the shift's walk this run starts
+    shift_start: u64,
     /// where the picture sits now, in whole cells
     shift: (i32, i32),
 }
@@ -814,8 +830,8 @@ impl App {
     fn frame(&mut self, step: f32, steps: u32) -> bool {
         let preview = matches!(self.mode, Mode::Preview(_));
         // the preview box is too small to burn in and too small to spare a cell
-        let shift =
-            if preview { (0, 0) } else { burn_in_shift(self.started.elapsed().as_secs_f64(), self.shift_every) };
+        self.drawn += step as f64 * steps as f64;
+        let shift = if preview { (0, 0) } else { burn_in_shift(self.drawn, self.shift_every, self.shift_start) };
         if shift != self.shift {
             self.shift = shift;
             log::info(format!("picture moved to ({}, {}) cells", shift.0, shift.1));
@@ -1087,8 +1103,9 @@ pub fn run(mode: Mode) -> i32 {
         power: Vec::new(),
         seeds: 0,
         wall: None,
-        started: Instant::now(),
+        drawn: 0.0,
         shift_every: shift_every(),
+        shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
         shift: (0, 0),
     };
     if wallpaper {
@@ -1314,6 +1331,21 @@ mod tests {
         }
         m.shown(at(8.0));
         assert!((m.fps - 30.0).abs() < 0.01, "{}", m.fps);
+        // a stall under 3 s (a tray menu held open): the count starts over
+        // instead of reading 7 frames over 3 s as 2 fps
+        for k in 1..=6 {
+            m.shown(at(8.0 + k as f64 / 30.0));
+        }
+        m.shown(at(11.0));
+        assert!((m.fps - 30.0).abs() < 0.01, "{}: the last reading stays up", m.fps);
+        for k in 1..=15 {
+            m.shown(at(11.0 + k as f64 / 30.0));
+        }
+        assert!((m.fps - 30.0).abs() < 0.01, "{}", m.fps);
+        // a machine that only manages 4 frames a second still gets a reading
+        m.shown(at(11.75));
+        m.shown(at(12.0));
+        assert!((m.fps - 4.0).abs() < 0.01, "{}", m.fps);
     }
 
     #[test]

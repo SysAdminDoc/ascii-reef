@@ -7,8 +7,9 @@
 //!               [--lowest 0..1]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 //!
-//! `--shift` moves each frame the cell the saver would have moved it to by
-//! then, to spare OLED panels (none in the first two minutes).
+//! `--shift` moves each PNG or video frame the cells the saver would have
+//! moved it by then, to spare OLED panels, on a run that starts in the
+//! middle (none in the first two minutes). `--text` never moves.
 
 use std::io::Write;
 use std::process::exit;
@@ -142,7 +143,7 @@ fn main() {
             scene.advance(step);
             t += 1.0 / fps;
             if shift {
-                grid.shift = burn_in_shift(t, SHIFT_EVERY);
+                grid.shift = burn_in_shift(t, SHIFT_EVERY, 0);
             }
             scene.render();
             if !grid.draw(&gpu, &scene, theme, target.rtv()) {
@@ -193,7 +194,7 @@ fn main() {
             continue;
         }
         if shift {
-            grid.shift = burn_in_shift(t as f64, SHIFT_EVERY);
+            grid.shift = burn_in_shift(t as f64, SHIFT_EVERY, 0);
         }
         if !grid.draw(&gpu, &scene, theme, target.rtv()) {
             fail("draw failed");
@@ -208,7 +209,11 @@ fn main() {
             out.clone()
         };
         write_png(&path, pw, ph, &pixels).unwrap_or_else(|e| fail(&format!("could not write {path}: {e}")));
-        eprintln!("wrote {path} (t={t}, moved {:?} cells)", grid.shift);
+        if shift {
+            eprintln!("wrote {path} (t={t}, moved {:?} cells)", grid.shift);
+        } else {
+            eprintln!("wrote {path} (t={t})");
+        }
     }
     if frames > 0 {
         eprintln!("scene: {:.2} ms per frame", spent / frames as f64 * 1000.0);
