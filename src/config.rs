@@ -73,7 +73,8 @@ const SCENE_TOP: f32 = ROW_TOP + 6.0;
 const SCENE_BOTTOM: f32 = H - 72.0 - 28.0;
 const WIDE: f32 = SCENE_L + SCENE_W + PAD;
 /// On a screen too small for the window, everything is drawn smaller, down
-/// to this with the scene; below it, the scene is left out instead.
+/// to this with the scene; below it, the scene is left out instead when
+/// that lets the options be drawn bigger (on a narrow screen, not a short one).
 const LEAST_ZOOM: f32 = 0.8;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
@@ -325,11 +326,14 @@ fn scene_box(m: Monitor) -> D2D_RECT_F {
 fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
     let k = dpi.max(96) as f32 / 96.0;
     let room = |w: f32| ((area.0 - frame.0) as f32 / (w * k)).min((area.1 - frame.1) as f32 / (H * k)).min(1.0);
-    let wide = room(WIDE);
-    if wide >= LEAST_ZOOM {
+    let (wide, narrow) = (room(WIDE), room(W));
+    // on a short screen the height sets the size either way, and leaving
+    // the scene out wouldn't make the options any bigger (unless even half
+    // size is too big, when the narrower window at least fits across)
+    if wide >= LEAST_ZOOM || (wide >= narrow && wide >= 0.5) {
         (true, wide)
     } else {
-        (false, room(W).max(0.5))
+        (false, narrow.max(0.5))
     }
 }
 
@@ -1596,12 +1600,20 @@ mod tests {
         // 1366 by 768 at 150%: the scene still fits, a little smaller
         let (wide, zoom) = fit((1366, 720), (22, 53), 144);
         assert!(wide && (LEAST_ZOOM..1.0).contains(&zoom), "{zoom}");
-        // 1280 by 720 at 150%: the options alone, and they fit
+        // 1280 by 720 at 150%: the height sets the size with the scene or
+        // without it, so the scene stays, and it all fits
         let (area, frame, dpi) = ((1280, 672), (22, 53), 144);
         let (wide, zoom) = fit(area, frame, dpi);
-        assert!(!wide && zoom < 1.0);
+        assert!(wide && zoom < LEAST_ZOOM, "{zoom}");
         let k = dpi as f32 / 96.0 * zoom;
-        assert!(W * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
+        assert!(WIDE * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
+        // a narrow screen: the options alone, at full size
+        assert_eq!(fit((700, 1400), (16, 39), 96), (false, 1.0));
+        // narrow and short: left out only when that makes the options bigger
+        // (70% of the wide window's width, 90% of its height: 90% without it)
+        let area = ((WIDE * 0.7) as i32 + 16, (H * 0.9) as i32 + 39);
+        let (wide, zoom) = fit(area, (16, 39), 96);
+        assert!(!wide && zoom > 0.89, "{zoom}");
         // never smaller than half size, however small the screen
         assert_eq!(fit((640, 400), (22, 53), 192), (false, 0.5));
     }
