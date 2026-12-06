@@ -11,3 +11,8 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
+
+# `cargo update` picks dependency versions that still build with Cargo.toml's
+# rust-version, which CI checks with --locked.
+[resolver]
+incompatible-rust-versions = "fallback"

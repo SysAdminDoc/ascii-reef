@@ -29,3 +29,9 @@ win32-darkmode, by ysc3839
   https://github.com/ysc3839/win32-darkmode (MIT License)
   The uxtheme calls (SetPreferredAppMode and FlushMenuThemes by ordinal)
   that give the tray menu a dark look.
+
+AccessKit, by the AccessKit contributors
+  https://github.com/AccessKit/accesskit (MIT License or Apache License 2.0)
+  The accesskit and accesskit_windows crates are the Settings window's UI
+  Automation provider, which is how screen readers read and change its
+  options. Used as libraries.

@@ -8,10 +8,20 @@
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
 //! sliders and the choices, Space to toggle, Enter or Escape to close.
+//!
+//! Screen readers see the same controls through AccessKit's UI Automation
+//! provider: a tree built from the settings, the focus and the layout, sent
+//! again whenever one of them changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use accesskit::{
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Affine, Live, Node, NodeId, Orientation, Rect,
+    Role, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
+use accesskit_windows::SubclassingAdapter;
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
@@ -455,6 +465,337 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// What a row says, on screen and to screen readers.
+fn label(item: Item) -> &'static str {
+    match item {
+        Item::Music => "Play music in the screen saver",
+        Item::WallMusic => "Play music on the wallpaper",
+        Item::GiveWay => "Quiet while other apps play sound",
+        Item::Volume => "Volume",
+        Item::Status => "Show the status line",
+        Item::Clock => "Show the time",
+        Item::Battery => "Pause the wallpaper on battery",
+        Item::Rate => "Frame rate",
+        Item::Colors => "Colors",
+        Item::Size => "Character size",
+        Item::Scene => "Scene",
+        Item::Shown => "Options for",
+        Item::Fish => "Show the fish",
+        Item::Count => "How many",
+        Item::Lowest => "Fish's lowest",
+        Item::FishSize => "Fish size",
+        Item::Spread => "Size spread",
+        Item::Crab => "Show the crab",
+        Item::Legs => "Crab's legs",
+        Item::CrabSize => "Crab size",
+        Item::Done => "Done",
+    }
+}
+
+/// A check box row's state with settings `s` while the middle column shows
+/// scene `shown`'s options, or None for other rows.
+fn checked(s: &Settings, shown: SceneKind, item: Item) -> Option<bool> {
+    let o = s.options(shown);
+    match item {
+        Item::Music => Some(s.music),
+        Item::WallMusic => Some(s.wallpaper_music),
+        Item::GiveWay => Some(s.wallpaper_music_gives_way),
+        Item::Status => Some(s.status_line),
+        Item::Clock => Some(s.clock),
+        Item::Battery => Some(s.pause_on_battery),
+        Item::Fish => Some(o.fish),
+        Item::Crab => Some(o.crab),
+        _ => None,
+    }
+}
+
+/// The character size as it draws with `stops`: a size saved by v1.1.0 may
+/// sit between two of them.
+fn drawn_size(stops: &SizeStops, size: u32) -> u32 {
+    stops.stops[stops.index(size)]
+}
+
+/// A slider row's value and range, as `checked`, with the character size at
+/// `size` (`drawn_size`), or None for other rows.
+fn slider(s: &Settings, shown: SceneKind, item: Item, size: u32) -> Option<(i32, i32, i32)> {
+    let o = s.options(shown);
+    match item {
+        Item::Volume => Some((s.volume as i32, 0, 100)),
+        Item::Lowest => Some((o.lowest as i32, 0, 100)),
+        Item::FishSize => Some((o.fish_size, *SIZES.start(), *SIZES.end())),
+        Item::CrabSize => Some((o.crab_size, *SIZES.start(), *SIZES.end())),
+        Item::Spread => Some((o.fish_spread as i32, *SPREADS.start() as i32, *SPREADS.end() as i32)),
+        Item::Size => Some((size as i32, *CHAR_SIZES.start() as i32, *CHAR_SIZES.end() as i32)),
+        _ => None,
+    }
+}
+
+/// The chosen segment of a choice row and how many it has, as `checked`;
+/// (0, 0) for other rows.
+fn choice(s: &Settings, shown: SceneKind, item: Item) -> (usize, usize) {
+    match item {
+        Item::Rate => (FRAME_RATES.iter().position(|&r| r == s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
+        Item::Colors => (s.theme.index() as usize, Theme::ALL.len()),
+        Item::Scene => (s.scene.index() as usize, SceneChoice::ALL.len()),
+        Item::Shown => (if shown == SceneKind::Reef { 0 } else { 1 }, 2),
+        Item::Count => {
+            let n = s.options(shown).fish_count;
+            (n.saturating_sub(*FISH_COUNTS.start()) as usize, FISH_COUNTS.count())
+        }
+        Item::Legs => (if s.options(shown).outlined_legs { 0 } else { 1 }, 2),
+        _ => (0, 0),
+    }
+}
+
+/// The names on a choice row's segments; none for other rows.
+fn choice_names(item: Item) -> Vec<String> {
+    match item {
+        Item::Rate => FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect(),
+        Item::Colors => Theme::ALL.iter().map(|t| t.name().to_string()).collect(),
+        Item::Scene => ["Reef", "Aquarium", "Random"].map(String::from).to_vec(),
+        Item::Shown => ["Reef", "Aquarium"].map(String::from).to_vec(),
+        Item::Count => FISH_COUNTS.map(|n| n.to_string()).collect(),
+        Item::Legs => ["Outlined", "Strokes"].map(String::from).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// The line left of Done: the version, or that the settings weren't saved.
+fn footer(error: bool) -> String {
+    if error {
+        "Couldn't save the settings (see the log)".to_string()
+    } else {
+        format!("Version {}", ascii_reef::VERSION)
+    }
+}
+
+/// The line under the scene for monitor `m`, and where it goes.
+fn chars_line(m: Monitor, char_size: u32) -> (String, D2D_RECT_F) {
+    let b = scene_box(m);
+    let (cols, rows, _) = grid_size(m.w, m.h, m.scale, char_size as f64 / 100.0);
+    (
+        format!("{cols} by {rows} characters on this monitor"),
+        rect(b.left, b.bottom + 6.0, SCENE_L + SCENE_W, b.bottom + 28.0),
+    )
+}
+
+/// The number a screen reader's SetValue asks for: a number, or text such as
+/// "40%", "+50%", "\u{2212}95%" or "\u{b1}20%" as the sliders read.
+fn asked_value(data: Option<&ActionData>) -> Option<f64> {
+    let x: f64 = match data? {
+        ActionData::NumericValue(x) => *x,
+        ActionData::Value(s) => {
+            let s = s.trim().trim_end_matches('%').trim_start_matches(['+', '\u{b1}']).replace('\u{2212}', "-");
+            s.trim().parse().ok()?
+        }
+        _ => return None,
+    };
+    x.is_finite().then_some(x)
+}
+
+// The screen readers' node ids: the window, the footer, the line under the
+// scene and the middle column's group, one per item from 10 in the tab
+// order, and a choice row's segments from its item's id times 100.
+const WINDOW_ID: NodeId = NodeId(1);
+const FOOTER_ID: NodeId = NodeId(2);
+const CHARS_ID: NodeId = NodeId(3);
+const MIDDLE_ID: NodeId = NodeId(4);
+
+fn item_id(item: Item) -> NodeId {
+    NodeId(10 + ORDER.iter().position(|&i| i == item).unwrap_or(0) as u64)
+}
+
+fn segment_id(item: Item, i: usize) -> NodeId {
+    NodeId(item_id(item).0 * 100 + i as u64)
+}
+
+/// The item, and the segment of a choice row, that node `id` stands for.
+fn access_target(id: NodeId) -> Option<(Item, Option<usize>)> {
+    ORDER.into_iter().find_map(|item| {
+        if id == item_id(item) {
+            Some((item, None))
+        } else {
+            (0..choice_names(item).len()).find(|&i| id == segment_id(item, i)).map(|i| (item, Some(i)))
+        }
+    })
+}
+
+/// What screen readers are told about the window, taken from its state by
+/// `Ui::access`; a new tree goes out only when this changes.
+#[derive(Clone, Copy, PartialEq)]
+struct Access {
+    s: Settings,
+    shown: SceneKind,
+    focus: Item,
+    error: bool,
+    /// NARROW, or WIDE with the scene
+    width: f32,
+    dpi: f32,
+    monitor: Monitor,
+}
+
+/// The whole window for screen readers: every control in the tab order, the
+/// middle column's in a group named for the scene they're for, the line
+/// under the scene and the footer. Bounds are in DIPs, and the window's
+/// transform scales them to its pixels.
+fn access_tree(a: &Access) -> TreeUpdate {
+    let bounds = |r: D2D_RECT_F| Rect::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into());
+    let size = drawn_size(&SizeStops::new(a.monitor.w, a.monitor.h, a.monitor.scale), a.s.char_size);
+    let mut nodes = Vec::new();
+    let (mut children, mut middle) = (Vec::new(), Vec::new());
+    for item in ORDER {
+        let live = live(&a.s, a.shown, item);
+        let mut node = if let Some(on) = checked(&a.s, a.shown, item) {
+            let mut n = Node::new(Role::CheckBox);
+            n.set_toggled(Toggled::from(on));
+            n.add_action(Action::Click);
+            n
+        } else if let Some((v, lo, hi)) = slider(&a.s, a.shown, item, size) {
+            let mut n = Node::new(Role::Slider);
+            n.set_numeric_value(v.into());
+            n.set_min_numeric_value(lo.into());
+            n.set_max_numeric_value(hi.into());
+            // as the keys move it; a step on the character size goes on to
+            // the next size that draws differently (`access_action`)
+            let (small, page) = Ui::steps(item);
+            n.set_numeric_value_step(small.into());
+            n.set_numeric_value_jump(page.into());
+            n.set_value(shown(item, v));
+            n.set_orientation(Orientation::Horizontal);
+            n.add_action(Action::Increment);
+            n.add_action(Action::Decrement);
+            n.add_action(Action::SetValue);
+            n
+        } else if item == Item::Done {
+            let mut n = Node::new(Role::Button);
+            n.add_action(Action::Click);
+            n
+        } else {
+            let (chosen, count) = choice(&a.s, a.shown, item);
+            let mut n = Node::new(Role::RadioGroup);
+            // AccessKit takes the set's size from the group and counts the
+            // position from 0 (UI Automation reads it from 1)
+            n.set_size_of_set(count);
+            for (i, name) in choice_names(item).into_iter().enumerate() {
+                let mut b = Node::new(Role::RadioButton);
+                b.set_label(name);
+                b.set_toggled(Toggled::from(i == chosen));
+                b.set_bounds(bounds(segment(item, i, count)));
+                b.set_position_in_set(i);
+                b.add_action(Action::Click);
+                b.add_action(Action::Focus);
+                if !live {
+                    b.set_disabled();
+                }
+                n.push_child(segment_id(item, i));
+                nodes.push((segment_id(item, i), b));
+            }
+            n
+        };
+        node.set_label(label(item));
+        node.set_bounds(bounds(row(item, a.width)));
+        // a choice row's focus is on its chosen segment, as in a radio group
+        if choice_names(item).is_empty() {
+            node.add_action(Action::Focus);
+        }
+        if !live {
+            node.set_disabled();
+        }
+        nodes.push((item_id(item), node));
+        if ROWS[LEFT..].contains(&item) {
+            middle.push(item_id(item));
+        } else if item != Item::Done {
+            children.push(item_id(item));
+        }
+    }
+
+    let (top, bottom) = (row(ROWS[LEFT], a.width), row(ROWS[ROWS.len() - 1], a.width));
+    let mut group = Node::new(Role::Group);
+    group.set_label(format!("{} options", choice_names(Item::Shown)[choice(&a.s, a.shown, Item::Shown).0]));
+    group.set_bounds(bounds(rect(top.left, top.top, bottom.right, bottom.bottom)));
+    group.set_children(middle);
+    nodes.push((MIDDLE_ID, group));
+    children.push(MIDDLE_ID);
+
+    if a.width > NARROW {
+        let (line, place) = chars_line(a.monitor, a.s.char_size);
+        let mut n = Node::new(Role::Label);
+        n.set_value(line);
+        n.set_bounds(bounds(place));
+        nodes.push((CHARS_ID, n));
+        children.push(CHARS_ID);
+    }
+
+    let done = row(Item::Done, a.width);
+    let mut foot = Node::new(Role::Label);
+    foot.set_value(footer(a.error));
+    foot.set_bounds(bounds(rect(PAD, done.top, done.left - 8.0, done.bottom)));
+    // read out when it turns to the error
+    foot.set_live(Live::Polite);
+    nodes.push((FOOTER_ID, foot));
+    children.push(FOOTER_ID);
+    children.push(item_id(Item::Done));
+
+    let mut window = Node::new(Role::Window);
+    window.set_label("ASCII Reef Settings");
+    window.set_children(children);
+    // no bounds: UI Automation takes the window's own rectangle, title bar
+    // included, for a provider's root
+    window.set_transform(Affine::scale(f64::from(a.dpi) / 96.0));
+    nodes.push((WINDOW_ID, window));
+    let focus = if choice_names(a.focus).is_empty() {
+        item_id(a.focus)
+    } else {
+        segment_id(a.focus, choice(&a.s, a.shown, a.focus).0)
+    };
+    TreeUpdate { nodes, tree: Some(TreeInfo::new(WINDOW_ID)), tree_id: TreeId::ROOT, focus }
+}
+
+/// Posted to the window when a screen reader asks for something.
+const WM_ACCESS: u32 = WM_APP + 1;
+
+/// Screen reader requests, handled on the window's own thread: AccessKit may
+/// call in on another one.
+static REQUESTS: Mutex<Vec<ActionRequest>> = Mutex::new(Vec::new());
+
+/// Queues a request and wakes the window (its handle as a number, so it can
+/// cross threads).
+struct Requests(isize);
+
+impl ActionHandler for Requests {
+    fn do_action(&mut self, request: ActionRequest) {
+        REQUESTS.lock().unwrap_or_else(PoisonError::into_inner).push(request);
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.0 as *mut _)), WM_ACCESS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+thread_local! {
+    /// The first tree couldn't be built (the state was busy), so the next
+    /// update has to send it whole.
+    static ACCESS_STALE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Builds the first tree when a screen reader first asks for the window.
+struct FirstTree;
+
+impl ActivationHandler for FirstTree {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let tree = UI.with(|u| {
+            let mut g = u.try_borrow_mut().ok()?;
+            let ui = g.as_mut()?;
+            let a = ui.access();
+            ui.access_from = Some(a);
+            Some(access_tree(&a))
+        });
+        if tree.is_none() {
+            ACCESS_STALE.with(|s| s.set(true));
+        }
+        tree
+    }
+}
+
 struct Formats {
     title: IDWriteTextFormat,
     body: IDWriteTextFormat,
@@ -544,6 +885,11 @@ struct Ui {
     monitor: Monitor,
     error: bool,
     painted: bool,
+    /// the UI Automation provider for screen readers; it answers
+    /// WM_GETOBJECT itself
+    access: Option<SubclassingAdapter>,
+    /// what the screen readers' tree was last built from
+    access_from: Option<Access>,
 }
 
 thread_local! {
@@ -608,21 +954,8 @@ impl Ui {
 
     /// A slider row's value and range, or None for other rows.
     fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
-        let o = self.s.options(self.shown);
-        match item {
-            Item::Volume => Some((self.s.volume as i32, 0, 100)),
-            Item::Lowest => Some((o.lowest as i32, 0, 100)),
-            Item::FishSize => Some((o.fish_size, *SIZES.start(), *SIZES.end())),
-            Item::CrabSize => Some((o.crab_size, *SIZES.start(), *SIZES.end())),
-            Item::Spread => Some((o.fish_spread as i32, *SPREADS.start() as i32, *SPREADS.end() as i32)),
-            Item::Size => {
-                // where the saved size draws, which a size from v1.1.0 may sit between
-                let stops = size_stops(self.hwnd);
-                let v = stops.stops[stops.index(self.s.char_size)];
-                Some((v as i32, *CHAR_SIZES.start() as i32, *CHAR_SIZES.end() as i32))
-            }
-            _ => None,
-        }
+        let size = if item == Item::Size { drawn_size(&size_stops(self.hwnd), self.s.char_size) } else { 0 };
+        slider(&self.s, self.shown, item, size)
     }
 
     /// How far a slider moves for Left and Right (and a wheel notch), and
@@ -711,18 +1044,7 @@ impl Ui {
 
     /// The selected segment of a choice row, and how many it has.
     fn choice(&self, item: Item) -> (usize, usize) {
-        match item {
-            Item::Rate => (FRAME_RATES.iter().position(|&r| r == self.s.frame_rate).unwrap_or(0), FRAME_RATES.len()),
-            Item::Colors => (self.s.theme.index() as usize, Theme::ALL.len()),
-            Item::Scene => (self.s.scene.index() as usize, SceneChoice::ALL.len()),
-            Item::Shown => (if self.shown == SceneKind::Reef { 0 } else { 1 }, 2),
-            Item::Count => {
-                let n = self.s.options(self.shown).fish_count;
-                (n.saturating_sub(*FISH_COUNTS.start()) as usize, FISH_COUNTS.count())
-            }
-            Item::Legs => (if self.s.options(self.shown).outlined_legs { 0 } else { 1 }, 2),
-            _ => (0, 0),
-        }
+        choice(&self.s, self.shown, item)
     }
 
     fn choose(&mut self, item: Item, i: usize) {
@@ -879,6 +1201,67 @@ impl Ui {
         After::Nothing
     }
 
+    /// What screen readers are told, from the window's state (`access_tree`).
+    fn access(&self) -> Access {
+        Access {
+            s: self.s,
+            shown: self.shown,
+            focus: self.focus,
+            error: self.error,
+            width: self.width,
+            dpi: self.dpi,
+            monitor: self.monitor,
+        }
+    }
+
+    /// A screen reader's request: focus a row, press a check box, a segment
+    /// or Done, or move a slider. A grayed out row takes none.
+    fn access_action(&mut self, request: &ActionRequest) -> After {
+        let Some((item, segment)) = access_target(request.target_node) else { return After::Nothing };
+        // the tray may have changed a setting while another window was active
+        self.reload();
+        if !self.enabled(item) {
+            return After::Nothing;
+        }
+        self.focus = item;
+        self.keys = true;
+        self.redraw();
+        let value = self.slider(item).map(|(v, _, _)| v);
+        let (small, _) = Ui::steps(item);
+        match (request.action, segment, value) {
+            (Action::Click, Some(i), _) => self.choose(item, i),
+            (Action::Click, None, _) => return self.activate(item),
+            (Action::Increment, _, Some(v)) => self.set_slider(item, self.step_from(item, v, small)),
+            (Action::Decrement, _, Some(v)) => self.set_slider(item, self.step_from(item, v, -small)),
+            (Action::SetValue, _, Some(v)) => {
+                if let Some(x) = asked_value(request.data.as_ref()) {
+                    let x = x.round() as i32;
+                    self.set_slider(item, x);
+                    // UI Automation steps a slider by setting its value a step
+                    // on, which the character size can snap back from: then it
+                    // moves one size that way, as Left and Right do
+                    if item == Item::Size && x != v && self.slider(item).map(|(now, _, _)| now) == Some(v) {
+                        self.set_slider(item, self.step_from(item, v, if x > v { 1 } else { -1 }));
+                    }
+                }
+            }
+            _ => {}
+        }
+        After::Nothing
+    }
+
+    /// What screen readers see, if it has changed since the tree was last
+    /// built, or the first one couldn't be.
+    fn access_update(&mut self) -> Option<Access> {
+        let now = self.access();
+        let stale = ACCESS_STALE.with(|s| s.replace(false));
+        if !stale && self.access_from == Some(now) {
+            return None;
+        }
+        self.access_from = Some(now);
+        Some(now)
+    }
+
     fn target(&mut self) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
         if let Some(t) = &self.rt {
             return Ok(t.clone());
@@ -970,17 +1353,17 @@ impl Ui {
         }
 
         // checkboxes
-        let o = self.s.options(self.shown);
-        for (item, label, on) in [
-            (Item::Music, "Play music in the screen saver", self.s.music),
-            (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
-            (Item::GiveWay, "Quiet while other apps play sound", self.s.wallpaper_music_gives_way),
-            (Item::Status, "Show the status line", self.s.status_line),
-            (Item::Clock, "Show the time", self.s.clock),
-            (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
-            (Item::Fish, "Show the fish", o.fish),
-            (Item::Crab, "Show the crab", o.crab),
+        for item in [
+            Item::Music,
+            Item::WallMusic,
+            Item::GiveWay,
+            Item::Status,
+            Item::Clock,
+            Item::Battery,
+            Item::Fish,
+            Item::Crab,
         ] {
+            let on = checked(&self.s, self.shown, item).unwrap_or(false);
             let r = row(item, self.width);
             let y = mid(&r);
             let pad = column(item) + PAD;
@@ -1032,18 +1415,11 @@ impl Ui {
                 );
             }
             let right = column(item) + TRACK_R;
-            text(label, &f.body, rect(pad + 30.0, r.top, right, r.bottom), if live { p.text } else { p.dim });
+            text(label(item), &f.body, rect(pad + 30.0, r.top, right, r.bottom), if live { p.text } else { p.dim });
         }
 
         // sliders
-        for (item, label) in [
-            (Item::Volume, "Volume"),
-            (Item::Size, "Character size"),
-            (Item::Lowest, "Fish's lowest"),
-            (Item::FishSize, "Fish size"),
-            (Item::Spread, "Size spread"),
-            (Item::CrabSize, "Crab size"),
-        ] {
+        for item in [Item::Volume, Item::Size, Item::Lowest, Item::FishSize, Item::Spread, Item::CrabSize] {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
             let r = row(item, self.width);
             let y = mid(&r);
@@ -1052,7 +1428,12 @@ impl Ui {
             let on = self.enabled(item);
             let at = |v: i32| left + (v - lo) as f32 / (hi - lo) as f32 * (right - left);
             let x = at(v);
-            text(label, &f.body, rect(x0 + PAD + 30.0, r.top, left - 8.0, r.bottom), if on { p.text } else { p.dim });
+            text(
+                label(item),
+                &f.body,
+                rect(x0 + PAD + 30.0, r.top, left - 8.0, r.bottom),
+                if on { p.text } else { p.dim },
+            );
             fill(rect(left, y - 2.0, right, y + 2.0), 2.0, if on { p.track } else { p.track_off });
             // the sizes fill from the usual size, either way
             let sized = matches!(item, Item::FishSize | Item::CrabSize);
@@ -1088,25 +1469,13 @@ impl Ui {
         }
 
         // choices
-        let rates: Vec<String> = FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect();
-        let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
-        let legs: Vec<String> = ["Outlined", "Strokes"].map(String::from).to_vec();
-        let counts: Vec<String> = FISH_COUNTS.map(|n| n.to_string()).collect();
-        let scenes: Vec<String> = ["Reef", "Aquarium", "Random"].map(String::from).to_vec();
-        let tabs: Vec<String> = ["Reef", "Aquarium"].map(String::from).to_vec();
-        for (item, label, names) in [
-            (Item::Rate, "Frame rate", &rates),
-            (Item::Colors, "Colors", &themes),
-            (Item::Scene, "Scene", &scenes),
-            (Item::Shown, "Options for", &tabs),
-            (Item::Count, "How many", &counts),
-            (Item::Legs, "Crab's legs", &legs),
-        ] {
+        for item in [Item::Rate, Item::Colors, Item::Scene, Item::Shown, Item::Count, Item::Legs] {
+            let names = choice_names(item);
             let r = row(item, self.width);
             let live = self.enabled(item);
             let x0 = column(item);
             text(
-                label,
+                label(item),
                 &f.body,
                 rect(x0 + PAD + 30.0, r.top, x0 + TRACK_L - 8.0, r.bottom),
                 if live { p.text } else { p.dim },
@@ -1167,7 +1536,7 @@ impl Ui {
                 let ring = rect(r.left + 3.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0);
                 stroke(ring, 6.0, p.on_accent, if down { 2.5 } else { 1.5 });
             }
-            text("Done", &f.button, r, p.on_accent);
+            text(label(Item::Done), &f.button, r, p.on_accent);
         }
 
         // the live scene's edge (the scene itself is a child window) and
@@ -1176,28 +1545,14 @@ impl Ui {
             let m = monitor(self.hwnd);
             let b = scene_box(m);
             stroke(rect(b.left - 1.0, b.top - 1.0, b.right + 1.0, b.bottom + 1.0), 2.0, p.edge, 1.0);
-            let (cols, rows, _) = grid_size(m.w, m.h, m.scale, self.s.char_size as f64 / 100.0);
-            text(
-                &format!("{cols} by {rows} characters on this monitor"),
-                &f.small,
-                rect(b.left, b.bottom + 6.0, SCENE_L + SCENE_W, b.bottom + 28.0),
-                p.footer,
-            );
+            let (line, place) = chars_line(m, self.s.char_size);
+            text(&line, &f.small, place, p.footer);
         }
 
         // footer
         let r = row(Item::Done, self.width);
-        if self.error {
-            text(
-                "Couldn't save the settings (see the log)",
-                &f.small,
-                rect(PAD, r.top, r.left - 8.0, r.bottom),
-                p.error,
-            );
-        } else {
-            let v = format!("Version {}", ascii_reef::VERSION);
-            text(&v, &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), p.footer);
-        }
+        let color = if self.error { p.error } else { p.footer };
+        text(&footer(self.error), &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), color);
 
         // keyboard focus
         if self.keys {
@@ -1256,8 +1611,9 @@ impl Ui {
                 self.redraw();
                 Some((LRESULT(0), After::Move(r)))
             }
-            // onto another monitor of the same scale, which may have another shape
-            WM_MOVE => {
+            // onto another monitor of the same scale, which may have another
+            // shape, or the monitor changed its resolution
+            WM_MOVE | WM_DISPLAYCHANGE => {
                 let m = monitor(self.hwnd);
                 if m != self.monitor {
                     self.monitor = m;
@@ -1380,9 +1736,42 @@ impl Ui {
     }
 }
 
+/// Sends screen readers what changed, if anything did. The events go out with
+/// nothing borrowed: raising them can bring a nested WM_GETOBJECT.
+fn push_access(hwnd: HWND) {
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return;
+    }
+    let events = UI.with(|u| {
+        let mut g = u.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        let a = ui.access_update()?;
+        // built only while a screen reader is listening
+        ui.access.as_mut()?.update_if_active(|| access_tree(&a))
+    });
+    if let Some(events) = events {
+        events.raise();
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
         PostQuitMessage(0);
+        return LRESULT(0);
+    }
+    if msg == WM_ACCESS {
+        // with the state busy the requests stay queued for the next one
+        let after = UI.with(|u| {
+            let mut g = u.try_borrow_mut().ok()?;
+            let requests = std::mem::take(&mut *REQUESTS.lock().unwrap_or_else(PoisonError::into_inner));
+            let ui = g.as_mut()?;
+            requests.iter().map(|r| ui.access_action(r)).find(|a| matches!(a, After::Close))
+        });
+        if let Some(After::Close) = after {
+            close(hwnd);
+            return LRESULT(0);
+        }
+        push_access(hwnd);
         return LRESULT(0);
     }
     match msg {
@@ -1413,7 +1802,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         Ok(mut g) => g.as_mut().and_then(|ui| ui.handle(msg, wp, lp)),
         Err(_) => None,
     });
-    match handled {
+    let result = match handled {
         Some((r, after)) => {
             match after {
                 After::Nothing => {}
@@ -1433,7 +1822,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             r
         }
         None => DefWindowProcW(hwnd, msg, wp, lp),
+    };
+    if msg != WM_NCDESTROY {
+        push_access(hwnd);
     }
+    result
 }
 
 fn close(hwnd: HWND) {
@@ -1641,7 +2034,17 @@ fn open(owner: Option<HWND>) -> Result<()> {
             monitor: monitor(hwnd),
             error: false,
             painted: false,
+            access: None,
+            access_from: None,
         })
+    });
+    // before the window is shown, as AccessKit requires: it subclasses the
+    // window to answer WM_GETOBJECT and follow its focus
+    let access = SubclassingAdapter::new(hwnd, FirstTree, Requests(hwnd.0 as isize));
+    UI.with(|u| {
+        if let Some(ui) = u.borrow_mut().as_mut() {
+            ui.access = Some(access);
+        }
     });
     if let Some(o) = owner {
         unsafe {
@@ -2062,5 +2465,255 @@ mod tests {
         assert_eq!(snap(Item::CrabSize, -93.0), -95);
         assert_eq!(snap(Item::FishSize, 197.6), 200);
         assert_eq!(snap(Item::Lowest, 41.4), 41);
+    }
+
+    fn access(s: Settings, shown: SceneKind, focus: Item) -> Access {
+        let monitor = Monitor { w: 1920, h: 1080, scale: 1.0 };
+        Access { s, shown, focus, error: false, width: WIDE, dpi: 96.0, monitor }
+    }
+
+    fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
+        &tree.nodes.iter().find(|(i, _)| *i == id).unwrap_or_else(|| panic!("no node {id:?}")).1
+    }
+
+    /// A slider's value, range, text and whether it's grayed out.
+    fn reads(tree: &TreeUpdate, item: Item) -> (Option<f64>, Option<f64>, Option<f64>, Option<&str>, bool) {
+        let n = node(tree, item_id(item));
+        (n.numeric_value(), n.min_numeric_value(), n.max_numeric_value(), n.value(), n.is_disabled())
+    }
+
+    fn toggles(tree: &TreeUpdate, item: Item) -> Vec<Option<Toggled>> {
+        (0..choice_names(item).len()).map(|i| node(tree, segment_id(item, i)).toggled()).collect()
+    }
+
+    /// Segment `chosen` of `n` on, the rest off.
+    fn picked(chosen: usize, n: usize) -> Vec<Option<Toggled>> {
+        (0..n).map(|i| Some(if i == chosen { Toggled::True } else { Toggled::False })).collect()
+    }
+
+    #[test]
+    fn screen_readers_get_every_control_with_its_role_and_name() {
+        let tree = access_tree(&access(Settings::default(), SceneKind::Reef, Item::Done));
+        let controls = [
+            (Item::Music, Role::CheckBox, "Play music in the screen saver"),
+            (Item::WallMusic, Role::CheckBox, "Play music on the wallpaper"),
+            (Item::GiveWay, Role::CheckBox, "Quiet while other apps play sound"),
+            (Item::Volume, Role::Slider, "Volume"),
+            (Item::Status, Role::CheckBox, "Show the status line"),
+            (Item::Clock, Role::CheckBox, "Show the time"),
+            (Item::Battery, Role::CheckBox, "Pause the wallpaper on battery"),
+            (Item::Rate, Role::RadioGroup, "Frame rate"),
+            (Item::Colors, Role::RadioGroup, "Colors"),
+            (Item::Size, Role::Slider, "Character size"),
+            (Item::Scene, Role::RadioGroup, "Scene"),
+            (Item::Shown, Role::RadioGroup, "Options for"),
+            (Item::Fish, Role::CheckBox, "Show the fish"),
+            (Item::Count, Role::RadioGroup, "How many"),
+            (Item::Lowest, Role::Slider, "Fish's lowest"),
+            (Item::FishSize, Role::Slider, "Fish size"),
+            (Item::Spread, Role::Slider, "Size spread"),
+            (Item::Crab, Role::CheckBox, "Show the crab"),
+            (Item::Legs, Role::RadioGroup, "Crab's legs"),
+            (Item::CrabSize, Role::Slider, "Crab size"),
+            (Item::Done, Role::Button, "Done"),
+        ];
+        assert_eq!(controls.map(|c| c.0), ORDER);
+        for (item, role, name) in controls {
+            let n = node(&tree, item_id(item));
+            assert_eq!((n.role(), n.label()), (role, Some(name)), "{item:?}");
+        }
+        let segments: [(Item, &[&str]); 6] = [
+            (Item::Rate, &["30 fps", "60 fps"]),
+            (Item::Colors, &["Reef", "Green", "Amber", "White"]),
+            (Item::Scene, &["Reef", "Aquarium", "Random"]),
+            (Item::Shown, &["Reef", "Aquarium"]),
+            (Item::Count, &["1", "2", "3", "4", "5"]),
+            (Item::Legs, &["Outlined", "Strokes"]),
+        ];
+        for (item, names) in segments {
+            let ids: Vec<NodeId> = (0..names.len()).map(|i| segment_id(item, i)).collect();
+            let group = node(&tree, item_id(item));
+            assert_eq!((group.children(), group.size_of_set()), (ids.as_slice(), Some(names.len())), "{item:?}");
+            for (i, name) in names.iter().enumerate() {
+                let b = node(&tree, segment_id(item, i));
+                // AccessKit counts from 0, and UI Automation adds 1
+                let got = (b.role(), b.label(), b.position_in_set());
+                assert_eq!(got, (Role::RadioButton, Some(*name), Some(i)), "{item:?} {i}");
+            }
+        }
+        let window = node(&tree, WINDOW_ID);
+        assert_eq!((window.role(), window.label()), (Role::Window, Some("ASCII Reef Settings")));
+        assert_eq!(tree.tree.as_ref().map(|t| t.root), Some(WINDOW_ID));
+        // the left column and the tab, the middle column in a group, the line
+        // under the scene, the footer and Done
+        let mut top: Vec<NodeId> = ORDER[..=LEFT].iter().map(|&i| item_id(i)).collect();
+        top.extend([MIDDLE_ID, CHARS_ID, FOOTER_ID, item_id(Item::Done)]);
+        assert_eq!(window.children(), top.as_slice());
+        let middle = node(&tree, MIDDLE_ID);
+        assert_eq!((middle.role(), middle.label()), (Role::Group, Some("Reef options")));
+        let rows: Vec<NodeId> = ROWS[LEFT..].iter().map(|&i| item_id(i)).collect();
+        assert_eq!(middle.children(), rows.as_slice());
+        let foot = node(&tree, FOOTER_ID);
+        let version = format!("Version {}", ascii_reef::VERSION);
+        assert_eq!((foot.role(), foot.value(), foot.live()), (Role::Label, Some(version.as_str()), Some(Live::Polite)));
+    }
+
+    #[test]
+    fn screen_readers_get_the_settings() {
+        let s = Settings {
+            music: false,
+            wallpaper_music: true,
+            volume: 35,
+            status_line: false,
+            clock: true,
+            pause_on_battery: true,
+            frame_rate: 60,
+            theme: Theme::ALL[2],
+            char_size: 150,
+            scene: SceneChoice::Aquarium,
+            reef: SceneOptions { fish_count: 3, fish_size: 50, crab: false, outlined_legs: true, ..SceneOptions::REEF },
+            ..Settings::default()
+        };
+        let tree = access_tree(&Access { error: true, ..access(s, SceneKind::Reef, Item::Done) });
+        let boxes = [
+            Item::Music,
+            Item::WallMusic,
+            Item::GiveWay,
+            Item::Status,
+            Item::Clock,
+            Item::Battery,
+            Item::Fish,
+            Item::Crab,
+        ];
+        let on: Vec<Option<Toggled>> = boxes.iter().map(|&i| node(&tree, item_id(i)).toggled()).collect();
+        let want = [false, true, true, false, true, true, true, false];
+        assert_eq!(on, want.map(|b| Some(if b { Toggled::True } else { Toggled::False })));
+        assert_eq!(reads(&tree, Item::Volume), (Some(35.0), Some(0.0), Some(100.0), Some("35%"), false));
+        // the size where 150% draws on this monitor
+        let stops = SizeStops::new(1920, 1080, 1.0);
+        let size = stops.stops[stops.index(150)];
+        let text = format!("{size}%");
+        assert_eq!(
+            reads(&tree, Item::Size),
+            (Some(f64::from(size)), Some(50.0), Some(200.0), Some(text.as_str()), false)
+        );
+        assert_eq!(reads(&tree, Item::Lowest), (Some(0.0), Some(0.0), Some(100.0), Some("0%"), false));
+        assert_eq!(reads(&tree, Item::FishSize), (Some(50.0), Some(-95.0), Some(200.0), Some("+50%"), false));
+        assert_eq!(reads(&tree, Item::Spread), (Some(0.0), Some(0.0), Some(50.0), Some("0%"), false));
+        // every slider steps as its keys move it, the character size too
+        for (item, small, page) in [(Item::Volume, 5.0, 10.0), (Item::Size, 1.0, 3.0), (Item::FishSize, 5.0, 25.0)] {
+            let n = node(&tree, item_id(item));
+            assert_eq!((n.numeric_value_step(), n.numeric_value_jump()), (Some(small), Some(page)), "{item:?}");
+        }
+        // without the crab, its options are grayed out
+        assert_eq!(reads(&tree, Item::CrabSize), (Some(0.0), Some(-95.0), Some(200.0), Some("0%"), true));
+        assert!(node(&tree, item_id(Item::Legs)).is_disabled());
+        assert!(node(&tree, segment_id(Item::Legs, 1)).is_disabled());
+        assert_eq!(toggles(&tree, Item::Rate), picked(1, 2));
+        assert_eq!(toggles(&tree, Item::Colors), picked(2, 4));
+        assert_eq!(toggles(&tree, Item::Scene), picked(1, 3));
+        assert_eq!(toggles(&tree, Item::Shown), picked(0, 2));
+        assert_eq!(toggles(&tree, Item::Count), picked(2, 5));
+        assert_eq!(toggles(&tree, Item::Legs), picked(0, 2));
+        assert_eq!(node(&tree, FOOTER_ID).value(), Some("Couldn't save the settings (see the log)"));
+        let (cols, rows, _) = grid_size(1920, 1080, 1.0, 1.5);
+        let line = format!("{cols} by {rows} characters on this monitor");
+        assert_eq!(node(&tree, CHARS_ID).value(), Some(line.as_str()));
+        // Volume grays out with both music boxes off, and the wallpaper's
+        // quiet option with its music off
+        let quiet = Settings { music: false, wallpaper_music: false, ..Settings::default() };
+        let tree = access_tree(&access(quiet, SceneKind::Reef, Item::Done));
+        assert!(node(&tree, item_id(Item::Volume)).is_disabled());
+        assert!(node(&tree, item_id(Item::GiveWay)).is_disabled());
+        assert!(!node(&tree, item_id(Item::Status)).is_disabled());
+    }
+
+    #[test]
+    fn the_middle_column_reads_the_scene_its_tab_shows() {
+        let s =
+            Settings { tank: SceneOptions { fish: true, fish_count: 2, ..SceneOptions::TANK }, ..Settings::default() };
+        let reef = access_tree(&access(s, SceneKind::Reef, Item::Done));
+        let tank = access_tree(&access(s, SceneKind::Aquarium, Item::Done));
+        assert_eq!(node(&reef, MIDDLE_ID).label(), Some("Reef options"));
+        assert_eq!(node(&tank, MIDDLE_ID).label(), Some("Aquarium options"));
+        assert_eq!(toggles(&reef, Item::Shown), picked(0, 2));
+        assert_eq!(toggles(&tank, Item::Shown), picked(1, 2));
+        assert_eq!(toggles(&reef, Item::Count), picked(0, 5));
+        assert_eq!(toggles(&tank, Item::Count), picked(1, 5));
+        // the aquarium's fish swim the whole tank, and two fish can differ in size
+        assert!(!node(&reef, item_id(Item::Lowest)).is_disabled());
+        assert!(node(&tank, item_id(Item::Lowest)).is_disabled());
+        assert!(node(&reef, item_id(Item::Spread)).is_disabled());
+        assert!(!node(&tank, item_id(Item::Spread)).is_disabled());
+    }
+
+    #[test]
+    fn screen_reader_focus_on_a_choice_row_is_its_chosen_segment() {
+        let s = Settings { theme: Theme::ALL[3], ..Settings::default() };
+        let focus = |shown, item| access_tree(&access(s, shown, item)).focus;
+        assert_eq!(focus(SceneKind::Reef, Item::Colors), segment_id(Item::Colors, 3));
+        assert_eq!(focus(SceneKind::Reef, Item::Rate), segment_id(Item::Rate, 0));
+        // Random is the default scene
+        assert_eq!(focus(SceneKind::Reef, Item::Scene), segment_id(Item::Scene, 2));
+        assert_eq!(focus(SceneKind::Aquarium, Item::Shown), segment_id(Item::Shown, 1));
+        assert_eq!(focus(SceneKind::Reef, Item::Volume), item_id(Item::Volume));
+        assert_eq!(focus(SceneKind::Reef, Item::Done), item_id(Item::Done));
+    }
+
+    #[test]
+    fn screen_reader_bounds_follow_the_layout_and_the_dpi() {
+        let at = |r: D2D_RECT_F| Some(Rect::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into()));
+        let tree = access_tree(&Access { dpi: 120.0, ..access(Settings::default(), SceneKind::Reef, Item::Done) });
+        assert_eq!(node(&tree, WINDOW_ID).transform(), Some(&Affine::scale(1.25)));
+        assert_eq!(node(&tree, WINDOW_ID).bounds(), None);
+        assert_eq!(node(&tree, item_id(Item::Volume)).bounds(), at(row(Item::Volume, WIDE)));
+        assert_eq!(node(&tree, item_id(Item::CrabSize)).bounds(), at(row(Item::CrabSize, WIDE)));
+        assert_eq!(node(&tree, segment_id(Item::Count, 4)).bounds(), at(segment(Item::Count, 4, 5)));
+        // without the scene, Done moves in and the line about it goes
+        let narrow = access_tree(&Access { width: NARROW, ..access(Settings::default(), SceneKind::Reef, Item::Done) });
+        assert!(narrow.nodes.iter().all(|(id, _)| *id != CHARS_ID));
+        assert!(!node(&narrow, WINDOW_ID).children().contains(&CHARS_ID));
+        assert_eq!(node(&narrow, item_id(Item::Done)).bounds().map(|b| b.x1), Some(f64::from(NARROW - PAD)));
+    }
+
+    #[test]
+    fn screen_reader_node_ids_lead_back_to_their_controls() {
+        let mut ids = vec![WINDOW_ID, FOOTER_ID, CHARS_ID, MIDDLE_ID];
+        for &id in &ids {
+            assert_eq!(access_target(id), None);
+        }
+        for item in ORDER {
+            assert_eq!(access_target(item_id(item)), Some((item, None)));
+            ids.push(item_id(item));
+            let n = choice_names(item).len();
+            for i in 0..n {
+                assert_eq!(access_target(segment_id(item, i)), Some((item, Some(i))));
+                ids.push(segment_id(item, i));
+            }
+            assert_eq!(access_target(segment_id(item, n)), None, "{item:?} past its last segment");
+        }
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "ids are unique");
+        let tree = access_tree(&access(Settings::default(), SceneKind::Reef, Item::Done));
+        assert!(tree.nodes.iter().all(|(id, _)| ids.contains(id)));
+        assert_eq!(tree.nodes.len(), count);
+    }
+
+    #[test]
+    fn a_screen_reader_can_type_a_slider_value_as_it_reads() {
+        let text = |s: &str| asked_value(Some(&ActionData::Value(s.into())));
+        assert_eq!(text("40"), Some(40.0));
+        assert_eq!(text(" 40 % "), Some(40.0));
+        assert_eq!(text("+50%"), Some(50.0));
+        assert_eq!(text("\u{2212}95%"), Some(-95.0));
+        assert_eq!(text("-95"), Some(-95.0));
+        assert_eq!(text("\u{b1}20%"), Some(20.0));
+        assert_eq!(text("loud"), None);
+        assert_eq!(text("NaN"), None);
+        assert_eq!(asked_value(Some(&ActionData::NumericValue(12.5))), Some(12.5));
+        assert_eq!(asked_value(Some(&ActionData::NumericValue(f64::INFINITY))), None);
+        assert_eq!(asked_value(None), None);
     }
 }

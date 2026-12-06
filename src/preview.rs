@@ -103,7 +103,8 @@ impl Preview {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 CLASS,
-                w!(""),
+                // what screen readers call it
+                w!("Scene preview"),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                 place.left,
                 place.top,

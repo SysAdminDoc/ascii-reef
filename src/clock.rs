@@ -60,7 +60,7 @@ fn drawable(text: &str) -> bool {
 }
 
 fn twelve(hour: u32) -> u32 {
-    if hour % 12 == 0 {
+    if hour.is_multiple_of(12) {
         12
     } else {
         hour % 12
