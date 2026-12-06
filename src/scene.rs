@@ -491,8 +491,23 @@ impl ReefScene {
         }
     }
 
+    /// The most columns the status line can reach: every cell drawn and the
+    /// frame rate shown with three digits.
+    fn hud_widest(&self) -> usize {
+        let cells = (self.cols * self.rows).to_string().len();
+        let text = format!(
+            "tail {:.1} Hz   speed {:.2}   chars {}   999 fps",
+            self.fish.hz as f64,
+            self.fish.speed as f64,
+            "9".repeat(cells)
+        );
+        4 + text.len()
+    }
+
     /// The clock, right-aligned on the status line's row with the same
-    /// margin, or a row lower where the status line would run into it.
+    /// margin, or a row lower where the status line could come near it.
+    /// That goes by the widest the status line can get, so the clock doesn't
+    /// hop between rows as its numbers change.
     fn draw_clock(&mut self) {
         let Some(text) = self.clock.clone() else { return };
         if !(self.rows > 24 && self.cols > 60) {
@@ -500,8 +515,7 @@ impl ReefScene {
         }
         let end = self.cols - 4;
         let Some(start) = end.checked_sub(text.len()).filter(|&s| s >= 4) else { return };
-        let hud_end = if self.show_hud { 4 + self.hud_text().len() } else { 0 };
-        let row = if hud_end + 3 > start { 3 } else { 2 };
+        let row = if self.show_hud && self.hud_widest() + 6 > start { 3 } else { 2 };
         let tint = v3(0.50, 0.55, 0.63);
         // with a blank cell either side, so a light ray never runs into the time
         let padded = std::iter::once(32).chain(text.bytes()).chain(std::iter::once(32));
@@ -691,14 +705,19 @@ mod tests {
         let row: String =
             s.buf.glyph[2 * cols..3 * cols].iter().map(|&g| if g == 0 { ' ' } else { g as char }).collect();
         assert!(row.ends_with("/ 9:41 PM ///") && row.starts_with("////"), "{row:?}");
-        // where the status line would run into it, it drops a row
-        // (62 columns: the status line with its frame rate ends at 49 or 50)
-        let mut s = ReefScene::new(62, 30, 2.0, 1);
-        s.fps = 30.0;
-        s.clock = Some("12:59 AM".into());
-        s.render();
-        let rows: Vec<String> = s.text().lines().map(String::from).collect();
-        assert!(rows[3].ends_with("12:59 AM    ") && !rows[2].contains("AM"), "{:?} {:?}", rows[2], rows[3]);
+        // where the status line could come near it, it drops a row, with the
+        // frame rate measured or not yet (62 columns: the time starts at
+        // column 50, which the status line nearly reaches with a frame rate)
+        for fps in [0.0, 30.0] {
+            let mut s = ReefScene::new(62, 30, 2.0, 1);
+            s.fps = fps;
+            s.clock = Some("12:59 AM".into());
+            s.render();
+            let rows: Vec<String> = s.text().lines().map(String::from).collect();
+            assert!(rows[3].ends_with("12:59 AM    ") && !rows[2].contains("AM"), "{:?} {:?}", rows[2], rows[3]);
+            s.fps = 999.0;
+            assert!(4 + s.hud_text().len() <= s.hud_widest(), "{}", s.hud_text());
+        }
         // too small for it, like the status line
         let mut s = ReefScene::new(40, 14, 2.0, 1);
         s.clock = Some("9:41 PM".into());

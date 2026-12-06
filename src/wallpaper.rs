@@ -119,6 +119,11 @@ pub fn paused() -> bool {
     TRAY.with(|t| t.paused.get() || t.locked.get() || t.disconnected.get())
 }
 
+/// The desktop is on screen: the session isn't locked or in the background.
+pub fn on_screen() -> bool {
+    TRAY.with(|t| !t.locked.get() && !t.disconnected.get())
+}
+
 /// Explorer may have come back (the taskbar was made again): look at once.
 pub fn take_check_now() -> bool {
     TRAY.with(|t| t.check_now.replace(false))

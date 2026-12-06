@@ -39,7 +39,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Quiet while other apps play sound.** On by default, and grayed out while **Play music on the wallpaper** is off. See [Live wallpaper](#live-wallpaper).
 - **Volume.** One level for both. At 0 the music doesn't start at all.
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995   30 fps` readout in the top left corner. The last number is the frame rate you're really getting, so it shows when a PC can't keep up.
-- **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). The preview box leaves it out.
+- **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). AM and PM marks in another script, such as Korean or Chinese, show as AM and PM. It keeps time on a paused wallpaper too. Like the status line, it's left out of the preview box and of windows too small for it.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.

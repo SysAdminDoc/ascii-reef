@@ -533,6 +533,8 @@ struct App {
     others: Option<OtherSound>,
     /// the clock's text and when it was read
     clock: Option<(String, Instant)>,
+    /// the clock's text on the last frame drawn
+    shown_clock: Option<String>,
     /// seconds of scene drawn so far, for the slow shift that spares OLED
     /// panels: time paused, covered or with the displays off doesn't count
     drawn: f64,
@@ -970,6 +972,7 @@ impl App {
         // window draws nothing)
         if drew {
             self.drawn += step as f64 * steps as f64;
+            self.shown_clock = clock;
         }
         true
     }
@@ -1164,6 +1167,7 @@ pub fn run(mode: Mode) -> i32 {
         wall: None,
         others: None,
         clock: None,
+        shown_clock: None,
         drawn: 0.0,
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
@@ -1282,6 +1286,18 @@ pub fn run(mode: Mode) -> i32 {
                 if idle.as_ref() != Some(&why) {
                     log::info(format!("nothing to draw; waiting ({why})"));
                     idle = Some(why);
+                    app.views.iter_mut().for_each(|v| v.fps.clear());
+                }
+                // the picture holds still while paused, but a clock on it
+                // keeps time
+                let seen = wallpaper::on_screen()
+                    && !FLAGS.with(|f| f.display_off.get())
+                    && app.views.iter().any(|v| !v.covered);
+                if seen && app.clock_text() != app.shown_clock {
+                    if !app.frame(0.0, 0) && !app.recover() {
+                        code = 1;
+                        break 'run;
+                    }
                     app.views.iter_mut().for_each(|v| v.fps.clear());
                 }
                 continue;
