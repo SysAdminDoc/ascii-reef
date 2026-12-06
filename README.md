@@ -36,7 +36,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 - **Play music in the screen saver.** On by default. It stops once the displays go to sleep, so it won't keep the PC awake. The small preview box never plays it.
 - **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
-- **Quiet while other apps play sound.** On by default, and grayed out until the wallpaper plays music. See [Live wallpaper](#live-wallpaper).
+- **Quiet while other apps play sound.** On by default, and grayed out while **Play music on the wallpaper** is off. See [Live wallpaper](#live-wallpaper).
 - **Volume.** One level for both. At 0 the music doesn't start at all.
 - **Show the status line.** That's the `tail 1.3 Hz   speed 0.46   chars 3995   30 fps` readout in the top left corner. The last number is the frame rate you're really getting, so it shows when a PC can't keep up.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
@@ -61,7 +61,7 @@ The reef can also sit on your desktop, behind the icons, with a fish on every mo
 
 The wallpaper is quiet until you turn on **Play music on the wallpaper** in Settings or **Music** in its tray menu. Then the screen saver's music plays at the same volume and keeps going behind your windows, maximized ones included. It fades out when a game or a video goes full screen, and stays off while the wallpaper is paused or the displays are asleep.
 
-It also makes way for other sound. When another app starts playing something, like a video in your browser or a call, the music fades out within a second and comes back about three seconds after that app goes quiet. Apps that keep a stream open on silence don't count, and neither do Windows' notification sounds or ASCII Reef itself. Untick **Quiet while other apps play sound** in Settings to keep the music going over them.
+It also makes way for other sound. When another app starts playing something on your speakers or a headset, like a video in your browser or a call, the music fades out within a second or two and comes back about three seconds after that app goes quiet. A chat ping is too short to stop it. If the sound keeps starting again as soon as the music is back, the music waits longer each time, up to half a minute. Apps that keep a stream open on silence don't count, and neither do Windows' notification sounds or ASCII Reef itself. Untick **Quiet while other apps play sound** in Settings to keep the music going over them.
 
 On battery the wallpaper draws 15 frames per second, like the screen saver. Turn on **Pause the wallpaper on battery** in Settings, or **Pause on battery** in its tray menu, and it stops drawing instead until you plug the PC back in. It does the same while Energy Saver is on.
 

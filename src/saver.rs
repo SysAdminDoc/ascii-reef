@@ -786,7 +786,19 @@ impl App {
                 self.settings = s;
             }
         }
-        let due = wallpaper::take_check_now() | (now >= wall.next_check);
+        // listening costs a look at every audio session, so only while the
+        // music could play; it starts with a look of its own, before the
+        // music has a chance to start over another app's sound
+        let s = &self.settings;
+        let listen = s.wallpaper_music
+            && s.wallpaper_music_gives_way
+            && s.volume > 0
+            && !wallpaper::paused()
+            && !FLAGS.with(|f| f.display_off.get());
+        if !listen {
+            self.others = None;
+        }
+        let due = wallpaper::take_check_now() | (now >= wall.next_check) | (listen && self.others.is_none());
         let gone = due && !(wall.desktop.is_some_and(|d| d.alive()) && self.views.iter().all(|v| window_alive(v.hwnd)));
         let retry = due && !gone && wall.retry.due(now);
         let told = FLAGS.with(|f| f.lost.replace(false) | f.display_changed.replace(false));
@@ -806,15 +818,7 @@ impl App {
         if due {
             let monitors: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
             let look = wallpaper::look(&monitors);
-            // listening costs a look at every audio session, so only while
-            // the music would play
-            let s = &self.settings;
-            let other = if s.wallpaper_music && s.wallpaper_music_gives_way && s.volume > 0 {
-                self.others.get_or_insert_with(OtherSound::new).playing(now)
-            } else {
-                self.others = None;
-                false
-            };
+            let other = listen && self.others.get_or_insert_with(OtherSound::new).playing(now);
             self.busy = look.busy.or(other.then_some("another app is playing sound"));
             for (i, (v, c)) in self.views.iter_mut().zip(look.covered).enumerate() {
                 if v.covered != c {
