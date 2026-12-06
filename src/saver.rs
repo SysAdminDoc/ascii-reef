@@ -377,6 +377,13 @@ struct FpsMeter {
 }
 
 impl FpsMeter {
+    /// Forget the count when the view stops drawing or its rate changes, so
+    /// the next reading only counts frames at the new pace (upstream's
+    /// Canvas.clear).
+    fn clear(&mut self) {
+        *self = FpsMeter::default();
+    }
+
     fn shown(&mut self, now: Instant) {
         self.shown += 1;
         let gap = self.since.map(|t| now.saturating_duration_since(t).as_secs_f64());
@@ -775,6 +782,7 @@ impl App {
                 if v.covered != c {
                     log::info(format!("monitor {i} {}", if c { "covered; not drawing it" } else { "uncovered" }));
                     v.covered = c;
+                    v.fps.clear();
                 }
                 // a new scale in Display settings comes without a display change
                 let dpi = wallpaper::monitor_dpi(&v.screen);
@@ -1176,6 +1184,7 @@ pub fn run(mode: Mode) -> i32 {
             // the music rests for it too, in App::music
             pacer = Pacer::new(frame_rate(app.settings.frame_rate, preview, power.is_some()), Instant::now());
             log::info(format!("{}: {} frames per second", power.unwrap_or("on AC power, Energy Saver off"), pacer.fps));
+            app.views.iter_mut().for_each(|v| v.fps.clear());
         }
         if wallpaper {
             let fps = app.wallpaper_tick(hinst, power.is_some());
@@ -1192,6 +1201,7 @@ pub fn run(mode: Mode) -> i32 {
                 if idle.as_ref() != Some(&why) {
                     log::info(format!("nothing to draw; waiting ({why})"));
                     idle = Some(why);
+                    app.views.iter_mut().for_each(|v| v.fps.clear());
                 }
                 continue;
             }
@@ -1199,6 +1209,7 @@ pub fn run(mode: Mode) -> i32 {
                 log::info(format!("drawing at {fps} frames per second"));
                 idle = None;
                 pacer = Pacer::new(fps, Instant::now());
+                app.views.iter_mut().for_each(|v| v.fps.clear());
                 continue;
             }
         }
@@ -1212,6 +1223,7 @@ pub fn run(mode: Mode) -> i32 {
             if !wallpaper {
                 app.music(power);
             }
+            app.views.iter_mut().for_each(|v| v.fps.clear());
             continue;
         }
         if !app.frame(pacer.step(), slots) {
@@ -1290,6 +1302,15 @@ mod tests {
             m.shown(at(4.5 + k as f64 / 15.0));
         }
         assert!((m.fps - 15.0).abs() < 0.01, "{}", m.fps);
+        // a monitor covered for 2 s: without the clear, its first half
+        // second back would count the frames before the cover over 2.5 s
+        m.clear();
+        for k in 0..15 {
+            m.shown(at(7.5 + k as f64 / 30.0));
+            assert_eq!(m.fps, 0.0, "{}: nothing to show until a new half second is counted", k);
+        }
+        m.shown(at(8.0));
+        assert!((m.fps - 30.0).abs() < 0.01, "{}", m.fps);
     }
 
     #[test]
