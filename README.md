@@ -42,9 +42,10 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
+- **Fish's lowest.** How far down the fish swims. At 0%, the default, it goes all the way down among the anemone's arms and over the sand, then comes back up. At 100% it keeps near the top of its range, the way it swam in earlier versions. Anything between sets the bottom of its range part of the way up.
 
 <p align="center">
-  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, volume at 60 percent, Show the status line on, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, and a Done button">
+  <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, volume at 60 percent, Show the status line on, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
@@ -82,7 +83,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | --- | --- |
 | `src/cellbuffer.rs` | The rasterizer. It fills triangles, draws strokes and finds the rim of each shape. |
 | `src/fish.rs` | The clownfish. Where it wants to go, how each tail beat pushes it, the bending body, the face and the fins, which are drawn as single rays. |
-| `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, springs back and moves out of the fish's way. |
+| `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the fish's way and slowly eases back. |
 | `src/scene.rs` | Light shafts, sand, drifting specks, bubbles and sea fans, plus the step that turns shaded cells into characters. |
 | `src/gpu.rs`, `src/shader.hlsl` | One full-screen Direct3D 11 pass that looks each pixel up in a DirectWrite glyph atlas (`src/atlas.rs`) and adds a soft glow. A phosphor color is applied there too. |
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
@@ -113,7 +114,7 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /w` | in an ordinary window |
 | `target\release\AsciiReef.exe /c` | the settings window |
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
-| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green` and `--char-size 150` match the options, and `--shift` moves the picture as the screen saver would have by then |
+| `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150` and `--lowest 0.5` match the options, and `--shift` moves the picture as the screen saver would have by then |
 | `cargo test` | the unit tests |
 | `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
 

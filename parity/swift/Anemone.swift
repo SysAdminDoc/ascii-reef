@@ -1,8 +1,8 @@
 import Foundation
 import simd
 
-/// A sea anemone: arms are chains of points that sway in the surge, spring
-/// back to where they grew and make room for the fish.
+/// A sea anemone: arms are chains of points that sway in the surge, make
+/// room for the fish and then ease back to where they grew.
 final class Anemone {
     static let nodes = 12
     static let ramp: [UInt8] = Array(".:;io08".utf8)
@@ -18,6 +18,9 @@ final class Anemone {
         var rest: [V3]
         var pos: [V3]
         var prev: [V3]
+        /// how far the fish has bent each point away from where it rests: it
+        /// eases off over a few seconds, it does not spring back
+        var bend: [V3]
     }
 
     var arms: [Arm] = []
@@ -49,7 +52,8 @@ final class Anemone {
                 bright: rng.range(0.78, 1.0),
                 ph1: rng.range(0, TAU), ph2: rng.range(0, TAU),
                 f1: rng.range(0.5, 1.1), f2: rng.range(0.4, 0.9),
-                rest: rest, pos: rest, prev: rest))
+                rest: rest, pos: rest, prev: rest,
+                bend: [V3](repeating: .zero, count: n)))
         }
     }
 
@@ -71,17 +75,34 @@ final class Anemone {
                 let w1 = sin(t * f1 + ph1 - 2.2 * u)
                 let w2 = cos(t * f2 + ph2 - 2.0 * u)
                 let own = V3(w1, 0.3 * w1 * w2, w2) * (0.055 * u)
-                let target = arms[a].rest[k] + surge + own
-
+                // Soft arms in water: once bent they drift back slowly and
+                // do not swing past where they rest. The bend fades on its
+                // own; the arm only follows it.
+                var bend = arms[a].bend[k] * exp(-dt / lerp(1.8, 2.8, u))
                 var p = arms[a].pos[k]
-                var v = (p - arms[a].prev[k]) * 0.9
                 // water dragged along by the fish
                 let fd = p - fish.pos
                 let near = exp(-simd_length_squared(fd) / 0.2)
-                v += fish.vel * (near * 0.012)
+                bend += fish.vel * (near * u * 0.8 * dt)
+                let target = arms[a].rest[k] + surge + own + bend
+
+                let v = (p - arms[a].prev[k]) * 0.9
                 arms[a].prev[k] = p
                 p += v + (target - p) * lerp(0.11, 0.03, u)
-                if let q = fish.pushOut(p, margin: rad) { p = lerp(p, q, 0.6) }
+                if let q = fish.pushOut(p, margin: rad) {
+                    // pushed aside, and it stays aside for a while
+                    let moved = (q - p) * 0.6
+                    p += moved
+                    bend += moved
+                }
+                // pressed down, it lies on the sand, not in it
+                if p.y < rad {
+                    bend.y += rad - p.y
+                    p.y = rad
+                }
+                let bl = simd_length(bend)
+                if bl > 0.9 { bend *= 0.9 / bl }
+                arms[a].bend[k] = bend
                 arms[a].pos[k] = p
             }
             // links keep their length

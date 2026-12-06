@@ -1,7 +1,7 @@
 //! Prints frames of the scene as text plus exact state, in the same format as
 //! parity/main.swift, so the port can be compared with the Swift original.
 //!
-//!   cargo run --release --example dump -- 190x62 2 7 1,5,14.5
+//!   cargo run --release --example dump -- 190x62 2 7 1,5,14.5 [LOWEST]
 
 use ascii_reef::ReefScene;
 
@@ -17,7 +17,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 4 {
-        eprintln!("usage: dump COLSxROWS ASPECT SEED T1,T2,...");
+        eprintln!("usage: dump COLSxROWS ASPECT SEED T1,T2,... [LOWEST]");
         std::process::exit(2);
     }
     let (cols, rows) = args[0].split_once('x').expect("COLSxROWS");
@@ -29,6 +29,9 @@ fn main() {
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
     let mut scene = ReefScene::new(cols, rows, aspect, seed);
+    if let Some(lowest) = args.get(4) {
+        scene.set_lowest(lowest.parse().unwrap());
+    }
     println!("grid {}x{} seed {}", scene.cols, scene.rows, seed);
     let mut now: f32 = 0.0;
     for (i, t) in times.into_iter().enumerate() {

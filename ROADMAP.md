@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Port upstream's 1.0.4 motion
-  Why: Upstream's fish now swims up and down with a "Fish's lowest level" option, the anemone's arms ease back, and the sea fans lean after the fish, so the Windows scene moves less than the macOS one.
-  Evidence: a0s/ascii-reef v1.0.4 release notes (2026-12-04).
-  Touches: `src/fish.rs`, `src/anemone.rs`, `src/scene.rs`, `src/settings.rs` and `src/config.rs` (the new option), `parity/swift` refreshed from upstream v1.0.4, `parity/run.ps1`.
-  Acceptance: `parity/run.ps1` passes against upstream 1.0.4's Swift for the same seed and frames. The new option is saved and read back from the registry. The README lists it.
-  Complexity: M
-
 ### P3
 
 - [ ] P3 — Check that dismissing the saver never leaks a key or gets stuck over an elevated window
@@ -74,7 +67,7 @@
 - [ ] P3 — One to five fish
   Why: Upstream now lets people pick 1 to 5 fish with a school spread setting.
   Evidence: a0s/ascii-reef v1.2.0 release notes.
-  Touches: `src/fish.rs`, `src/scene.rs` (a list of fish sharing the anemone), `src/settings.rs`, `src/config.rs`, `parity/swift`. Lands after the 1.0.4 motion port.
+  Touches: `src/fish.rs`, `src/scene.rs` (a list of fish sharing the anemone), `src/settings.rs`, `src/config.rs`, `parity/swift`.
   Acceptance: 1 to 5 fish draw and swim. One fish matches today's frames exactly. `parity/run.ps1` passes against upstream 1.2.0 for each count.
   Complexity: M
 

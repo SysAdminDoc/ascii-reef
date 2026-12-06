@@ -9,6 +9,12 @@ final class ReefScene {
     private(set) var cam = Camera()
     private(set) var time: Float = 0
     var showHUD = true
+    /// How far down the fish swims, 0...1: 0 is all the way to the sand,
+    /// 1 keeps it at the top of its range.
+    var lowest: Float {
+        get { bounds.lowest }
+        set { bounds.lowest = clampf(newValue, 0, 1) }
+    }
 
     let fish = Fish()
     let anemone: Anemone
@@ -32,7 +38,7 @@ final class ReefScene {
     private let visW: Float
     private let visH: Float
     private let topY: Float
-    private let bounds: SwimBounds
+    private var bounds: SwimBounds
     private var glowA: [V3]
     private var glowB: [V3]
 
@@ -68,7 +74,7 @@ final class ReefScene {
         anemone = Anemone(rx: rx, rz: 0.7, count: Int(36 * rx / 0.9), rng: &rng)
         bounds = SwimBounds(
             halfW: min(visW * 0.5, 3.8), top: min(topY, 3.6), eye: cam.pos,
-            yLo: 0.75, zLo: -0.7, zHi: 1.1, home: rx)
+            yLo: 0.30, zLo: -0.7, zHi: 1.1, home: rx, homeZ: anemone.rz)
 
         for _ in 0..<Int(70 * max(visW, visH) / 2.7) {
             snow.append(Snow(
@@ -179,19 +185,24 @@ final class ReefScene {
         pack()
     }
 
+    /// Where a point of a sea fan is now. It sways with the water and, like
+    /// the arms of the anemone, goes along with the water the fish drags
+    /// past. The higher up the fan, the more it gives; the foot stays put.
+    @inline(__always) private func swayed(_ p: V3, _ ph: Float) -> V3 {
+        let near = exp(-simd_length_squared(p - fish.pos) / 0.2)
+        return p + V3(0.05 * p.y * sin(time * 0.6 + ph + p.y * 2), 0, 0) + fish.vel * (near * 0.5 * p.y)
+    }
+
     private func drawCorals() {
         for c in corals {
             for s in c.segs {
-                let sa = 0.05 * s.a.y * sin(time * 0.6 + c.ph + s.a.y * 2)
-                let sb = 0.05 * s.b.y * sin(time * 0.6 + c.ph + s.b.y * 2)
-                let a = cam.project(s.a + V3(sa, 0, 0))
-                let b = cam.project(s.b + V3(sb, 0, 0))
+                let a = cam.project(swayed(s.a, c.ph))
+                let b = cam.project(swayed(s.b, c.ph))
                 let lit = (0.35 + 0.9 * s.b.y) * fog(b.z)
                 buf.stroke(a, b, c.tint * min(lit, 0.85))
             }
             for (i, t) in c.tips.enumerated() {
-                let st = 0.05 * t.y * sin(time * 0.6 + c.ph + t.y * 2)
-                let p = cam.project(t + V3(st, 0.02, 0))
+                let p = cam.project(swayed(t, c.ph) + V3(0, 0.02, 0))
                 let lit = min((0.5 + 0.9 * t.y) * fog(p.z), 1)
                 buf.plot(V3(p.x, p.y, p.z - 0.01), i % 3 == 0 ? ch("o") : ch("*"), c.tint * lit)
             }

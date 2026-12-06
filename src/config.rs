@@ -45,8 +45,17 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 8] =
-    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Battery, Item::Rate, Item::Colors, Item::Size];
+const ROWS: [Item; 9] = [
+    Item::Music,
+    Item::WallMusic,
+    Item::Volume,
+    Item::Status,
+    Item::Battery,
+    Item::Rate,
+    Item::Colors,
+    Item::Size,
+    Item::Lowest,
+];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
@@ -225,10 +234,11 @@ enum Item {
     Rate,
     Colors,
     Size,
+    Lowest,
     Done,
 }
 
-const ORDER: [Item; 9] = [
+const ORDER: [Item; 10] = [
     Item::Music,
     Item::WallMusic,
     Item::Volume,
@@ -237,6 +247,7 @@ const ORDER: [Item; 9] = [
     Item::Rate,
     Item::Colors,
     Item::Size,
+    Item::Lowest,
     Item::Done,
 ];
 
@@ -421,6 +432,7 @@ impl Ui {
     fn slider(&self, item: Item) -> Option<(i32, i32, i32)> {
         match item {
             Item::Volume => Some((self.s.volume as i32, 0, 100)),
+            Item::Lowest => Some((self.s.fish_lowest as i32, 0, 100)),
             Item::Size => {
                 // where the saved size draws, which a size from v1.1.0 may sit between
                 let stops = size_stops(self.hwnd);
@@ -432,8 +444,8 @@ impl Ui {
     }
 
     /// How far a slider moves for Left and Right (and a wheel notch), and
-    /// for Page Up and Page Down: percent on the volume, stops on the
-    /// character size.
+    /// for Page Up and Page Down: percent on the volume and the fish's
+    /// lowest level, stops on the character size.
     fn steps(item: Item) -> (i32, i32) {
         if item == Item::Size {
             (1, 3)
@@ -458,6 +470,13 @@ impl Ui {
                 let v = v.clamp(0, 100) as u32;
                 if v != self.s.volume {
                     self.s.volume = v;
+                    self.save();
+                }
+            }
+            Item::Lowest => {
+                let v = v.clamp(0, 100) as u32;
+                if v != self.s.fish_lowest {
+                    self.s.fish_lowest = v;
                     self.save();
                 }
             }
@@ -547,7 +566,7 @@ impl Ui {
                 self.choose(item, (i + 1) % n);
             }
             Item::Done => return After::Close,
-            Item::Volume | Item::Size => {}
+            Item::Volume | Item::Size | Item::Lowest => {}
         }
         After::Nothing
     }
@@ -739,7 +758,8 @@ impl Ui {
         }
 
         // sliders
-        for (item, label) in [(Item::Volume, "Volume"), (Item::Size, "Character size")] {
+        for (item, label) in [(Item::Volume, "Volume"), (Item::Size, "Character size"), (Item::Lowest, "Fish's lowest")]
+        {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
             let r = row(item);
             let y = mid(&r);

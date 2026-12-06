@@ -1,7 +1,8 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
-//! The original macOS saver's three options and defaults, plus the frame
-//! rate, the colors, the character size, and music and pausing on battery
-//! for the live wallpaper.
+//! The original macOS saver's options and defaults (music, volume, status
+//! line and, since its 1.0.4, the fish's lowest level), plus the frame rate,
+//! the colors, the character size, and music and pausing on battery for the
+//! live wallpaper.
 
 use ascii_reef::gpu::Theme;
 
@@ -32,6 +33,9 @@ pub struct Settings {
     /// the wallpaper stops drawing while the PC saves power (battery, Energy
     /// Saver), instead of drawing 15 frames a second; off by default
     pub pause_on_battery: bool,
+    /// how far down the fish swims, in percent of the way from the sand
+    /// (0, the default) to the top of its range (100)
+    pub fish_lowest: u32,
 }
 
 /// The character size range, in percent.
@@ -66,6 +70,7 @@ impl Default for Settings {
             theme: Theme::Reef,
             char_size: 100,
             pause_on_battery: false,
+            fish_lowest: 0,
         }
     }
 }
@@ -99,7 +104,13 @@ impl Settings {
             theme: read_dword(w!("Theme")).map_or(d.theme, Theme::from_index),
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
             pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
+            fish_lowest: read_dword(w!("FishLowest")).map_or(d.fish_lowest, |v| v.min(100)),
         }
+    }
+
+    /// The fish's lowest level as the scene wants it, 0.0..=1.0.
+    pub fn lowest(&self) -> f32 {
+        self.fish_lowest.min(100) as f32 / 100.0
     }
 
     /// Volume as the player wants it, 0.0..=1.0.
@@ -132,6 +143,7 @@ impl Settings {
             (w!("Theme"), self.theme.index()),
             (w!("CharSize"), char_size_from(self.char_size)),
             (w!("PauseOnBattery"), self.pause_on_battery as u32),
+            (w!("FishLowest"), self.fish_lowest.min(100)),
         ];
         let mut result = Ok(());
         for (name, v) in values {
@@ -185,6 +197,17 @@ mod tests {
         let d = Settings::default();
         assert!(d.music);
         assert!(!d.wallpaper_music);
+    }
+
+    #[test]
+    fn the_fish_uses_every_height_by_default() {
+        // upstream 1.0.4's default, 0.0
+        let d = Settings::default();
+        assert_eq!(d.fish_lowest, 0);
+        assert_eq!(d.lowest(), 0.0);
+        let s = Settings { fish_lowest: 250, ..d };
+        assert_eq!(s.lowest(), 1.0);
+        assert_eq!(Settings { fish_lowest: 40, ..d }.lowest(), 0.4);
     }
 
     #[test]

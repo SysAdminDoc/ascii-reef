@@ -2,7 +2,7 @@
 // examples/dump.rs. Built by parity/run.ps1 together with the unchanged
 // Core, CellBuffer, Fish, Anemone and Scene sources.
 //
-//   reef-dump 190x62 2 7 1,5,14.5
+//   reef-dump 190x62 2 7 1,5,14.5 [LOWEST]
 
 import Foundation
 
@@ -19,7 +19,7 @@ func hex(_ f: Float) -> String { String(f.bitPattern, radix: 16) }
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard args.count >= 4 else {
-    FileHandle.standardError.write("usage: reef-dump COLSxROWS ASPECT SEED T1,T2,...\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: reef-dump COLSxROWS ASPECT SEED T1,T2,... [LOWEST]\n".data(using: .utf8)!)
     exit(2)
 }
 let size = args[0].split(separator: "x").compactMap { Int($0) }
@@ -28,6 +28,7 @@ let seed = UInt64(args[2])!
 let times = args[3].split(separator: ",").compactMap { Float($0) }.sorted()
 
 let scene = ReefScene(cols: size[0], rows: size[1], cellAspect: aspect, seed: seed)
+if args.count > 4 { scene.lowest = Float(args[4])! }
 var out = "grid \(scene.cols)x\(scene.rows) seed \(seed)\n"
 var now: Float = 0
 for (i, t) in times.enumerated() {

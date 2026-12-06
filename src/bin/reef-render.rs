@@ -4,6 +4,7 @@
 //!   reef-render [--size 1512x982] [--scale 2] [--times 5,12,30] [--seed 7]
 //!               [--out frame.png] [--text] [--no-hud] [--debug] [--warp]
 //!               [--theme reef|green|amber|white] [--char-size 50..200] [--shift]
+//!               [--lowest 0..1]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 //!
 //! `--shift` moves each frame the cell the saver would have moved it to by
@@ -52,6 +53,7 @@ fn main() {
     let mut theme = Theme::Reef;
     let mut char_size = 100u32;
     let mut shift = false;
+    let mut lowest = 0.0f32;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -95,6 +97,13 @@ fn main() {
                 }
             }
             "--shift" => shift = true,
+            "--lowest" => {
+                let v = value();
+                lowest = v.parse().ok().filter(|n: &f32| (0.0..=1.0).contains(n)).unwrap_or_else(|| {
+                    eprintln!("--lowest takes a number from 0 (down to the sand) to 1 (the top), not {v}");
+                    exit(2);
+                });
+            }
             "--version" => {
                 println!("reef-render {}", ascii_reef::VERSION);
                 return;
@@ -113,6 +122,7 @@ fn main() {
     grid.layout(&gpu, pw, ph, scale, char_size as f64 / 100.0).unwrap_or_else(|e| fail(&format!("layout failed: {e}")));
     let mut scene = ReefScene::new(grid.cols, grid.rows, grid.cell_aspect(), seed);
     scene.show_hud = hud;
+    scene.set_lowest(lowest);
     eprintln!(
         "grid {}x{}, cell {}x{} px, font {}, {} ({})",
         grid.cols, grid.rows, grid.cell_w, grid.cell_h, grid.font, gpu.adapter, gpu.kind

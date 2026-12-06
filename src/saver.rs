@@ -865,7 +865,8 @@ impl App {
                 self.seeds += 1;
                 let seed = random_seed(self.seeds);
                 // the fish starts somewhere new on every monitor and every start
-                let scene = ReefScene::scattered(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed);
+                let scene =
+                    ReefScene::scattered(v.grid.cols, v.grid.rows, v.grid.cell_aspect(), seed, self.settings.lowest());
                 let at = scene.fish.pos;
                 log::info(format!(
                     "scene {}x{} cells of {}x{} px ({}), seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
@@ -878,6 +879,7 @@ impl App {
             let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
             scene.fps = v.fps.fps;
+            scene.set_lowest(self.settings.lowest());
             move_scene(scene, step, steps);
             scene.render();
             match target.rtv() {

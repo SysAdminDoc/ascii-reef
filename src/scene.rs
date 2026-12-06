@@ -62,21 +62,36 @@ pub struct ReefScene {
     glow_b: Vec<V3>,
 }
 
+/// Mixed into the seed for the dice that place a scattered fish (upstream's
+/// `seed ^ 0x5CA77E2`).
+const SCATTER_DICE: u64 = 0x05CA_77E2;
+
 impl ReefScene {
     /// The scene for a seed, with the fish at the one place it always
     /// starts (what the parity test checks against the Swift original).
     pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, false)
+        ReefScene::build(cols, rows, cell_aspect, seed, false, 0.0)
     }
 
-    /// The same scene, but the fish starts anywhere it might swim. It
-    /// throws dice of its own for that, so the anemone, the sea fans and the
-    /// snow are the ones `new` makes for the seed.
-    pub fn scattered(cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
-        ReefScene::build(cols, rows, cell_aspect, seed, true)
+    /// The same scene, but the fish starts anywhere it might swim, down to
+    /// `lowest` (see `set_lowest`). It throws dice of its own for that, so
+    /// the anemone, the sea fans and the snow are the ones `new` makes for
+    /// the seed.
+    pub fn scattered(cols: usize, rows: usize, cell_aspect: f32, seed: u64, lowest: f32) -> ReefScene {
+        ReefScene::build(cols, rows, cell_aspect, seed, true, lowest)
     }
 
-    fn build(cols: usize, rows: usize, cell_aspect: f32, seed: u64, scattered: bool) -> ReefScene {
+    /// How far down the fish swims, 0..=1: 0 is all the way to the sand,
+    /// 1 keeps it at the top of its range.
+    pub fn lowest(&self) -> f32 {
+        self.bounds.lowest
+    }
+
+    pub fn set_lowest(&mut self, v: f32) {
+        self.bounds.lowest = clampf(v, 0.0, 1.0);
+    }
+
+    fn build(cols: usize, rows: usize, cell_aspect: f32, seed: u64, scattered: bool, lowest: f32) -> ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
@@ -106,10 +121,12 @@ impl ReefScene {
             half_w: mn(vis_w * 0.5, 3.8),
             top: mn(top_y, 3.6),
             eye: cam.pos,
-            y_lo: 0.75,
+            y_lo: 0.30,
             z_lo: -0.7,
             z_hi: 1.1,
             home: rx,
+            home_z: anemone.rz,
+            lowest: 0.0,
         };
 
         let mut snow = Vec::new();
@@ -163,8 +180,9 @@ impl ReefScene {
             glow_b: vec![V3::ZERO; n],
         };
         scene.fish.pos = v3(rx * 0.9, 1.5, 0.6);
+        scene.set_lowest(lowest);
         if scattered {
-            let mut dice = Rng::new(seed ^ 0x05CA_77E2);
+            let mut dice = Rng::new(seed ^ SCATTER_DICE);
             let b = scene.bounds;
             scene.fish.scatter(&mut dice, &b);
         }
@@ -190,7 +208,7 @@ impl ReefScene {
         self.time += h;
         let time = self.time;
         self.fish.update(h, time, &mut self.rng, &self.bounds);
-        self.anemone.step(time, &self.fish);
+        self.anemone.step(h, time, &self.fish);
 
         let (vis_w, top_y) = (self.vis_w, self.top_y);
         for s in self.snow.iter_mut() {
@@ -262,18 +280,24 @@ impl ReefScene {
         let time = self.time;
         let cam = &self.cam;
         let buf = &mut self.buf;
+        let (fish_pos, fish_vel) = (self.fish.pos, self.fish.vel);
+        // Where a point of a sea fan is now. It sways with the water and,
+        // like the arms of the anemone, goes along with the water the fish
+        // drags past. The higher up the fan, the more it gives; the foot
+        // stays put.
+        let swayed = |p: V3, ph: f32| {
+            let near = (-length_squared(p - fish_pos) / 0.2).exp();
+            p + v3(0.05 * p.y * (time * 0.6 + ph + p.y * 2.0).sin(), 0.0, 0.0) + fish_vel * (near * 0.5 * p.y)
+        };
         for c in &self.corals {
             for &(a0, b0) in &c.segs {
-                let sa = 0.05 * a0.y * (time * 0.6 + c.ph + a0.y * 2.0).sin();
-                let sb = 0.05 * b0.y * (time * 0.6 + c.ph + b0.y * 2.0).sin();
-                let a = cam.project(a0 + v3(sa, 0.0, 0.0));
-                let b = cam.project(b0 + v3(sb, 0.0, 0.0));
+                let a = cam.project(swayed(a0, c.ph));
+                let b = cam.project(swayed(b0, c.ph));
                 let lit = (0.35 + 0.9 * b0.y) * fog(b.z);
                 buf.stroke(a, b, c.tint * mn(lit, 0.85), 0);
             }
             for (i, &t) in c.tips.iter().enumerate() {
-                let st = 0.05 * t.y * (time * 0.6 + c.ph + t.y * 2.0).sin();
-                let p = cam.project(t + v3(st, 0.02, 0.0));
+                let p = cam.project(swayed(t, c.ph) + v3(0.0, 0.02, 0.0));
                 let lit = mn((0.5 + 0.9 * t.y) * fog(p.z), 1.0);
                 buf.plot(v3(p.x, p.y, p.z - 0.01), if i % 3 == 0 { b'o' } else { b'*' }, c.tint * lit);
             }
@@ -637,39 +661,122 @@ mod tests {
         // some pairs of small neighbors together (its `| 1`), as Swift's does
         let seeds =
             [6_168_680_868_707_000_123, 507_432_205_954_554_353, 3_141_592_653_589_793, 2_718_281_828_459, 77_777, 42];
-        let starts: Vec<V3> = seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed).fish.pos).collect();
+        let starts: Vec<V3> =
+            seeds.iter().map(|&seed| ReefScene::scattered(190, 62, 2.0, seed, 0.0).fish.pos).collect();
         for (i, a) in starts.iter().enumerate() {
             for b in &starts[i + 1..] {
                 assert!(length(*a - *b) > 0.05, "{a:?} and {b:?}");
             }
         }
         // the same seed puts it in the same place
-        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3]).fish.pos, starts[3]);
+        assert_eq!(ReefScene::scattered(190, 62, 2.0, seeds[3], 0.0).fish.pos, starts[3]);
         // and `new` keeps the one start the parity test checks
-        assert_eq!(ReefScene::new(190, 62, 2.0, 1).fish.pos, ReefScene::new(190, 62, 2.0, 2).fish.pos);
-        assert!(length(ReefScene::new(190, 62, 2.0, 1).fish.pos - starts[0]) > 0.05);
+        assert_eq!(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos, ReefScene::new(190, 62, 2.0, seeds[1]).fish.pos);
+        assert!(length(ReefScene::new(190, 62, 2.0, seeds[0]).fish.pos - starts[0]) > 0.05);
     }
 
     #[test]
     fn a_scattered_scene_is_the_same_reef_and_the_fish_stays_in_view() {
-        for seed in 1..=20 {
+        for seed in [6_168_680_868_707_000_123, 3_141_592_653_589_793, 77_777] {
             for (c, r) in [(190, 62), (60, 190), (120, 40)] {
-                let a = ReefScene::new(c, r, 2.0, seed);
-                let mut b = ReefScene::scattered(c, r, 2.0, seed);
-                assert!(a.snow.iter().zip(&b.snow).all(|(x, y)| x.p == y.p), "seed {seed}");
-                assert_eq!(a.corals.len(), b.corals.len());
-                // where it's put is a place the whole fish is in view
-                let mut f = Fish::new();
-                f.scatter(&mut Rng::new(seed), &b.bounds);
-                assert_eq!(b.bounds.fit(f.pos, 0.9), f.pos, "seed {seed} {c}x{r}");
-                assert!(f.pos.z >= b.bounds.z_lo && f.pos.z <= b.bounds.z_hi);
-                for _ in 0..(30 * 60) {
-                    b.advance(1.0 / 30.0);
+                for lowest in [0.0, 1.0] {
+                    let a = ReefScene::new(c, r, 2.0, seed);
+                    let mut b = ReefScene::scattered(c, r, 2.0, seed, lowest);
+                    let what = format!("seed {seed} {c}x{r} lowest {lowest}");
+                    assert!(a.snow.iter().zip(&b.snow).all(|(x, y)| x.p == y.p), "{what}");
+                    assert_eq!(a.corals.len(), b.corals.len(), "{what}");
+                    assert_eq!(a.anemone.arms.len(), b.anemone.arms.len(), "{what}");
+                    assert!(a
+                        .anemone
+                        .arms
+                        .iter()
+                        .zip(&b.anemone.arms)
+                        .all(|(x, y)| x.root == y.root && x.rest == y.rest));
+                    // the start the scene's own dice give: in view, as high as
+                    // `lowest` allows and no higher than the ceiling
+                    let bounds = b.bounds;
+                    let mut f = Fish::new();
+                    f.scatter(&mut Rng::new(seed ^ SCATTER_DICE), &bounds);
+                    let at = f.pos;
+                    assert_eq!(bounds.fit(at, 0.9).x, at.x, "{what}: {at:?}");
+                    assert!(at.z >= bounds.z_lo && at.z <= bounds.z_hi, "{what}: {at:?}");
+                    let (bed, top) = (bounds.bed(at.x, at.z), bounds.ceiling(at.z));
+                    assert!(at.y >= lerp(bed, top, lowest) - 1e-4 && at.y <= top + 1e-4, "{what}: {at:?}");
+                    // and it stays over the sand and in view for a minute
+                    for k in 0..(30 * 60) {
+                        b.advance(1.0 / 30.0);
+                        let q = b.fish.pos;
+                        assert!(q.y > 0.0 && q.y < bounds.top + 0.3, "{what}, frame {k}: {q:?}");
+                        assert!(q.x.abs() < bounds.half_w + 0.5, "{what}, frame {k}: {q:?}");
+                    }
                 }
-                let q = b.fish.pos;
-                assert!(q.x.is_finite() && q.y.is_finite() && q.z.is_finite());
             }
         }
+    }
+
+    #[test]
+    fn scattered_starts_spread_out_instead_of_piling_on_the_edges() {
+        let b = ReefScene::new(190, 62, 2.0, 7).bounds;
+        let (mut on_side, mut on_top) = (0, 0);
+        let n = 400;
+        for k in 0..n {
+            let mut f = Fish::new();
+            f.scatter(&mut Rng::new(k * 1_000_003 + 12_345), &b);
+            let p = f.pos;
+            let edge = b.fit(v3(b.half_w, 0.0, p.z), 0.9).x;
+            if (p.x.abs() - edge).abs() < 1e-4 {
+                on_side += 1;
+            }
+            if (p.y - b.ceiling(p.z)).abs() < 1e-4 {
+                on_top += 1;
+            }
+        }
+        // a pick on a clamp's edge would be one in several; a spread one hardly ever
+        assert!(on_side * 20 < n, "{on_side} of {n} starts on the side of the view");
+        assert!(on_top * 20 < n, "{on_top} of {n} starts at the ceiling");
+    }
+
+    #[test]
+    fn the_fish_swims_down_as_far_as_lowest_lets_it() {
+        // upstream 1.0.4: at 0 it goes down to the sand (the bed is 0.30 off
+        // the anemone); at 1 every place it picks stays at the top of its
+        // range, 1.05 and up on a wide screen
+        let lowest_y = |lowest: f32| {
+            let mut s = ReefScene::new(190, 62, 2.0, 3_141_592_653_589_793);
+            s.set_lowest(lowest);
+            let mut lo = f32::MAX;
+            for _ in 0..(30 * 300) {
+                s.advance(1.0 / 30.0);
+                lo = lo.min(s.fish.pos.y);
+            }
+            lo
+        };
+        let (down, up) = (lowest_y(0.0), lowest_y(1.0));
+        assert!(down < 0.6, "at 0 the fish never got lower than {down}");
+        // at 1 the lowest it means to go is where it looks through the
+        // glass, a third of the way up from eye level at its nearest
+        let b = ReefScene::new(190, 62, 2.0, 7).bounds;
+        let near = mn(2.35, b.eye.z * (1.0 - 0.86 / b.half_w));
+        let glass = b.eye.y + (b.top - b.eye.y) * ((b.eye.z - near) / b.eye.z) * 0.3;
+        assert!(up > mn(glass, 1.05) - 0.1, "at 1 the fish still went down to {up} (the glass {glass})");
+        // every place it picks: from the bed up at 0, the top of the range at 1
+        let mut b = b;
+        let p = v3(2.0, 1.4, 0.5);
+        let close = |a: V3, b: V3| length(a - b) < 1e-5;
+        b.lowest = 1.0;
+        for u in [0.0, 0.3, 0.999] {
+            assert!(close(b.level(p, u), p), "{u}: {:?}", b.level(p, u));
+        }
+        b.lowest = 0.0;
+        assert_eq!(b.level(p, 0.0).y, b.bed(p.x, p.z));
+        assert!(close(b.level(p, 1.0), p));
+        b.lowest = 0.5;
+        assert_eq!(b.level(p, 0.0).y, lerp(b.bed(p.x, p.z), p.y, 0.5));
+        let mut s = ReefScene::new(190, 62, 2.0, 7);
+        s.set_lowest(7.0);
+        assert_eq!(s.lowest(), 1.0);
+        s.set_lowest(-1.0);
+        assert_eq!(s.lowest(), 0.0);
     }
 
     #[test]

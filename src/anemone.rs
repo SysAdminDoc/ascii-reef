@@ -22,10 +22,13 @@ pub struct Arm {
     pub rest: [V3; NODES],
     pub pos: [V3; NODES],
     pub prev: [V3; NODES],
+    /// how far the fish has bent each point away from where it rests: it
+    /// eases off over a few seconds, it does not spring back
+    pub bend: [V3; NODES],
 }
 
-/// A sea anemone: arms are chains of points that sway in the surge, spring
-/// back to where they grew and make room for the fish.
+/// A sea anemone: arms are chains of points that sway in the surge, make
+/// room for the fish and then ease back to where they grew.
 pub struct Anemone {
     pub arms: Vec<Arm>,
     pub rx: f32,
@@ -69,12 +72,13 @@ impl Anemone {
                 rest,
                 pos: rest,
                 prev: rest,
+                bend: [V3::ZERO; NODES],
             });
         }
         Anemone { arms, rx, rz }
     }
 
-    pub fn step(&mut self, t: f32, fish: &Fish) {
+    pub fn step(&mut self, dt: f32, t: f32, fish: &Fish) {
         let n = NODES;
         for arm in self.arms.iter_mut() {
             let root = arm.root;
@@ -92,19 +96,36 @@ impl Anemone {
                 let w1 = (t * f1 + ph1 - 2.2 * u).sin();
                 let w2 = (t * f2 + ph2 - 2.0 * u).cos();
                 let own = v3(w1, 0.3 * w1 * w2, w2) * (0.055 * u);
-                let target = arm.rest[k] + surge + own;
-
+                // Soft arms in water: once bent they drift back slowly and
+                // do not swing past where they rest. The bend fades on its
+                // own; the arm only follows it.
+                let mut bend = arm.bend[k] * (-dt / lerp(1.8, 2.8, u)).exp();
                 let mut p = arm.pos[k];
-                let mut v = (p - arm.prev[k]) * 0.9;
                 // water dragged along by the fish
                 let fd = p - fish.pos;
                 let near = (-length_squared(fd) / 0.2).exp();
-                v += fish.vel * (near * 0.012);
+                bend += fish.vel * (near * u * 0.8 * dt);
+                let target = arm.rest[k] + surge + own + bend;
+
+                let v = (p - arm.prev[k]) * 0.9;
                 arm.prev[k] = p;
                 p += v + (target - p) * lerp(0.11, 0.03, u);
                 if let Some(q) = fish.push_out(p, rad) {
-                    p = lerp3(p, q, 0.6);
+                    // pushed aside, and it stays aside for a while
+                    let moved = (q - p) * 0.6;
+                    p += moved;
+                    bend += moved;
                 }
+                // pressed down, it lies on the sand, not in it
+                if p.y < rad {
+                    bend.y += rad - p.y;
+                    p.y = rad;
+                }
+                let bl = length(bend);
+                if bl > 0.9 {
+                    bend = bend * (0.9 / bl);
+                }
+                arm.bend[k] = bend;
                 arm.pos[k] = p;
             }
             // links keep their length

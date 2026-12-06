@@ -11,21 +11,49 @@ pub struct SwimBounds {
     pub top: f32,
     /// where the camera is
     pub eye: V3,
+    /// as low as the fish goes: its belly all but on the sand
     pub y_lo: f32,
     pub z_lo: f32,
     pub z_hi: f32,
     /// half width of the anemone
     pub home: f32,
+    /// and half its depth
+    pub home_z: f32,
+    /// How far down the fish swims: the bottom of its range as a share of
+    /// the way up from the lowest it can go to the top of the range. 0 lets
+    /// it go all the way down, 1 keeps it at the top.
+    pub lowest: f32,
 }
 
 impl SwimBounds {
+    /// As high as the fish can be at this depth and still be in view whole.
+    pub fn ceiling(&self, z: f32) -> f32 {
+        let k = mx(self.eye.z - z, 1.0) / self.eye.z;
+        mx(self.eye.y + (self.top - self.eye.y) * k - 0.66, self.y_lo + 0.45)
+    }
+
     /// Pull a point back to where the whole fish is still in view: the
     /// nearer it comes, the less room there is.
     pub fn fit(&self, p: V3, side: f32) -> V3 {
         let k = mx(self.eye.z - p.z, 1.0) / self.eye.z;
         let xr = mx(self.half_w * k - side, 0.3);
-        let y_hi = mx(self.eye.y + (self.top - self.eye.y) * k - 0.66, self.y_lo + 0.2);
-        v3(mn(mx(p.x, -xr), xr), mn(mx(p.y, self.y_lo), y_hi), p.z)
+        v3(mn(mx(p.x, -xr), xr), mn(mx(p.y, self.y_lo), self.ceiling(p.z)), p.z)
+    }
+
+    /// As low as the fish goes at a place. Over the anemone that is higher:
+    /// the arms get out of its way, the crown they grow from cannot.
+    pub fn bed(&self, x: f32, z: f32) -> f32 {
+        let (ex, ez) = (x / self.home, z / self.home_z);
+        self.y_lo + mx(0.77 - self.y_lo, 0.0) * smooth(1.3, 0.5, (ex * ex + ez * ez).sqrt())
+    }
+
+    /// Bring a point at the top of the range down to a height to swim at,
+    /// anywhere from the bottom of the range up, for a random `u` in 0..1.
+    /// The two ends come up more often than the middle: the fish spends
+    /// most of its time on the way from one height to another as it is.
+    pub fn level(&self, p: V3, u: f32) -> V3 {
+        let share = lerp(self.lowest, 1.0, 0.5 - 0.5 * (PI * u).cos());
+        v3(p.x, lerp(self.bed(p.x, p.z), p.y, share), p.z)
     }
 }
 
@@ -201,15 +229,18 @@ impl Fish {
         }
     }
 
-    /// Put anywhere in its open water, heading one way or the other, part
-    /// way into whatever it does next. After upstream 1.3.0's `scatter`, on
-    /// this version's swim bounds (the open water leg's range).
+    /// Put anywhere it might swim, at a height `level` picks, heading one
+    /// way or the other, part way into whatever it does next. After
+    /// upstream 1.3.0's `scatter`.
     pub fn scatter(&mut self, rng: &mut Rng, b: &SwimBounds) {
+        // as upstream 1.3.0, but across the width that's in view at that
+        // depth: a pick over the whole width and pulled in by `fit` would
+        // start one fish in three on the edge of the view
         let somewhere = |rng: &mut Rng| {
-            let x = rng.range(-b.half_w, b.half_w);
-            let y = rng.range(b.y_lo + 0.35, b.top);
             let z = rng.range(b.z_lo, b.z_hi);
-            b.fit(v3(x, y, z), 0.9)
+            let edge = b.fit(v3(b.half_w, 0.0, z), 0.9).x;
+            let x = rng.range(-edge, edge);
+            b.level(v3(x, b.ceiling(z), z), rng.uni())
         };
         self.pos = somewhere(rng);
         self.target = somewhere(rng);
@@ -280,11 +311,16 @@ impl Fish {
             } else {
                 // out into open water
                 let x = rng.range(-b.half_w, b.half_w);
-                let y = rng.range(b.y_lo + 0.35, b.top);
+                let y = rng.range(1.1, b.top);
                 let z = rng.range(b.z_lo, b.z_hi);
                 t = v3(x, y, z);
             }
             t = b.fit(t, 0.9);
+            // All three kinds of place start about as high as a wide
+            // screen has room for, so `fit` used to bring nearly every one
+            // down to that one height, and there the fish stayed. What comes
+            // out of `fit` is the top of the range now.
+            t = b.level(t, rng.uni());
             best = t;
             rest = is_rest;
             let d = t - self.pos;
@@ -394,7 +430,14 @@ impl Fish {
             self.pos += (self.target - self.pos) * mn(1.0, dt * 0.2);
             self.pos.y += 0.03 * (t * 0.9).sin() * dt;
         }
-        self.pos.y = mx(self.pos.y, b.y_lo - 0.15);
+        // and it rides up over the crown of the anemone, not through it:
+        // the head and the tail have to clear it as well as the middle
+        let reach = self.f * (0.45 * L);
+        let (head, tail) = (self.pos + reach, self.pos - reach);
+        let bed = mx(mx(b.bed(self.pos.x, self.pos.z), b.bed(head.x, head.z)), b.bed(tail.x, tail.z));
+        if self.pos.y < bed {
+            self.pos.y += (bed - self.pos.y) * mn(1.0, dt * 3.0);
+        }
     }
 
     /// Sideways displacement of the spine: the swimming wave plus the curl
