@@ -436,31 +436,31 @@ impl FpsMeter {
 /// machine that can't keep up still moves the scene in real time, to within
 /// half a frame, down to about 4 frames per second. After a longer stall (the
 /// machine was busy or asleep) the scene doesn't race to catch up.
-struct Pacer {
-    fps: u32,
+pub(crate) struct Pacer {
+    pub(crate) fps: u32,
     epoch: Instant,
     slot: u64,
 }
 
 impl Pacer {
-    fn new(fps: u32, now: Instant) -> Pacer {
+    pub(crate) fn new(fps: u32, now: Instant) -> Pacer {
         Pacer { fps, epoch: now, slot: 0 }
     }
 
     /// When the next frame is due.
-    fn next(&self) -> Instant {
+    pub(crate) fn next(&self) -> Instant {
         self.epoch + Duration::from_secs_f64((self.slot + 1) as f64 / self.fps as f64)
     }
 
     /// How far one slot moves the scene, in seconds.
-    fn step(&self) -> f32 {
+    pub(crate) fn step(&self) -> f32 {
         1.0 / self.fps as f32
     }
 
     /// A frame drawn at `now`: how many slots to move the scene, each one a
     /// separate `advance(step)` (the scene drops anything over 0.1 s in one
     /// call, and two slots at 15 fps are 0.133 s).
-    fn frame(&mut self, now: Instant) -> u32 {
+    pub(crate) fn frame(&mut self, now: Instant) -> u32 {
         let slot = (now.saturating_duration_since(self.epoch).as_secs_f64() * self.fps as f64).round() as u64;
         let slots = slot.saturating_sub(self.slot).max(1);
         self.slot += slots;
@@ -470,13 +470,13 @@ impl Pacer {
 }
 
 /// Moves `scene` by `steps` slots of `step` seconds, one `advance` each.
-fn move_scene(scene: &mut ReefScene, step: f32, steps: u32) {
+pub(crate) fn move_scene(scene: &mut ReefScene, step: f32, steps: u32) {
     for _ in 0..steps {
         scene.advance(step);
     }
 }
 
-fn random_seed(salt: u64) -> u64 {
+pub(crate) fn random_seed(salt: u64) -> u64 {
     // same range as the Swift version: 1...UInt64.max >> 1
     (random_u64(salt) >> 1).max(1)
 }

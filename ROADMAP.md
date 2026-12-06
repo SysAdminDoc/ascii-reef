@@ -22,13 +22,6 @@
   Acceptance: with Notepad focused, a letter key dismisses the saver and types nothing. With an elevated Command Prompt focused, keys and the mouse both dismiss it.
   Complexity: S
 
-- [ ] P3 — Live scene in the Settings window
-  Why: Upstream 1.2.0's options window shows the scene live, so colors and character size can be judged before closing. Here they show only after Done.
-  Evidence: a0s/ascii-reef v1.2.0 release notes.
-  Touches: `src/config.rs` (draw a `ReefScene` frame into the Direct2D window, or host a small D3D11 child), `src/scene.rs`.
-  Acceptance: changing colors, character size or the frame rate in `/c` updates the scene at once, and it stops drawing while the window is minimized.
-  Complexity: M
-
 - [ ] P3 — One to five fish
   Why: Upstream now lets people pick 1 to 5 fish with a school spread setting.
   Evidence: a0s/ascii-reef v1.2.0 release notes.

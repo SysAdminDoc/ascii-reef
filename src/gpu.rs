@@ -287,6 +287,13 @@ pub fn cell_width(w: u32, h: u32, scale: f64, size: f64) -> u32 {
     ((cw_pt * s * size).round() as u32).max(least)
 }
 
+/// The grid a target of `w` by `h` pixels gets: columns, rows and the cell
+/// width in pixels (cells are twice as tall).
+pub fn grid_size(w: u32, h: u32, scale: f64, size: f64) -> (usize, usize, u32) {
+    let cw = cell_width(w, h, scale, size);
+    ((w as f64 / cw as f64).ceil() as usize, (h as f64 / (cw * 2) as f64).ceil() as usize, cw)
+}
+
 /// The character size stops (percent, 50 to 200) for one monitor: one for
 /// each cell width the range gives there, so every stop draws a different
 /// grid. Each is the percent closest to its width's exact size, and 100
@@ -428,26 +435,53 @@ impl Grid {
         self.target_h = h;
         self.size = size;
         let (wf, hf) = (w as f64, h as f64);
-        let cw = cell_width(w, h, scale, size);
+        let (cols, rows, cw) = grid_size(w, h, scale, size);
+        self.cols = cols;
+        self.rows = rows;
+        self.origin_x = ((wf - (cols as f64 * cw as f64)) / 2.0).round() as f32;
+        self.origin_y = ((hf - (rows as f64 * (cw * 2) as f64)) / 2.0).round() as f32;
+        self.make(gpu, cw)?;
+        Ok(true)
+    }
+
+    /// A grid of `cols` by `rows` cells `cw` pixels wide on a target of
+    /// exactly that size: the Settings window's picture of a monitor, with
+    /// that monitor's cells drawn smaller. Returns false if nothing changed.
+    pub fn layout_cells(&mut self, gpu: &Gpu, cols: usize, rows: usize, cw: u32) -> Result<bool> {
+        let cw = cw.max(1);
+        let (w, h) = (cols as u32 * cw, rows as u32 * cw * 2);
+        if w == self.target_w && h == self.target_h && cw == self.cell_w && self.atlas.is_some() {
+            return Ok(false);
+        }
+        self.target_w = w;
+        self.target_h = h;
+        // no character size for `layout` to find unchanged
+        self.size = f64::NAN;
+        self.cols = cols;
+        self.rows = rows;
+        self.origin_x = 0.0;
+        self.origin_y = 0.0;
+        self.make(gpu, cw)?;
+        Ok(true)
+    }
+
+    /// The atlas for cells `cw` pixels wide, made again only when that
+    /// changes, and the cell textures for the grid.
+    fn make(&mut self, gpu: &Gpu, cw: u32) -> Result<()> {
         let ch = cw * 2;
-        let changed = cw != self.cell_w || self.atlas.is_none();
-        self.cell_w = cw;
-        self.cell_h = ch;
-        self.cols = (wf / cw as f64).ceil() as usize;
-        self.rows = (hf / ch as f64).ceil() as usize;
-        self.origin_x = ((wf - (self.cols as f64 * cw as f64)) / 2.0).round() as f32;
-        self.origin_y = ((hf - (self.rows as f64 * ch as f64)) / 2.0).round() as f32;
-        if changed {
+        if cw != self.cell_w || self.atlas.is_none() {
             let (srv, font) = atlas::make(gpu, cw, ch)?;
             self.atlas = Some(srv);
             self.font = font;
         }
+        self.cell_w = cw;
+        self.cell_h = ch;
         let bind = D3D11_BIND_SHADER_RESOURCE.0 as u32;
         let ct = gpu.texture(self.cols as u32, self.rows as u32, DXGI_FORMAT_R8G8B8A8_UNORM, bind)?;
         let gt = gpu.texture(self.cols as u32, self.rows as u32, DXGI_FORMAT_R8G8B8A8_UNORM, bind)?;
         self.cells = Some((ct.clone(), gpu.srv(&ct)?));
         self.glow = Some((gt.clone(), gpu.srv(&gt)?));
-        Ok(true)
+        Ok(())
     }
 
     /// Draw one frame of `scene`, which must have been built for this grid.

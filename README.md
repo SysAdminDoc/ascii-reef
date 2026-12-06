@@ -50,6 +50,8 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
   <img src="docs/settings.png" width="440" alt="ASCII Reef settings: Play music in the screen saver on, Play music on the wallpaper off, Quiet while other apps play sound on and grayed out, volume at 60 percent, Show the status line on, Show the time off, Pause the wallpaper on battery off, frame rate 30 fps, Reef colors, character size 100 percent, fish's lowest at 0 percent, and a Done button">
 </p>
 
+The reef runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Colors, character size, frame rate, the status line, the clock and the fish's lowest level all show in it as you change them. It stops drawing while the window is minimized. On a screen too short for both, the window shrinks a little, and below 80% of its size it leaves the reef out and keeps just the options.
+
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). With a Windows contrast theme on, it uses that theme's colors.
 
 On a laptop running on battery, ASCII Reef draws 15 frames per second and leaves the music off, whatever the settings say. Both come back when you plug it in. Windows 11's Energy Saver does the same while it's on, plugged in or not. The live wallpaper can also stop drawing altogether at those times (see below). The environment variable `ASCIIREEF_BATTERY=1` saves power the same way on mains power. With `0`, ASCII Reef runs as if it were always plugged in: your frame rate and music stay as set on battery and under Energy Saver, and the wallpaper never pauses for them.
@@ -93,6 +95,7 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | `src/saver.rs` | The screen saver itself: every monitor, the preview box, and the frame loop. |
 | `src/wallpaper.rs` | The live wallpaper. It finds the window behind the desktop icons, runs the tray icon and Start with Windows, and notices covered monitors. |
 | `src/config.rs` | The settings window. |
+| `src/preview.rs` | The live reef in the settings window, in a child window with its own swap chain. |
 
 A frame of the simulation takes about 1 ms of CPU. At the 50% character size there are up to four times as many cells, and it takes about 2.5 ms.
 

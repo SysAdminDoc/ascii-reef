@@ -8,6 +8,7 @@
 //! sliders and the choices, Space to toggle, Enter or Escape to close.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -24,15 +25,19 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
-use ascii_reef::gpu::{SizeStops, Theme};
+use ascii_reef::gpu::{grid_size, SizeStops, Theme};
 
 use crate::log;
+use crate::preview::{Monitor, Preview};
 use crate::settings::{char_size_from, Settings, CHAR_SIZES, FRAME_RATES};
 
 pub(crate) const CLASS: PCWSTR = w!("AsciiReefSettings");
@@ -59,6 +64,17 @@ const ROWS: [Item; 11] = [
     Item::Lowest,
 ];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
+/// The live scene goes beside the options, in a box this wide at most and
+/// the window gets this much wider.
+const SCENE_L: f32 = W;
+const SCENE_W: f32 = 400.0;
+const SCENE_TOP: f32 = ROW_TOP + 6.0;
+/// with room under it for the line about its characters
+const SCENE_BOTTOM: f32 = H - 72.0 - 28.0;
+const WIDE: f32 = SCENE_L + SCENE_W + PAD;
+/// On a screen too small for the window, everything is drawn smaller, down
+/// to this with the scene; below it, the scene is left out instead.
+const LEAST_ZOOM: f32 = 0.8;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
 const BASE: u32 = 0x1e1e2e;
@@ -283,17 +299,43 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn row(item: Item) -> D2D_RECT_F {
+/// Where `item` is in a window `width` wide (W, or WIDE with the scene): the
+/// options down the left, Done in the bottom right corner.
+fn row(item: Item, width: f32) -> D2D_RECT_F {
     if item == Item::Done {
-        return rect(W - PAD - 92.0, H - 22.0 - 34.0, W - PAD, H - 22.0);
+        return rect(width - PAD - 92.0, H - 22.0 - 34.0, width - PAD, H - 22.0);
     }
     let k = ROWS.iter().position(|&i| i == item).unwrap_or(0) as f32;
     rect(16.0, ROW_TOP + ROW_H * k, W - 16.0, ROW_TOP + ROW_H * (k + 1.0))
 }
 
+/// The scene's box for monitor `m`: that monitor's shape, as big as fits
+/// beside the options.
+fn scene_box(m: Monitor) -> D2D_RECT_F {
+    let aspect = m.w.max(1) as f32 / m.h.max(1) as f32;
+    let most = SCENE_BOTTOM - SCENE_TOP;
+    let (w, h) = if SCENE_W / aspect > most { (most * aspect, most) } else { (SCENE_W, SCENE_W / aspect) };
+    rect(SCENE_L, SCENE_TOP, SCENE_L + w, SCENE_TOP + h)
+}
+
+/// How the window fits a work area of `area` pixels at `dpi`, with `frame`
+/// pixels of title bar and borders round it: whether the scene goes beside
+/// the options, and how much smaller than usual everything is drawn (1 when
+/// it all fits).
+fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
+    let k = dpi.max(96) as f32 / 96.0;
+    let room = |w: f32| ((area.0 - frame.0) as f32 / (w * k)).min((area.1 - frame.1) as f32 / (H * k)).min(1.0);
+    let wide = room(WIDE);
+    if wide >= LEAST_ZOOM {
+        (true, wide)
+    } else {
+        (false, room(W).max(0.5))
+    }
+}
+
 /// Segment `i` of `n` in a choice row; `segment(item, 0, 1)` is the whole control.
 fn segment(item: Item, i: usize, n: usize) -> D2D_RECT_F {
-    let y = mid(&row(item));
+    let y = mid(&row(item, W));
     let w = (W - PAD - TRACK_L) / n as f32;
     let l = TRACK_L + w * i as f32;
     rect(l, y - 13.0, l + w, y + 13.0)
@@ -382,7 +424,12 @@ struct Ui {
     dragging: Option<Item>,
     keys: bool,
     tracking: bool,
+    /// pixels per inch to draw at: the monitor's, times `zoom`
     dpi: f32,
+    /// under 1 on a screen too small for the window
+    zoom: f32,
+    /// W, or WIDE with the scene beside the options
+    width: f32,
     error: bool,
     painted: bool,
 }
@@ -408,13 +455,20 @@ impl Ui {
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Item> {
-        ORDER.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y))
+        ORDER.into_iter().find(|&i| self.enabled(i) && inside(&row(i, self.width), x, y))
     }
 
     fn redraw(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    /// The scene's box in client pixels.
+    fn scene_place(&self, m: Monitor) -> RECT {
+        let b = scene_box(m);
+        let px = |v: f32| (v * self.dpi / 96.0).round() as i32;
+        RECT { left: px(b.left), top: px(b.top), right: px(b.right), bottom: px(b.bottom) }
     }
 
     /// Show what the registry holds now; the wallpaper's tray menu writes
@@ -734,7 +788,7 @@ impl Ui {
         // hover wash behind a row
         for item in ROWS {
             if (self.hover == Some(item) || self.dragging == Some(item)) && self.enabled(item) {
-                fill(row(item), 8.0, p.wash);
+                fill(row(item, self.width), 8.0, p.wash);
             }
         }
 
@@ -747,7 +801,7 @@ impl Ui {
             (Item::Clock, "Show the time", self.s.clock),
             (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
         ] {
-            let r = row(item);
+            let r = row(item, self.width);
             let y = mid(&r);
             let live = self.enabled(item);
             let hot = live && self.hover == Some(item);
@@ -803,7 +857,7 @@ impl Ui {
         for (item, label) in [(Item::Volume, "Volume"), (Item::Size, "Character size"), (Item::Lowest, "Fish's lowest")]
         {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
-            let r = row(item);
+            let r = row(item, self.width);
             let y = mid(&r);
             let on = self.enabled(item);
             let at = |v: i32| TRACK_L + (v - lo) as f32 / (hi - lo) as f32 * (TRACK_R - TRACK_L);
@@ -835,7 +889,7 @@ impl Ui {
         let rates: Vec<String> = FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect();
         let themes: Vec<String> = Theme::ALL.iter().map(|t| t.name().to_string()).collect();
         for (item, label, names) in [(Item::Rate, "Frame rate", &rates), (Item::Colors, "Colors", &themes)] {
-            let r = row(item);
+            let r = row(item, self.width);
             text(label, &f.body, rect(PAD + 30.0, r.top, TRACK_L - 8.0, r.bottom), p.text);
             let (chosen, n) = self.choice(item);
             fill(segment(item, 0, 1), 7.0, p.field);
@@ -864,7 +918,7 @@ impl Ui {
 
         // Done
         {
-            let r = row(Item::Done);
+            let r = row(Item::Done, self.width);
             let hot = self.hover == Some(Item::Done);
             let down = hot && self.pressed == Some(Item::Done);
             fill(
@@ -887,8 +941,23 @@ impl Ui {
             text("Done", &f.button, r, p.on_accent);
         }
 
+        // the live scene's edge (the scene itself is a child window) and
+        // how many characters it has
+        if self.width > W {
+            let m = monitor(self.hwnd);
+            let b = scene_box(m);
+            stroke(rect(b.left - 1.0, b.top - 1.0, b.right + 1.0, b.bottom + 1.0), 2.0, p.edge, 1.0);
+            let (cols, rows, _) = grid_size(m.w, m.h, m.scale, self.s.char_size as f64 / 100.0);
+            text(
+                &format!("{cols} by {rows} characters on this monitor"),
+                &f.small,
+                rect(b.left, b.bottom + 6.0, SCENE_L + SCENE_W, b.bottom + 28.0),
+                p.footer,
+            );
+        }
+
         // footer
-        let r = row(Item::Done);
+        let r = row(Item::Done, self.width);
         if self.error {
             text(
                 "Couldn't save the settings (see the log)",
@@ -903,7 +972,7 @@ impl Ui {
 
         // keyboard focus
         if self.keys {
-            let r = row(self.focus);
+            let r = row(self.focus, self.width);
             if self.focus == Item::Done {
                 stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 1.5);
             } else {
@@ -948,7 +1017,9 @@ impl Ui {
                 None
             }
             WM_DPICHANGED => {
-                self.dpi = (wp.0 & 0xffff) as f32;
+                // Windows' new rectangle keeps the window's size in DIPs, so
+                // the zoom stays the same
+                self.dpi = (wp.0 & 0xffff) as f32 * self.zoom;
                 if let Some((rt, _)) = &self.rt {
                     unsafe { rt.SetDpi(self.dpi, self.dpi) };
                 }
@@ -1043,7 +1114,7 @@ impl Ui {
                 // so the tray may have changed a setting since WM_ACTIVATE
                 // read them: take it in first, or the save below undoes it
                 self.reload();
-                let under = ROWS.into_iter().find(|&i| self.enabled(i) && inside(&row(i), x, y));
+                let under = ROWS.into_iter().find(|&i| self.enabled(i) && inside(&row(i, self.width), x, y));
                 if let Some((item, (v, _, _))) = under.and_then(|i| self.slider(i).map(|s| (i, s))) {
                     let notches = ((wp.0 >> 16) & 0xffff) as i16 as i32 / 120;
                     self.set_slider(item, self.step_from(item, v, notches * Ui::steps(item).0));
@@ -1114,9 +1185,9 @@ fn close(hwnd: HWND) {
     }
 }
 
-/// The character size stops for the monitor the window is on: each one
-/// draws different cells there.
-fn size_stops(hwnd: HWND) -> SizeStops {
+/// The monitor the window is on, which the character size stops and the
+/// scene are for.
+fn monitor(hwnd: HWND) -> Monitor {
     unsafe {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -1128,13 +1199,32 @@ fn size_stops(hwnd: HWND) -> SizeStops {
             RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
         };
         let (w, h) = ((r.right - r.left).max(16) as u32, (r.bottom - r.top).max(16) as u32);
-        SizeStops::new(w, h, dx as f64 / 96.0)
+        Monitor { w, h, scale: dx as f64 / 96.0 }
+    }
+}
+
+/// The character size stops for the monitor the window is on: each one
+/// draws different cells there.
+fn size_stops(hwnd: HWND) -> SizeStops {
+    let m = monitor(hwnd);
+    SizeStops::new(m.w, m.h, m.scale)
+}
+
+/// The window's style. It can be minimized when nothing owns it; an owned
+/// one goes with its owner.
+fn style(owner: Option<HWND>) -> WINDOW_STYLE {
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    if owner.is_some() {
+        style
+    } else {
+        style | WS_MINIMIZEBOX
     }
 }
 
 /// Where to put the window: over its owner, or in the middle of the
-/// screen the pointer is on. Returns the rectangle and the DPI there.
-fn placement(owner: Option<HWND>) -> (RECT, u32) {
+/// screen the pointer is on. Returns the rectangle, whether the scene goes
+/// beside the options and the zoom (`fit`).
+fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
     unsafe {
         let mon = match owner {
             Some(o) => MonitorFromWindow(o, MONITOR_DEFAULTTONEAREST),
@@ -1147,18 +1237,25 @@ fn placement(owner: Option<HWND>) -> (RECT, u32) {
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let dpi = dx.max(96);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: (W * dpi as f32 / 96.0).round() as i32,
-            bottom: (H * dpi as f32 / 96.0).round() as i32,
-        };
-        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
-        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
         let area = mi.rcWork;
+        let mut frame = RECT::default();
+        let _ = AdjustWindowRectExForDpi(&mut frame, style(owner), false, WINDOW_EX_STYLE(0), dpi);
+        let (wide, zoom) = fit(
+            (area.right - area.left, area.bottom - area.top),
+            (frame.right - frame.left, frame.bottom - frame.top),
+            dpi,
+        );
+        let k = dpi as f32 / 96.0 * zoom;
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: ((if wide { WIDE } else { W }) * k).round() as i32,
+            bottom: (H * k).round() as i32,
+        };
+        let _ = AdjustWindowRectExForDpi(&mut r, style(owner), false, WINDOW_EX_STYLE(0), dpi);
+        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
         let mut center = RECT::default();
         let around = match owner {
             Some(o) if GetWindowRect(o, &mut center).is_ok() => center,
@@ -1166,8 +1263,17 @@ fn placement(owner: Option<HWND>) -> (RECT, u32) {
         };
         let x = ((around.left + around.right) / 2 - ww / 2).clamp(area.left, (area.right - ww).max(area.left));
         let y = ((around.top + around.bottom) / 2 - wh / 2).clamp(area.top, (area.bottom - wh).max(area.top));
-        (RECT { left: x, top: y, right: x + ww, bottom: y + wh }, dpi)
+        (RECT { left: x, top: y, right: x + ww, bottom: y + wh }, wide, zoom)
     }
+}
+
+/// The scene's next frame, if it's due; when the one after is due, or None
+/// while it rests.
+fn scene_tick(scene: &mut Preview, hwnd: HWND) -> Option<Instant> {
+    let m = monitor(hwnd);
+    let (s, place) = UI.with(|u| u.borrow().as_ref().map(|ui| (ui.s, ui.scene_place(m))))?;
+    let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+    scene.tick(&s, place, m, shown, Instant::now())
 }
 
 fn open(owner: Option<HWND>) -> Result<()> {
@@ -1201,13 +1307,14 @@ fn open(owner: Option<HWND>) -> Result<()> {
     };
     let round = unsafe { d2d.CreateStrokeStyle(&caps, None)? };
 
-    let (r, _) = placement(owner);
+    let (r, wide, zoom) = placement(owner);
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
             w!("ASCII Reef Settings"),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            // the scene is a child window; painting the options leaves it be
+            style(owner) | WS_CLIPCHILDREN,
             r.left,
             r.top,
             r.right - r.left,
@@ -1223,7 +1330,13 @@ fn open(owner: Option<HWND>) -> Result<()> {
         log::info("settings window: in the system's contrast colors");
     }
     style_caption(hwnd, &palette);
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * zoom;
+    let width = if wide { WIDE } else { W };
+    log::info(format!(
+        "settings window: {} at {:.0}% of its size",
+        if wide { "with the scene beside the options" } else { "without the scene, the screen is too small" },
+        zoom * 100.0
+    ));
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             hwnd,
@@ -1242,6 +1355,8 @@ fn open(owner: Option<HWND>) -> Result<()> {
             keys: false,
             tracking: false,
             dpi,
+            zoom,
+            width,
             error: false,
             painted: false,
         })
@@ -1256,15 +1371,74 @@ fn open(owner: Option<HWND>) -> Result<()> {
         let _ = SetForegroundWindow(hwnd);
     }
 
+    // the options work without the scene, so a scene that can't start is
+    // only logged
+    let mut scene = if wide {
+        let place = UI.with(|u| u.borrow().as_ref().map(|ui| ui.scene_place(monitor(hwnd))));
+        place.and_then(|p| {
+            Preview::new(hwnd, p).map_err(|e| log::error(format!("settings preview: cannot start: {e}"))).ok()
+        })
+    } else {
+        None
+    };
+    let timer = unsafe {
+        CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))
+    }
+    .ok();
     let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+    'run: loop {
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                break 'run;
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let next = scene.as_mut().and_then(|p| scene_tick(p, hwnd));
+        wait(timer, next);
+    }
+    if let Some(p) = &scene {
+        log::info(format!("settings preview: {} frames", p.frames()));
+    }
+    drop(scene);
+    if let Some(t) = timer {
         unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            let _ = CloseHandle(t);
         }
     }
     UI.with(|u| u.borrow_mut().take());
     Ok(())
+}
+
+/// Until a message comes in or `next`, the scene's next frame. The high
+/// resolution timer keeps the frame rate even; without one the wait rounds
+/// to the system tick.
+fn wait(timer: Option<HANDLE>, next: Option<Instant>) {
+    let Some(next) = next else {
+        unsafe {
+            let _ = MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        return;
+    };
+    let left = next.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return;
+    }
+    unsafe {
+        match timer {
+            // negative: relative, in 100 ns units
+            Some(t) if SetWaitableTimer(t, &-((left.as_nanos() / 100) as i64).max(1), 0, None, None, false).is_ok() => {
+                let _ = MsgWaitForMultipleObjectsEx(Some(&[t]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            _ => {
+                let ms = left.as_millis().clamp(1, u32::MAX as u128) as u32;
+                let _ = MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+    }
 }
 
 pub fn run(owner: Option<HWND>) -> i32 {
@@ -1413,5 +1587,55 @@ mod tests {
         assert_eq!(p.back, rgb(0xffffff));
         assert_eq!(p.accent, rgb(0x0078d7));
         assert_eq!(p.text, rgb(0x000000));
+    }
+
+    #[test]
+    fn the_window_fits_the_screen() {
+        // plenty of room: full size, with the scene
+        assert_eq!(fit((1920, 1032), (16, 39), 96), (true, 1.0));
+        // 1366 by 768 at 150%: the scene still fits, a little smaller
+        let (wide, zoom) = fit((1366, 720), (22, 53), 144);
+        assert!(wide && (LEAST_ZOOM..1.0).contains(&zoom), "{zoom}");
+        // 1280 by 720 at 150%: the options alone, and they fit
+        let (area, frame, dpi) = ((1280, 672), (22, 53), 144);
+        let (wide, zoom) = fit(area, frame, dpi);
+        assert!(!wide && zoom < 1.0);
+        let k = dpi as f32 / 96.0 * zoom;
+        assert!(W * k + frame.0 as f32 <= area.0 as f32 + 0.5 && H * k + frame.1 as f32 <= area.1 as f32 + 0.5);
+        // never smaller than half size, however small the screen
+        assert_eq!(fit((640, 400), (22, 53), 192), (false, 0.5));
+    }
+
+    #[test]
+    fn the_scene_has_the_monitors_shape_beside_the_options() {
+        let room = |b: D2D_RECT_F| {
+            let done = row(Item::Done, WIDE);
+            assert!(b.left >= W && b.right <= WIDE - PAD + 0.01, "{b:?}");
+            // its caption goes under it, above Done
+            assert!(b.top >= SCENE_TOP && b.bottom + 28.0 <= done.top, "{b:?}");
+            for &item in &ROWS {
+                assert!(row(item, WIDE).right <= b.left);
+            }
+        };
+        let b = scene_box(Monitor { w: 1920, h: 1080, scale: 1.0 });
+        room(b);
+        assert_eq!(b.right - b.left, SCENE_W);
+        assert!(((b.right - b.left) / (b.bottom - b.top) - 16.0 / 9.0).abs() < 0.01);
+        // a portrait monitor is as tall as fits
+        let b = scene_box(Monitor { w: 1080, h: 1920, scale: 1.0 });
+        room(b);
+        assert_eq!(b.bottom, SCENE_BOTTOM);
+        assert!(((b.right - b.left) / (b.bottom - b.top) - 9.0 / 16.0).abs() < 0.01);
+        // ultrawide
+        room(scene_box(Monitor { w: 5120, h: 1440, scale: 1.0 }));
+    }
+
+    #[test]
+    fn done_stays_in_the_corner() {
+        assert_eq!(row(Item::Done, W).right, W - PAD);
+        assert_eq!(row(Item::Done, WIDE).right, WIDE - PAD);
+        assert_eq!(row(Item::Done, WIDE).top, row(Item::Done, W).top);
+        // the options don't move
+        assert_eq!(row(Item::Rate, WIDE), row(Item::Rate, W));
     }
 }

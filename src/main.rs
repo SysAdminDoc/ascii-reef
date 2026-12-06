@@ -14,6 +14,7 @@ mod config;
 mod log;
 mod music;
 mod othersound;
+mod preview;
 mod saver;
 mod settings;
 mod wallpaper;
