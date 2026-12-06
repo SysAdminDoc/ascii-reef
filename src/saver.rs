@@ -1246,6 +1246,15 @@ mod tests {
         assert!(wallpaper_rest(false, true, false, true, battery, false).is_some_and(|w| w.starts_with("paused")));
         assert_eq!(wallpaper_rest(false, false, true, true, battery, false).as_deref(), Some("the displays are off"));
         assert_eq!(wallpaper_rest(false, false, false, false, None, true).as_deref(), Some("every monitor is covered"));
+        // and it comes before covered monitors, so unplugging names the battery
+        assert_eq!(
+            wallpaper_rest(false, false, false, true, battery, true).as_deref(),
+            Some("Pause on battery, on battery")
+        );
+        assert_eq!(
+            wallpaper_rest(false, false, false, false, battery, true).as_deref(),
+            Some("every monitor is covered")
+        );
     }
 
     #[test]
