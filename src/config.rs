@@ -1,7 +1,7 @@
 //! The settings window, opened from Screen Saver Settings. Windows version of
-//! the options sheet in Settings.swift: its three options plus the frame
-//! rate, the colors and the character size, saved as soon as they change,
-//! and a Done button.
+//! the options sheet in Settings.swift: its three options plus the
+//! wallpaper's music and Pause on battery, the frame rate, the colors and the
+//! character size, saved as soon as they change, and a Done button.
 //!
 //! Drawn with Direct2D in a dark theme. Mouse, Tab and Shift+Tab, Up and
 //! Down between items, Left and Right (Home, End, Page Up, Page Down) on the
@@ -45,8 +45,8 @@ const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom.
-const ROWS: [Item; 7] =
-    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size];
+const ROWS: [Item; 8] =
+    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Battery, Item::Rate, Item::Colors, Item::Size];
 const H: f32 = ROW_TOP + ROW_H * ROWS.len() as f32 + 72.0;
 
 // Catppuccin Mocha, with the clownfish's orange as the accent
@@ -221,14 +221,24 @@ enum Item {
     WallMusic,
     Volume,
     Status,
+    Battery,
     Rate,
     Colors,
     Size,
     Done,
 }
 
-const ORDER: [Item; 8] =
-    [Item::Music, Item::WallMusic, Item::Volume, Item::Status, Item::Rate, Item::Colors, Item::Size, Item::Done];
+const ORDER: [Item; 9] = [
+    Item::Music,
+    Item::WallMusic,
+    Item::Volume,
+    Item::Status,
+    Item::Battery,
+    Item::Rate,
+    Item::Colors,
+    Item::Size,
+    Item::Done,
+];
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
@@ -494,6 +504,10 @@ impl Ui {
                 self.s.status_line = !self.s.status_line;
                 self.save();
             }
+            Item::Battery => {
+                self.s.pause_on_battery = !self.s.pause_on_battery;
+                self.save();
+            }
             Item::Rate | Item::Colors => {
                 let (i, n) = self.choice(item);
                 self.choose(item, (i + 1) % n);
@@ -654,6 +668,7 @@ impl Ui {
             (Item::Music, "Play music in the screen saver", self.s.music),
             (Item::WallMusic, "Play music on the wallpaper", self.s.wallpaper_music),
             (Item::Status, "Show the status line", self.s.status_line),
+            (Item::Battery, "Pause the wallpaper on battery", self.s.pause_on_battery),
         ] {
             let r = row(item);
             let y = mid(&r);
@@ -1255,6 +1270,13 @@ mod tests {
         assert_eq!(p.accent, rgb(0xd6b4fd));
         assert_eq!(p.on_accent, rgb(0x2b2b2b));
         assert_eq!((p.focus, p.focus_row, p.outline), (p.text, p.text, p.text));
+    }
+
+    #[test]
+    fn tab_order_is_the_rows_then_done() {
+        // a row left out of ORDER could be clicked but never reached with Tab
+        assert_eq!(&ORDER[..ROWS.len()], &ROWS[..]);
+        assert_eq!(&ORDER[ROWS.len()..], &[Item::Done]);
     }
 
     #[test]

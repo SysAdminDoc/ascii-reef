@@ -112,6 +112,33 @@ fn music_rest(
     }
 }
 
+/// Why the wallpaper has nothing to draw, or None: no desktop, paused,
+/// locked, the displays off, saving power (`power`) with Pause on battery on,
+/// or every monitor covered. Saving power alone only lowers the frame rate.
+fn wallpaper_rest(
+    no_desktop: bool,
+    paused: bool,
+    display_off: bool,
+    pause_on_battery: bool,
+    power: Option<&'static str>,
+    all_covered: bool,
+) -> Option<String> {
+    let why = if no_desktop {
+        "no desktop"
+    } else if paused {
+        "paused, or the session is locked or in the background"
+    } else if display_off {
+        "the displays are off"
+    } else if let Some(p) = power.filter(|_| pause_on_battery) {
+        return Some(format!("Pause on battery, {p}"));
+    } else if all_covered {
+        "every monitor is covered"
+    } else {
+        return None;
+    };
+    Some(why.into())
+}
+
 /// What the window procedure tells the loop.
 struct Flags {
     full: Cell<bool>,
@@ -648,12 +675,16 @@ impl App {
         }
     }
 
-    /// Nothing to draw: no desktop, paused, locked, the displays off, or every monitor covered.
-    fn wallpaper_idle(&self) -> bool {
-        self.views.is_empty()
-            || wallpaper::paused()
-            || FLAGS.with(|f| f.display_off.get())
-            || self.views.iter().all(|v| v.covered)
+    /// Why the wallpaper has nothing to draw, or None.
+    fn wallpaper_idle(&self, power: Option<&'static str>) -> Option<String> {
+        wallpaper_rest(
+            self.views.is_empty(),
+            wallpaper::paused(),
+            FLAGS.with(|f| f.display_off.get()),
+            self.settings.pause_on_battery,
+            power,
+            self.views.iter().all(|v| v.covered),
+        )
     }
 
     /// The wallpaper's housekeeping: settings changes, Explorer restarts,
@@ -1027,13 +1058,14 @@ pub fn run(mode: Mode) -> i32 {
     let started = Instant::now();
     let mut code = 0;
     let mut msg = MSG::default();
-    // wallpaper: nothing to draw, so wake up only for the next look around
-    let mut idle = false;
+    // wallpaper: nothing to draw (and why), so wake up only for the next look
+    // around, or a power or settings change
+    let mut idle: Option<String> = None;
     'run: loop {
         let next = match (&app.wall, &app.music) {
             // a fade in or out behind a maximized window still goes smoothly
-            (Some(w), Some(m)) if idle && m.settling() => w.next_check.min(Instant::now() + MUSIC_STEP),
-            (Some(w), _) if idle => w.next_check,
+            (Some(w), Some(m)) if idle.is_some() && m.settling() => w.next_check.min(Instant::now() + MUSIC_STEP),
+            (Some(w), _) if idle.is_some() => w.next_check,
             _ => pacer.next(),
         };
         let wait = next.saturating_duration_since(Instant::now());
@@ -1089,16 +1121,16 @@ pub fn run(mode: Mode) -> i32 {
             }
             // before the idle check: the music plays on behind maximized windows
             app.music(power);
-            if app.wallpaper_idle() {
-                if !idle {
-                    log::info("nothing to draw; waiting");
-                    idle = true;
+            if let Some(why) = app.wallpaper_idle(power) {
+                if idle.as_ref() != Some(&why) {
+                    log::info(format!("nothing to draw; waiting ({why})"));
+                    idle = Some(why);
                 }
                 continue;
             }
-            if idle || fps != pacer.fps {
+            if idle.is_some() || fps != pacer.fps {
                 log::info(format!("drawing at {fps} frames per second"));
-                idle = false;
+                idle = None;
                 pacer = Pacer::new(fps, Instant::now());
                 continue;
             }
@@ -1187,6 +1219,29 @@ mod tests {
         let saver = power_reason(None, false, true);
         assert_eq!(music_rest(true, 60, saver, false, false, None), Some("Energy Saver is on"));
         assert_eq!(music_rest(true, 0, saver, false, false, None), Some("Energy Saver is on"));
+    }
+
+    #[test]
+    fn the_wallpaper_pauses_on_battery_only_when_asked() {
+        let battery = Some("on battery");
+        // off (the default): saving power only lowers the frame rate
+        assert_eq!(wallpaper_rest(false, false, false, false, battery, false), None);
+        // on: it rests while saving power, saying why
+        assert_eq!(
+            wallpaper_rest(false, false, false, true, battery, false).as_deref(),
+            Some("Pause on battery, on battery")
+        );
+        assert_eq!(
+            wallpaper_rest(false, false, false, true, Some("Energy Saver is on"), false).as_deref(),
+            Some("Pause on battery, Energy Saver is on")
+        );
+        // and draws again on AC
+        assert_eq!(wallpaper_rest(false, false, false, true, None, false), None);
+        // the reasons before it still come first
+        assert_eq!(wallpaper_rest(true, false, false, true, battery, false).as_deref(), Some("no desktop"));
+        assert!(wallpaper_rest(false, true, false, true, battery, false).is_some_and(|w| w.starts_with("paused")));
+        assert_eq!(wallpaper_rest(false, false, true, true, battery, false).as_deref(), Some("the displays are off"));
+        assert_eq!(wallpaper_rest(false, false, false, false, None, true).as_deref(), Some("every monitor is covered"));
     }
 
     #[test]

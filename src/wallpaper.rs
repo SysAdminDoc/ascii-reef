@@ -71,6 +71,7 @@ pub const ID_SETTINGS: u32 = 2;
 pub const ID_STARTUP: u32 = 3;
 pub const ID_QUIT: u32 = 4;
 pub const ID_MUSIC: u32 = 5;
+pub const ID_BATTERY: u32 = 6;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const APPROVED_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
@@ -683,6 +684,20 @@ fn toggle_music() {
     }
 }
 
+/// Saved the same way as the music.
+fn toggle_pause_on_battery() {
+    let mut s = Settings::load();
+    s.pause_on_battery = !s.pause_on_battery;
+    let on = if s.pause_on_battery { "on" } else { "off" };
+    match s.save() {
+        Ok(()) => log::info(format!("pause on battery {on} from the tray")),
+        Err(e) => {
+            log::error(format!("cannot change pause on battery: {e}"));
+            crate::message_box(&format!("ASCII Reef could not turn Pause on battery {on}.\n\n{e}"));
+        }
+    }
+}
+
 fn open_settings() {
     if let Ok(h) = unsafe { FindWindowW(crate::config::CLASS, PCWSTR::null()) } {
         if !h.is_invalid() {
@@ -762,8 +777,10 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     let startup = can && exe.as_deref().is_some_and(starts_with_windows);
     unsafe {
         let _ = AppendMenuW(menu, MF_STRING | check(TRAY.with(|t| t.paused.get())), ID_PAUSE as usize, w!("Pause"));
-        let music = Settings::load().wallpaper_music;
-        let _ = AppendMenuW(menu, MF_STRING | check(music), ID_MUSIC as usize, w!("Music"));
+        let s = Settings::load();
+        let _ = AppendMenuW(menu, MF_STRING | check(s.wallpaper_music), ID_MUSIC as usize, w!("Music"));
+        let battery = check(s.pause_on_battery);
+        let _ = AppendMenuW(menu, MF_STRING | battery, ID_BATTERY as usize, w!("Pause on battery"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
         let grayed = if can { MF_ENABLED } else { MF_GRAYED };
         let _ = AppendMenuW(menu, MF_STRING | check(startup) | grayed, ID_STARTUP as usize, w!("Start with Windows"));
@@ -791,6 +808,7 @@ fn command(hwnd: HWND, id: u32) {
             show_icon(hwnd);
         }
         ID_MUSIC => toggle_music(),
+        ID_BATTERY => toggle_pause_on_battery(),
         ID_SETTINGS => open_settings(),
         ID_STARTUP => toggle_startup(),
         ID_QUIT => crate::saver::quit("Quit in the tray menu"),

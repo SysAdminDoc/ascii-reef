@@ -13,13 +13,6 @@
 
 ### P2
 
-- [ ] P2 — Add a "pause on battery" choice for the wallpaper
-  Why: On battery the wallpaper still draws 15 frames a second all day, and Lively users asked for a full stop on battery.
-  Evidence: `frame_rate` in `src/saver.rs:262` caps battery at 15 fps but never pauses. Lively's Performance wiki offers pause on battery. Lively #2998.
-  Touches: `src/settings.rs` (a new key, off by default so nothing changes for current users), `src/config.rs`, the tray menu in `src/wallpaper.rs`, `wallpaper_idle` in `src/saver.rs`, README.
-  Acceptance: with the option on, unplugging stops drawing and the log says why, and plugging in resumes it within a second. With it off, battery behavior matches today.
-  Complexity: S
-
 - [ ] P2 — Character size stops that always change the grid
   Why: Characters never get narrower than 4 pixels, so on a small screen several of the lowest stops draw the same grid (the README says so). Upstream 1.3.0 moved its slider stops to whole pixel widths for this reason.
   Evidence: the README's Character size paragraph. a0s/ascii-reef v1.3.0 release notes.

@@ -1,6 +1,7 @@
 //! What the user can change in Settings: HKCU\Software\AsciiReef.
 //! The original macOS saver's three options and defaults, plus the frame
-//! rate, the colors, the character size and music on the live wallpaper.
+//! rate, the colors, the character size, and music and pausing on battery
+//! for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
 
@@ -28,6 +29,9 @@ pub struct Settings {
     pub theme: Theme,
     /// character size in percent of the usual, CHAR_SIZES
     pub char_size: u32,
+    /// the wallpaper stops drawing while the PC saves power (battery, Energy
+    /// Saver), instead of drawing 15 frames a second; off by default
+    pub pause_on_battery: bool,
 }
 
 /// The character size range, in percent.
@@ -61,6 +65,7 @@ impl Default for Settings {
             frame_rate: 30,
             theme: Theme::Reef,
             char_size: 100,
+            pause_on_battery: false,
         }
     }
 }
@@ -93,6 +98,7 @@ impl Settings {
             frame_rate: read_dword(w!("FrameRate")).map_or(d.frame_rate, frame_rate_from),
             theme: read_dword(w!("Theme")).map_or(d.theme, Theme::from_index),
             char_size: read_dword(w!("CharSize")).map_or(d.char_size, char_size_from),
+            pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
         }
     }
 
@@ -125,6 +131,7 @@ impl Settings {
             (w!("FrameRate"), frame_rate_from(self.frame_rate)),
             (w!("Theme"), self.theme.index()),
             (w!("CharSize"), char_size_from(self.char_size)),
+            (w!("PauseOnBattery"), self.pause_on_battery as u32),
         ];
         let mut result = Ok(());
         for (name, v) in values {
@@ -178,5 +185,11 @@ mod tests {
         let d = Settings::default();
         assert!(d.music);
         assert!(!d.wallpaper_music);
+    }
+
+    #[test]
+    fn pause_on_battery_is_off_by_default() {
+        // nothing changes for anyone who had the wallpaper before the option
+        assert!(!Settings::default().pause_on_battery);
     }
 }
