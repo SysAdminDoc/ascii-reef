@@ -24,6 +24,14 @@ pub mod mat {
     pub const CLAM: u8 = 10;
     /// a blade of sea grass
     pub const WEED: u8 = 11;
+    /// the bell of a jellyfish, both its faces
+    pub const BELL: u8 = 12;
+    /// what hangs from the bell: tentacles, and the arms round the mouth
+    pub const FRILL: u8 = 13;
+    /// giant kelp: its stems, floats and leaves
+    pub const KELP: u8 = 14;
+    /// a reef manta ray
+    pub const MANTA: u8 = 15;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -114,6 +122,23 @@ impl CellBuffer {
         self.oid[i] = 0;
         self.glyph[i] = g;
         self.color[i] = c;
+    }
+
+    /// One shaded cell belonging to an object (e.g. an eye or belly spot).
+    #[inline(always)]
+    pub fn dot(&mut self, s: V3, m: u8, id: u16, lum: f32, p: V3) {
+        if !(s.x >= 0.0 && s.y >= 0.0 && s.x < self.cols as f32 && s.y < self.rows as f32) {
+            return;
+        }
+        let i = (s.y as usize) * self.cols + (s.x as usize);
+        if s.z >= self.depth[i] {
+            return;
+        }
+        self.depth[i] = s.z;
+        self.mat[i] = m;
+        self.oid[i] = id;
+        self.lum[i] = lum;
+        self.par[i] = p;
     }
 
     /// A stroke between two projected points, drawn with the character that
