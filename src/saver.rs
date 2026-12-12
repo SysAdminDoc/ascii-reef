@@ -476,12 +476,12 @@ pub(crate) fn move_scene(scene: &mut ReefScene, step: f32, steps: u32) {
     }
 }
 
-/// Either scene, the way a coin falls.
+/// Any of the three scenes, at random.
 pub(crate) fn any_scene(salt: u64) -> SceneKind {
-    if random_u64(salt ^ 0xA0A2) & 1 == 0 {
-        SceneKind::Reef
-    } else {
-        SceneKind::Aquarium
+    match random_u64(salt ^ 0xA0A2) % 3 {
+        0 => SceneKind::Reef,
+        1 => SceneKind::Aquarium,
+        _ => SceneKind::Forest,
     }
 }
 
@@ -976,7 +976,11 @@ impl App {
             let stale = match &v.scene {
                 None => true,
                 Some(s) => {
-                    s.cols != v.grid.cols || s.rows != v.grid.rows || s.kind != kind || s.time > SCENE_HOURS * 3600.0
+                    s.cols != v.grid.cols
+                        || s.rows != v.grid.rows
+                        || s.kind != kind
+                        || s.hidden != self.settings.options(kind).hidden
+                        || s.time > SCENE_HOURS * 3600.0
                 }
             };
             if resized || stale {
@@ -985,7 +989,15 @@ impl App {
                 // the fish starts somewhere new on every monitor and every start
                 let settings = &self.settings;
                 let (cols, rows) = (v.grid.cols, v.grid.rows);
-                let scene = ReefScene::scattered(kind, cols, rows, v.grid.cell_aspect(), seed, |s| settings.apply(s));
+                let scene = ReefScene::scattered_with_hidden(
+                    kind,
+                    cols,
+                    rows,
+                    v.grid.cell_aspect(),
+                    seed,
+                    settings.options(kind).hidden,
+                    |s| settings.apply(s),
+                );
                 let at = scene.fish().pos;
                 log::info(format!(
                     "scene {kind:?} {cols}x{rows} cells of {}x{} px ({}), seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
@@ -1418,7 +1430,9 @@ mod tests {
         assert!((4..60).all(|salt| toss_for(&mut coins, a, salt) == first));
         // a new run tosses again: over a few, both scenes come up
         let runs: Vec<SceneKind> = (0..60).map(|salt| toss_for(&mut Vec::new(), b, salt)).collect();
-        assert!(runs.contains(&SceneKind::Reef) && runs.contains(&SceneKind::Aquarium));
+        assert!(
+            runs.contains(&SceneKind::Reef) && runs.contains(&SceneKind::Aquarium) && runs.contains(&SceneKind::Forest)
+        );
     }
 
     #[test]

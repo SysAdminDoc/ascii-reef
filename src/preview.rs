@@ -307,10 +307,18 @@ impl Preview {
             Some(t) => t.resize(gpu, w, h)?,
             None => self.target = Some(WindowTarget::new(gpu, self.hwnd, w, h)?),
         }
-        if self.scene.as_ref().is_none_or(|sc| sc.cols != cols || sc.rows != rows || sc.kind != kind) {
+        let hidden = s.options(kind).hidden;
+        if self
+            .scene
+            .as_ref()
+            .is_none_or(|sc| sc.cols != cols || sc.rows != rows || sc.kind != kind || sc.hidden != hidden)
+        {
             self.seeds += 1;
             let seed = random_seed(self.seeds);
-            self.scene = Some(ReefScene::scattered(kind, cols, rows, self.grid.cell_aspect(), seed, |sc| s.apply(sc)));
+            self.scene =
+                Some(ReefScene::scattered_with_hidden(kind, cols, rows, self.grid.cell_aspect(), seed, hidden, |sc| {
+                    s.apply(sc)
+                }));
             log::info(format!("settings preview: the {kind:?} scene"));
         }
         let (Some(scene), Some(target)) = (&mut self.scene, &self.target) else { return Ok(false) };

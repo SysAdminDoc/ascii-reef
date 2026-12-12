@@ -33,6 +33,11 @@ pub struct Seabed {
 impl Seabed {
     /// The reef: dunes and a rise with the low body of the anemone on top of it.
     pub fn new(rx: f32, rz: f32, seed: u64, bare: bool) -> Seabed {
+        Seabed::new_with_level(rx, rz, seed, bare, true)
+    }
+
+    /// `bare`: no anemone; `level`: and the sand flat in the middle with no dune close to the eye.
+    pub fn new_with_level(rx: f32, rz: f32, seed: u64, bare: bool, level: bool) -> Seabed {
         let cell: f32 = 0.06;
         let (x0, z0): (f32, f32) = (-12.0, -12.0);
         let nx = (24.0 / cell) as usize + 1;
@@ -60,15 +65,17 @@ impl Seabed {
             let front = 0.24 * (-((z - 3.1) / 0.9).powf(2.0)).exp();
             for i in 0..nx {
                 let x = x0 + i as f32 * cell;
-                let e = s.spread(x, z);
+                let e = (x * x / (rx * rx) + z * z / (rz * rz)).sqrt();
                 let dunes = 0.2 * (vnoise(x * 0.33 + ox, z * 0.26 + oz) - 0.5)
                     + 0.16 * (vnoise(x * 0.85 + oz, z * 0.7 + ox) - 0.5)
                     + 0.04 * (vnoise(x * 2.1 + ox, z * 1.7 + oz) - 0.5);
                 let rise = if bare { 0.0 } else { 0.14 * (-e * e / 5.0).exp() };
                 // level ground where the anemone stands
-                s.grid[j * nx + i] = dunes * (0.25 + 0.75 * smooth(1.05, 1.9, e))
+                let calm = if bare && !level { 1.0 } else { 0.25 + 0.75 * smooth(1.05, 1.9, e) };
+                s.grid[j * nx + i] = dunes * calm
                     + rise
-                    + if bare { 0.0 } else { front * smooth(0.1, 0.9, near * x) + body(e) };
+                    + if bare && level { 0.0 } else { front * smooth(0.1, 0.9, near * x) }
+                    + if bare { 0.0 } else { body(e) };
             }
         }
         s
@@ -116,7 +123,7 @@ impl Seabed {
     /// 1 on the edge of the anemone's body, less inside it.
     #[inline(always)]
     pub fn spread(&self, x: f32, z: f32) -> f32 {
-        if self.rx <= 0.0 {
+        if self.rx <= 0.0 || self.bare {
             return f32::MAX;
         }
         let (ex, ez) = (x / self.rx, z / self.rz);

@@ -8,7 +8,7 @@ use crate::clam::Clam;
 use crate::core::*;
 use crate::crab::{CrabGround, Mover};
 use crate::fish::SwimBounds;
-use crate::habitat::{Cast, Habitat, Who};
+use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
 use crate::seabed::Seabed;
 use crate::weed::Weed;
 
@@ -74,7 +74,7 @@ pub struct Aquarium {
     eye_y: f32,
     stones: Vec<Stone>,
     weed: Weed,
-    clam: Clam,
+    clam: Option<Clam>,
     bubbles: Vec<Bubble>,
     specks: Vec<Speck>,
     air_stone: V3,
@@ -88,7 +88,7 @@ pub struct Aquarium {
 impl Aquarium {
     // `!(q < 1.0)` on purpose: a NaN counts as outside the stone, like Swift's guard.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng) -> Aquarium {
+    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng, hidden: ScenerySet) -> Aquarium {
         // the front glass fills the picture: a wide screen gets a long tank, a tall one a deep column of water
         let aspect = cols as f32 / (rows as f32 * cell_aspect);
         let vis_h = if aspect >= 1.2 { 1.15 } else { 1.5 / aspect };
@@ -158,6 +158,10 @@ impl Aquarium {
             });
         }
 
+        let slab = stones[0];
+        // where they would be still counts for where the crab likes to be and the lamp is aimed
+        let visible_stones = if hidden.contains(Scenery::Stones) { Vec::new() } else { stones };
+
         let gravel = |x: f32, z: f32| -> f32 {
             let back = smooth(z_f - 0.25, z_b, z);
             let mut h = y0 + 0.17 * back;
@@ -170,7 +174,7 @@ impl Aquarium {
         let seabed = Seabed::shaped((-span, span), (z_b, z_f), 0.02, |x, z| {
             let mut h = gravel(x, z);
             let mut id: u8 = 0;
-            for (k, s) in stones.iter().enumerate() {
+            for (k, s) in visible_stones.iter().enumerate() {
                 let (dx, dz) = (x - s.x, z - s.z);
                 let u = (dx * s.turn.cos() + dz * s.turn.sin()) / s.ax;
                 let v = (dz * s.turn.cos() - dx * s.turn.sin()) / s.az;
@@ -194,17 +198,24 @@ impl Aquarium {
         let drift = side;
         // in a tall tank it grows tall
         let tall = clampf(vis_h * 0.72, 1.0, 2.3);
+        let grass = !hidden.contains(Scenery::Grass);
         let sea = &seabed;
-        weed.plant(sea, -side * (wide - 0.42), z_b + 0.36, 10, (0.55 * tall, tall), 0.2, drift, 2, rng);
-        weed.plant(sea, -side * 0.1 * wide, z_b + 0.22, 7, (0.35 * tall, 0.7 * tall), 0.14, drift, 3, rng);
-        weed.plant(sea, side * 0.66 * wide, z_b + 0.75, 6, (0.25, 0.5), 0.1, drift, 1, rng);
-        // and more of it further along the tank, at the edge of what the glass shows
-        weed.plant(sea, side * 1.42 * wide, z_b + 0.4, 7, (0.45 * tall, 0.85 * tall), 0.18, -drift, 2, rng);
-        weed.plant(sea, -side * 1.5 * wide, z_b + 0.3, 6, (0.3 * tall, 0.6 * tall), 0.15, drift, 3, rng);
-        weed.plant(sea, -side * (wide - 0.3), z_f - 0.55, 5, (0.16, 0.3), 0.1, drift, 0, rng);
+        if grass {
+            weed.plant(sea, -side * (wide - 0.42), z_b + 0.36, 10, (0.55 * tall, tall), 0.2, drift, 2, rng);
+            weed.plant(sea, -side * 0.1 * wide, z_b + 0.22, 7, (0.35 * tall, 0.7 * tall), 0.14, drift, 3, rng);
+            weed.plant(sea, side * 0.66 * wide, z_b + 0.75, 6, (0.25, 0.5), 0.1, drift, 1, rng);
+            // and more of it further along the tank, at the edge of what the glass shows
+            weed.plant(sea, side * 1.42 * wide, z_b + 0.4, 7, (0.45 * tall, 0.85 * tall), 0.18, -drift, 2, rng);
+            weed.plant(sea, -side * 1.5 * wide, z_b + 0.3, 6, (0.3 * tall, 0.6 * tall), 0.15, drift, 3, rng);
+            weed.plant(sea, -side * (wide - 0.3), z_f - 0.55, 5, (0.16, 0.3), 0.1, drift, 0, rng);
+        }
 
         let (cx, cz) = (-side * 0.48 * wide, z_b + 0.7);
-        let clam = Clam::new(v3(cx, seabed.height(cx, cz), cz), side * 0.45, 0.33, rng);
+        let clam = if hidden.contains(Scenery::Clam) {
+            None
+        } else {
+            Some(Clam::new(v3(cx, seabed.height(cx, cz), cz), side * 0.45, 0.33, rng))
+        };
         let (ax, az) = (side * 0.12 * wide, z_b + 0.32);
         let air_stone = v3(ax, seabed.height(ax, az), az);
         let mut specks = Vec::new();
@@ -235,10 +246,16 @@ impl Aquarium {
             home_z: 0.7,
             lowest: 0.0,
             crab: None,
+            more_crabs: Vec::new(),
             crab_claws_up: false,
             wall: Some(wide),
             scale: small,
-            nooks: vec![v3(-side * (wide - 0.75), y0 + 0.6, z_b + 0.5), v3(-side * 0.1 * wide, y0 + 0.5, z_b + 0.45)],
+            nooks: if grass {
+                vec![v3(-side * (wide - 0.75), y0 + 0.6, z_b + 0.5), v3(-side * 0.1 * wide, y0 + 0.5, z_b + 0.45)]
+            } else {
+                Vec::new()
+            },
+            deep: None,
         };
         let mut ground = CrabGround {
             half_w: wide * cam.pos.z / eye_away,
@@ -252,7 +269,6 @@ impl Aquarium {
             haunts: Vec::new(),
             blocks: Vec::new(),
         };
-        let slab = stones[0];
         let lamp_at = v3(0.5 * slab.x, 0.0, z_f - 0.85);
         ground.haunts = vec![
             (v3(-side * 0.15 * wide, 0.0, z_f - 0.5), 0.45, 3.0),
@@ -262,8 +278,14 @@ impl Aquarium {
             (v3(-side * 0.04 * wide, 0.0, z_b + 1.15), 0.1, 1.2),
         ];
         // as near as it gets to something it cannot climb, its legs all but touch it
-        ground.blocks = stones[1..heaped].iter().map(|s| (v3(s.x, 0.0, s.z), mx(s.ax, s.az) + 0.3)).collect();
-        ground.blocks.push((clam.at, clam.reach + 0.3));
+        ground.blocks = if visible_stones.is_empty() {
+            Vec::new()
+        } else {
+            visible_stones[1..heaped].iter().map(|s| (v3(s.x, 0.0, s.z), mx(s.ax, s.az) + 0.3)).collect()
+        };
+        if let Some(ref c) = clam {
+            ground.blocks.push((c.at, c.reach + 0.3));
+        }
         // nowhere it wants to go is a place it cannot stand
         let blocks = ground.blocks.clone();
         ground.haunts.retain(|&(at, spread, _)| {
@@ -287,7 +309,7 @@ impl Aquarium {
             vis_h,
             eye_away,
             eye_y,
-            stones,
+            stones: visible_stones,
             weed,
             clam,
             bubbles: Vec::new(),
@@ -431,13 +453,14 @@ impl Aquarium {
         0.68 + 0.5 * (-dx * dx - dz * dz).exp()
     }
 
-    /// How much of the lamp's light reaches a place on the floor: less under the crab.
+    /// How much of the lamp's light reaches a place on the floor: less under the crabs.
     fn shade(x: f32, z: f32, who: Who) -> f32 {
-        let Some(crab) = who.crab else {
-            return 1.0;
-        };
-        let (dx, dz) = (x - crab.pos.x, (z - crab.pos.z) * 1.2);
-        0.3 + 0.7 * smooth(0.1, 0.4, (dx * dx + dz * dz).sqrt())
+        let mut light: f32 = 1.0;
+        for crab in who.crabs {
+            let (dx, dz) = (x - crab.pos.x, (z - crab.pos.z) * 1.2);
+            light *= 0.3 + 0.7 * smooth(0.1, 0.4, (dx * dx + dz * dz).sqrt());
+        }
+        light
     }
 
     /// It is darker on the sand right beside a stone.
@@ -534,6 +557,15 @@ impl Habitat for Aquarium {
         FISH_SIZE
     }
 
+    fn jelly_size(&self) -> f32 {
+        0.36
+    }
+
+    /// the water goes to and fro along the tank, as the grass shows
+    fn current(&self, t: f32) -> V3 {
+        v3(0.012 * (0.21 * t).sin(), 0.0, 0.0)
+    }
+
     /// everything is said in characters on dark water, as on the reef: no light behind them
     fn water(&self) -> (V3, V3) {
         (v3(0.006, 0.016, 0.044), v3(0.002, 0.005, 0.014))
@@ -546,21 +578,22 @@ impl Habitat for Aquarium {
 
     fn step(&mut self, dt: f32, t: f32, rng: &mut Rng, who: Who) {
         let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
-        if let Some(c) = who.crab {
-            movers.push(c);
-        }
+        movers.extend(who.crabs.iter().map(|c| c as &dyn Mover));
+        movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
         self.weed.step(dt, t, &movers, &self.seabed);
         self.seabed.relax(dt);
         let near: Vec<V3> = movers.iter().map(|m| m.pos()).collect();
-        if self.clam.step(dt, t, &near, rng) {
-            for _ in 0..(7 + rng.int(6)) {
-                let r = rng.range(0.006, 0.022);
-                let ox = rng.range(-0.1, 0.1);
-                let oy = rng.range(-0.03, 0.03);
-                let oz = rng.range(-0.05, 0.05);
-                let v = 0.16 + 9.0 * r + rng.range(0.0, 0.1);
-                let ph = rng.range(0.0, TAU);
-                self.bubbles.push(Bubble { p: self.clam.mouth() + v3(ox, oy, oz), v, ph, r });
+        if let Some(clam) = &mut self.clam {
+            if clam.step(dt, t, &near, rng) {
+                for _ in 0..(7 + rng.int(6)) {
+                    let r = rng.range(0.006, 0.022);
+                    let ox = rng.range(-0.1, 0.1);
+                    let oy = rng.range(-0.03, 0.03);
+                    let oz = rng.range(-0.05, 0.05);
+                    let v = 0.16 + 9.0 * r + rng.range(0.0, 0.1);
+                    let ph = rng.range(0.0, TAU);
+                    self.bubbles.push(Bubble { p: clam.mouth() + v3(ox, oy, oz), v, ph, r });
+                }
             }
         }
 
@@ -623,7 +656,9 @@ impl Habitat for Aquarium {
         self.marks.clear();
         self.draw_tank(buf);
         self.weed.draw(buf, &self.cam, self.top);
-        self.clam.draw(buf, &self.cam, &|p: V3| Aquarium::caustic(p.x, p.z, t));
+        if let Some(clam) = &self.clam {
+            clam.draw(buf, &self.cam, &|p: V3| Aquarium::caustic(p.x, p.z, t));
+        }
         cast(buf, &self.cam);
         silt(buf, &self.cam);
         self.draw_bubbles();
@@ -714,7 +749,12 @@ impl Habitat for Aquarium {
                     let d = buf.depth[i];
                     let wx = cam.pos.x + (c as f32 + 0.5 - cam.cx) * d / (cam.focal * cam.aspect);
                     let wz = cam.pos.z - d;
-                    let cast = m == mat::SHELL || m == mat::LIMB || m == mat::BODY || m == mat::DIRECT;
+                    let cast = m == mat::SHELL
+                        || m == mat::LIMB
+                        || m == mat::BODY
+                        || m == mat::DIRECT
+                        || m == mat::BELL
+                        || m == mat::FRILL;
                     let far = smooth(Z_F - 0.6, self.z_b, wz) * if cast { 0.3 } else { 1.0 };
                     let mut col =
                         if cast { buf.color[i] } else { buf.color[i] * (0.86 + 0.6 * (self.lamp(wx, wz) - 0.68)) };

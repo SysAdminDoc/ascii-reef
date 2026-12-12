@@ -4,9 +4,11 @@
 use crate::aquarium::Aquarium;
 use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer};
 use crate::core::*;
-use crate::crab::{self, Crab, Stir, StirKind, BASE_W};
+use crate::crab::{self, Crab, Mover, Stir, StirKind, BASE_W};
 use crate::fish::{self, Fish};
-use crate::habitat::{Habitat, Who};
+use crate::forest::Forest;
+use crate::habitat::{Habitat, ScenerySet, Who};
+use crate::jellyfish::{self, Jellyfish};
 use crate::reef::Reef;
 
 /// Sand off the bottom: fine silt that hangs in the water, and grains that
@@ -27,12 +29,15 @@ pub enum SceneKind {
     Reef,
     /// a small sea-water tank seen through its front glass
     Aquarium,
+    /// tall giant kelp with slanted sunbeams and drifting jellyfish
+    Forest,
 }
 
 /// Where the scene is; each is big, so they live on the heap.
 pub(crate) enum Place {
     Reef(Box<Reef>),
     Aquarium(Box<Aquarium>),
+    Forest(Box<Forest>),
 }
 
 impl Place {
@@ -40,6 +45,7 @@ impl Place {
         match self {
             Place::Reef(r) => &**r,
             Place::Aquarium(a) => &**a,
+            Place::Forest(f) => &**f,
         }
     }
 
@@ -47,39 +53,53 @@ impl Place {
         match self {
             Place::Reef(r) => &mut **r,
             Place::Aquarium(a) => &mut **a,
+            Place::Forest(f) => &mut **f,
         }
     }
 }
 
-/// Who is in the water now: the fish that swim and the crab if it is shown.
-/// A macro, so it borrows only those fields of the scene.
+/// Who is in the water now: the fish that swim, the crabs on the bottom, and
+/// the jellyfish drifting. A macro, so it borrows only those fields of the
+/// scene.
 macro_rules! who {
     ($s:expr) => {
         Who {
             school: if $s.show_fish { &$s.school[..$s.fish_count] } else { &[] },
-            crab: if $s.show_crab { Some(&$s.crab) } else { None },
+            crabs: if $s.show_crab && $s.place.get().walkable() { &$s.crabs[..$s.crab_count] } else { &[] },
+            drifters: if $s.show_jelly { &$s.bloom[..$s.jelly_count] } else { &[] },
         }
     };
 }
 
-/// How far each fish of the school is from the middle size, as a share of
-/// the spread.
+/// How far each of a kind is from the middle, as a share of the spread. The
+/// first is always in the middle, and no two things are spread the same way
+/// round: the largest is not also the heaviest.
 const SIZE_AT: [f32; 5] = [0.0, 1.0, -1.0, 0.5, -0.5];
+const LOWEST_AT: [f32; 5] = [0.0, -1.0, 1.0, -0.5, 0.5];
+const REACH_AT: [f32; 5] = [0.0, -1.0, 1.0, 0.5, -0.5];
+const ARMS_AT: [f32; 5] = [0.0, 0.5, -0.5, -1.0, 1.0];
+const WEIGHT_AT: [f32; 5] = [0.0, -0.5, 0.5, 1.0, -1.0];
 
 pub struct ReefScene {
     pub cols: usize,
     pub rows: usize,
     /// the place it is in, for as long as it lasts
     pub kind: SceneKind,
+    /// what of the place was left out when it was made
+    pub hidden: ScenerySet,
     pub buf: CellBuffer,
     pub time: f32,
     pub show_hud: bool,
     pub show_fish: bool,
     pub show_crab: bool,
+    show_jelly: bool,
 
     /// every fish there could be; the first `fish_count` of them swim
     pub school: Vec<Fish>,
-    pub crab: Crab,
+    /// every crab there could be; the first `crab_count` of them walk
+    pub crabs: Vec<Crab>,
+    /// every moon jellyfish there could be; the first `jelly_count` of them drift
+    pub bloom: Vec<Jellyfish>,
     pub char_count: usize,
     /// frames shown a second, for the status line (0: not known yet)
     pub fps: f32,
@@ -95,12 +115,26 @@ pub struct ReefScene {
     fish_count: usize,
     fish_scale: f32,
     fish_spread: f32,
+    lowest_spread: f32,
+    crab_count: usize,
     crab_scale: f32,
+    crab_spread: f32,
+    jelly_count: usize,
+    jelly_scale: f32,
+    jelly_spread: f32,
+    tentacles: f32,
+    tentacles_spread: f32,
+    mouth_arms: f32,
+    mouth_arms_spread: f32,
+    jelly_weight: f32,
+    jelly_weight_spread: f32,
     rng: Rng,
     silt: Vec<Silt>,
     acc: f32,
-    /// the crab's own dice, so the fish swims the way it did before there was a crab
+    /// the first crab's own dice, so the fish swims the way it did before there was a crab
     crab_rng: Rng,
+    /// dice for each crab after the first
+    more_crab_rng: Vec<Rng>,
     glow_a: Vec<V3>,
     glow_b: Vec<V3>,
 }
@@ -122,15 +156,27 @@ impl ReefScene {
     /// The scene for a seed in the place `kind` names, the fish and the crab
     /// where they always start.
     pub fn of_kind(kind: SceneKind, cols: usize, rows: usize, cell_aspect: f32, seed: u64) -> ReefScene {
-        ReefScene::build(kind, cols, rows, cell_aspect, seed, None::<fn(&mut ReefScene)>)
+        ReefScene::of_kind_with_hidden(kind, cols, rows, cell_aspect, seed, ScenerySet::EMPTY)
+    }
+
+    /// The scene for a seed in `kind` with the scenery in `hidden` left out.
+    pub fn of_kind_with_hidden(
+        kind: SceneKind,
+        cols: usize,
+        rows: usize,
+        cell_aspect: f32,
+        seed: u64,
+        hidden: ScenerySet,
+    ) -> ReefScene {
+        ReefScene::build(kind, cols, rows, cell_aspect, seed, hidden, None::<fn(&mut ReefScene)>)
     }
 
     /// The same scene, but the crab starts at any of the places it goes to
-    /// and every fish anywhere it might swim. `setup` sets the scene's
-    /// options first (who is shown, how many fish and how big, how low they
-    /// go), so the scene settles with them. It throws dice of its own for
-    /// the places, so the anemone, the sea fans, the sand and the snow are
-    /// the ones `new` makes for the seed.
+    /// and every fish and jellyfish anywhere it might be. `setup` sets the
+    /// scene's options first (who is shown, how many and how big, how low
+    /// they go), so the scene settles with them. It throws dice of its own
+    /// for the places, so the anemone, the sea fans, the sand and the snow
+    /// are the ones `new` makes for the seed.
     pub fn scattered(
         kind: SceneKind,
         cols: usize,
@@ -139,12 +185,49 @@ impl ReefScene {
         seed: u64,
         setup: impl FnOnce(&mut ReefScene),
     ) -> ReefScene {
-        ReefScene::build(kind, cols, rows, cell_aspect, seed, Some(setup))
+        ReefScene::scattered_with_hidden(kind, cols, rows, cell_aspect, seed, ScenerySet::EMPTY, setup)
+    }
+
+    /// `scattered`, with the scenery in `hidden` left out when the place is built.
+    pub fn scattered_with_hidden(
+        kind: SceneKind,
+        cols: usize,
+        rows: usize,
+        cell_aspect: f32,
+        seed: u64,
+        hidden: ScenerySet,
+        setup: impl FnOnce(&mut ReefScene),
+    ) -> ReefScene {
+        ReefScene::build(kind, cols, rows, cell_aspect, seed, hidden, Some(setup))
     }
 
     /// The first fish of the school, the one that always swims.
     pub fn fish(&self) -> &Fish {
         &self.school[0]
+    }
+
+    /// The first crab, the one that starts at the scene's own spot.
+    pub fn crab(&self) -> &Crab {
+        &self.crabs[0]
+    }
+
+    /// Whether the place has a bottom a crab can walk on.
+    pub fn walkable(&self) -> bool {
+        self.place.get().walkable()
+    }
+
+    /// Whether the crab's legs are drawn outlined and filled.
+    pub fn set_outlined_legs(&mut self, outlined: bool) {
+        for c in &mut self.crabs {
+            c.outlined_legs = outlined;
+        }
+    }
+
+    /// Whether the crabs have their restless fits (for `reef-render --still`).
+    pub fn set_lively(&mut self, lively: bool) {
+        for c in &mut self.crabs {
+            c.lively = lively;
+        }
     }
 
     pub fn cam(&self) -> &Camera {
@@ -166,6 +249,17 @@ impl ReefScene {
         // NaN would get past the clamp and into every height the fish picks
         if !v.is_nan() {
             self.place.get_mut().bounds_mut().lowest = clampf(v, 0.0, 1.0);
+        }
+    }
+
+    /// How far the fish of a school are from one lowest level, 0..=1 either way.
+    pub fn lowest_spread(&self) -> f32 {
+        self.lowest_spread
+    }
+
+    pub fn set_lowest_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.lowest_spread = clampf(x, 0.0, 1.0);
         }
     }
 
@@ -202,6 +296,15 @@ impl ReefScene {
         }
     }
 
+    /// How many crabs walk, 1..=5.
+    pub fn crab_count(&self) -> usize {
+        self.crab_count
+    }
+
+    pub fn set_crab_count(&mut self, n: usize) {
+        self.crab_count = n.clamp(1, self.crabs.len());
+    }
+
     /// The crab's size next to its usual one.
     pub fn crab_scale(&self) -> f32 {
         self.crab_scale
@@ -210,7 +313,136 @@ impl ReefScene {
     pub fn set_crab_scale(&mut self, k: f32) {
         if k.is_finite() && k > 0.0 {
             self.crab_scale = k;
-            self.crab.resize(BASE_W * k, self.place.get().seabed());
+            self.size_crabs();
+        }
+    }
+
+    /// How far the crabs are from one size, 0..=1 either way.
+    pub fn crab_spread(&self) -> f32 {
+        self.crab_spread
+    }
+
+    pub fn set_crab_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.crab_spread = clampf(x, 0.0, 1.0);
+            self.size_crabs();
+        }
+    }
+
+    /// Whether moon jellyfish are shown.
+    pub fn show_jelly(&self) -> bool {
+        self.show_jelly
+    }
+
+    /// Turn moon jellyfish on or off; turning them on settles their tentacles
+    /// and mouth arms so they hang the way they are going.
+    pub fn set_show_jelly(&mut self, show: bool) {
+        let was = self.show_jelly;
+        self.show_jelly = show;
+        if show && !was {
+            self.settle_jellies();
+        }
+    }
+
+    /// How many jellyfish drift, 1..=5.
+    pub fn jelly_count(&self) -> usize {
+        self.jelly_count
+    }
+
+    pub fn set_jelly_count(&mut self, n: usize) {
+        self.jelly_count = n.clamp(1, self.bloom.len());
+    }
+
+    /// The jellyfish's size next to the one this place gives them, 1 as it is.
+    pub fn jelly_scale(&self) -> f32 {
+        self.jelly_scale
+    }
+
+    pub fn set_jelly_scale(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.jelly_scale = k;
+            self.size_jellies();
+        }
+    }
+
+    /// How far the jellyfish are from one size, 0..=1 either way.
+    pub fn jelly_spread(&self) -> f32 {
+        self.jelly_spread
+    }
+
+    pub fn set_jelly_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.jelly_spread = clampf(x, 0.0, 1.0);
+            self.size_jellies();
+        }
+    }
+
+    /// How long the jellyfish's tentacles are next to the usual, 1 as it is.
+    pub fn tentacles(&self) -> f32 {
+        self.tentacles
+    }
+
+    pub fn set_tentacles(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.tentacles = k;
+            self.dress_jellies();
+        }
+    }
+
+    pub fn tentacles_spread(&self) -> f32 {
+        self.tentacles_spread
+    }
+
+    pub fn set_tentacles_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.tentacles_spread = clampf(x, 0.0, 1.0);
+            self.dress_jellies();
+        }
+    }
+
+    /// How large the jellyfish's mouth arms are next to the usual, 1 as it is.
+    pub fn mouth_arms(&self) -> f32 {
+        self.mouth_arms
+    }
+
+    pub fn set_mouth_arms(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.mouth_arms = k;
+            self.dress_jellies();
+        }
+    }
+
+    pub fn mouth_arms_spread(&self) -> f32 {
+        self.mouth_arms_spread
+    }
+
+    pub fn set_mouth_arms_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.mouth_arms_spread = clampf(x, 0.0, 1.0);
+            self.dress_jellies();
+        }
+    }
+
+    /// How much heavier than the water the jellyfish are next to the usual, 1 as it is.
+    pub fn jelly_weight(&self) -> f32 {
+        self.jelly_weight
+    }
+
+    pub fn set_jelly_weight(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.jelly_weight = k;
+            self.dress_jellies();
+        }
+    }
+
+    pub fn jelly_weight_spread(&self) -> f32 {
+        self.jelly_weight_spread
+    }
+
+    pub fn set_jelly_weight_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.jelly_weight_spread = clampf(x, 0.0, 1.0);
+            self.dress_jellies();
         }
     }
 
@@ -221,23 +453,73 @@ impl ReefScene {
         }
     }
 
+    fn size_crabs(&mut self) {
+        let sea = self.place.get().seabed();
+        for (i, c) in self.crabs.iter_mut().enumerate() {
+            c.resize(BASE_W * self.crab_scale * (1.0 + self.crab_spread * SIZE_AT[i]), sea);
+        }
+    }
+
+    fn size_jellies(&mut self) {
+        let size = self.place.get().jelly_size();
+        for (i, j) in self.bloom.iter_mut().enumerate() {
+            j.set_size(size * self.jelly_scale * (1.0 + self.jelly_spread * SIZE_AT[i]));
+        }
+    }
+
+    fn dress_jellies(&mut self) {
+        for (i, j) in self.bloom.iter_mut().enumerate() {
+            j.set_reach(self.tentacles * (1.0 + self.tentacles_spread * REACH_AT[i]));
+            j.set_arm_scale(self.mouth_arms * (1.0 + self.mouth_arms_spread * ARMS_AT[i]));
+            j.weight = self.jelly_weight * (1.0 + self.jelly_weight_spread * WEIGHT_AT[i]);
+        }
+    }
+
+    /// What hangs from the jellyfish comes to hang the way they are going.
+    fn settle_jellies(&mut self) {
+        let (bounds, sea) = (self.place.get().bounds(), self.place.get().seabed());
+        for _ in 0..120 {
+            for j in self.bloom.iter_mut() {
+                j.update(1.0 / 60.0, bounds, sea, V3::ZERO, &[], &[]);
+            }
+        }
+    }
+
     fn build(
         kind: SceneKind,
         cols: usize,
         rows: usize,
         cell_aspect: f32,
         seed: u64,
+        hidden: ScenerySet,
         scattered: Option<impl FnOnce(&mut ReefScene)>,
     ) -> ReefScene {
         let cols = cols.max(8);
         let rows = rows.max(4);
         let mut rng = Rng::new(seed);
         let place = match kind {
-            SceneKind::Reef => Place::Reef(Box::new(Reef::new(cols, rows, cell_aspect, seed, &mut rng))),
-            SceneKind::Aquarium => Place::Aquarium(Box::new(Aquarium::new(cols, rows, cell_aspect, seed, &mut rng))),
+            SceneKind::Reef => Place::Reef(Box::new(Reef::new(cols, rows, cell_aspect, seed, &mut rng, hidden))),
+            SceneKind::Aquarium => {
+                Place::Aquarium(Box::new(Aquarium::new(cols, rows, cell_aspect, seed, &mut rng, hidden)))
+            }
+            SceneKind::Forest => Place::Forest(Box::new(Forest::new(cols, rows, cell_aspect, &mut rng, hidden))),
         };
         let p = place.get();
-        let crab = Crab::new(p.crab_start(), p.seabed());
+        // the first where the scene puts its crab; the others anywhere it goes, clear of each other
+        let mut crabs = vec![Crab::new(p.crab_start(), p.seabed())];
+        let mut more_crab_rng = Vec::with_capacity(4);
+        for k in 1..5usize {
+            let mut own = Rng::new(seed ^ 0xC4AB ^ ((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+            let mut c = Crab::indexed(p.crab_start(), p.seabed(), k);
+            for _ in 0..12 {
+                c.scatter(&mut own, p.ground(), p.seabed());
+                if !crabs.iter().any(|o| length(o.pos - c.pos) < 2.6 * BASE_W) {
+                    break;
+                }
+            }
+            crabs.push(c);
+            more_crab_rng.push(own);
+        }
         let k = p.fish_size() / 1.2;
         let school = (0..5u16)
             .map(|i| {
@@ -250,18 +532,38 @@ impl ReefScene {
             })
             .collect();
 
+        // each jellyfish begins in a part of the water of its own, further back than the fish
+        let spots =
+            [v3(-0.55, 0.8, -0.5), v3(0.6, 0.55, -1.5), v3(0.1, 0.9, -1.0), v3(-0.8, 0.5, -1.9), v3(0.85, 0.85, 0.2)];
+        let room = p.bounds();
+        let sea = p.seabed();
+        let bloom: Vec<Jellyfish> = spots
+            .iter()
+            .enumerate()
+            .map(|(i, &at)| {
+                let z = if room.wall.is_some() { lerp(room.z_lo, room.z_hi, 0.5 + 0.25 * at.z) } else { at.z };
+                let wide = room.wall.unwrap_or(room.half_w * mx(room.eye.z - z, 1.0) / room.eye.z);
+                let low = room.bed(sea, at.x * wide, z);
+                let y = lerp(low, room.ceiling(z) + 0.3 * p.fish_size(), at.y);
+                Jellyfish::new(i, p.jelly_size(), v3(at.x * wide, y, z), seed)
+            })
+            .collect();
+
         let n = cols * rows;
         let mut scene = ReefScene {
             cols,
             rows,
             kind,
+            hidden,
             buf: CellBuffer::new(cols, rows),
             time: 0.0,
             show_hud: true,
             show_fish: true,
             show_crab: true,
+            show_jelly: false,
             school,
-            crab,
+            crabs,
+            bloom,
             char_count: 0,
             fps: 0.0,
             clock: None,
@@ -271,28 +573,54 @@ impl ReefScene {
             fish_count: 1,
             fish_scale: 1.0,
             fish_spread: 0.0,
+            lowest_spread: 0.0,
+            crab_count: 1,
             crab_scale: 1.0,
+            crab_spread: 0.0,
+            jelly_count: 1,
+            jelly_scale: 1.0,
+            jelly_spread: 0.0,
+            tentacles: 1.0,
+            tentacles_spread: 0.0,
+            mouth_arms: 1.0,
+            mouth_arms_spread: 0.0,
+            jelly_weight: 1.0,
+            jelly_weight_spread: 0.0,
             rng,
             silt: Vec::new(),
             acc: 0.0,
             crab_rng: Rng::new(seed ^ 0xC4AB),
+            more_crab_rng,
             glow_a: vec![V3::ZERO; n],
             glow_b: vec![V3::ZERO; n],
         };
+        let mut want_jelly = false;
         if let Some(setup) = scattered {
             setup(&mut scene);
+            // keep jellyfish off until after they scatter and the scene settles,
+            // so fish and crabs settle the same way as without jellyfish
+            want_jelly = scene.show_jelly;
+            scene.show_jelly = false;
             let mut dice = Rng::new(seed ^ SCATTER_DICE);
+            let walkable = scene.place.get().walkable();
             let place = scene.place.get_mut();
-            scene.crab.scatter(&mut dice, place.ground(), place.seabed());
+            scene.crabs[0].scatter(&mut dice, place.ground(), place.seabed());
             // a hidden crab is nothing for the fish to keep clear of
-            place.bounds_mut().crab = scene.show_crab.then_some(scene.crab.pos);
+            place.bounds_mut().crab = (scene.show_crab && walkable).then_some(scene.crabs[0].pos);
             for f in scene.school.iter_mut() {
                 f.scatter(&mut dice, place.bounds(), place.seabed());
+            }
+            for i in 0..scene.bloom.len() {
+                let (others, rest) = scene.bloom.split_at_mut(i);
+                rest[0].scatter(place.bounds(), place.seabed(), others);
             }
         }
         // let everything settle before the first frame
         for _ in 0..90 {
             scene.tick(1.0 / 60.0);
+        }
+        if want_jelly {
+            scene.set_show_jelly(true);
         }
         scene
     }
@@ -312,36 +640,139 @@ impl ReefScene {
         self.time += h;
         let time = self.time;
         set_haze_from(self.place.get().haze_from());
+        let crab_shown = self.show_crab && self.place.get().walkable();
         if self.show_fish {
             let place = self.place.get_mut();
             let b = place.bounds_mut();
-            b.crab = self.show_crab.then_some(self.crab.pos);
-            b.crab_claws_up = self.show_crab && self.crab.rear > 0.5;
+            b.crab = crab_shown.then_some(self.crabs[0].pos);
+            b.crab_claws_up = crab_shown && self.crabs[0].rear > 0.5;
+            b.more_crabs.clear();
+            if crab_shown && self.crab_count > 1 {
+                b.more_crabs.extend(self.crabs[1..self.crab_count].iter().map(|c| c.pos));
+            }
             let (bounds, sea) = (place.bounds(), place.seabed());
-            for f in self.school[..self.fish_count].iter_mut() {
-                f.update(h, time, &mut self.rng, bounds, sea);
+            for (i, f) in self.school[..self.fish_count].iter_mut().enumerate() {
+                if self.lowest_spread != 0.0 {
+                    let mut fb = bounds.clone();
+                    fb.lowest = clampf(fb.lowest + self.lowest_spread * LOWEST_AT[i], 0.0, 1.0);
+                    f.update(h, time, &mut self.rng, &fb, sea);
+                } else {
+                    f.update(h, time, &mut self.rng, bounds, sea);
+                }
             }
             self.keep_apart();
         }
-        if self.show_crab {
-            // the nearest fish is the one it minds
-            let crab_pos = self.crab.pos;
-            let mut nearest: Option<&Fish> = None;
+        if crab_shown {
+            let n = self.crab_count;
             let swimming: &[Fish] = if self.show_fish { &self.school[..self.fish_count] } else { &[] };
-            for f in swimming {
-                if nearest.is_none_or(|b| length(f.pos - crab_pos) < length(b.pos - crab_pos)) {
-                    nearest = Some(f);
+            let mut stirs: Vec<Stir> = Vec::new();
+            for k in 0..n {
+                let crab_pos = self.crabs[k].pos;
+                let crab_w = self.crabs[k].width();
+                let mut nearest: Option<&Fish> = None;
+                for f in swimming {
+                    if nearest.is_none_or(|b| length(f.pos - crab_pos) < length(b.pos - crab_pos)) {
+                        nearest = Some(f);
+                    }
                 }
+                let place = self.place.get();
+                let sea = place.seabed();
+                if n > 1 {
+                    let mut ground = place.ground().clone();
+                    for (j, o) in self.crabs[..n].iter().enumerate() {
+                        if j != k {
+                            ground.blocks.push((o.pos, 0.85 * (crab_w + o.width()) + 0.1));
+                        }
+                    }
+                    let rng = if k == 0 { &mut self.crab_rng } else { &mut self.more_crab_rng[k - 1] };
+                    self.crabs[k].update(h, time, rng, &ground, sea, nearest);
+                } else {
+                    self.crabs[0].update(h, time, &mut self.crab_rng, place.ground(), sea, nearest);
+                }
+                stirs.extend(self.crabs[k].take_stirs());
             }
-            let place = self.place.get();
-            self.crab.update(h, time, &mut self.crab_rng, place.ground(), place.seabed(), nearest);
-            for s in self.crab.take_stirs() {
+            for s in stirs {
                 self.stir(s);
             }
+            // two shells cannot be in one place
+            for i in 0..n.saturating_sub(1) {
+                for j in (i + 1)..n {
+                    let (a, b) = (&self.crabs[i], &self.crabs[j]);
+                    let d = v3(b.pos.x - a.pos.x, 0.0, b.pos.z - a.pos.z);
+                    let dist = length(d);
+                    let room = 0.62 * (a.width() + b.width());
+                    if dist.partial_cmp(&room) != Some(std::cmp::Ordering::Less) {
+                        continue;
+                    }
+                    let push = (if dist > 1e-4 { d / dist } else { v3(1.0, 0.0, 0.0) }) * ((room - dist) * 0.5);
+                    self.crabs[i].shove(-push);
+                    self.crabs[j].shove(push);
+                }
+            }
+        }
+        if self.show_jelly {
+            let n = self.jelly_count;
+            let place = self.place.get();
+            let bounds = place.bounds();
+            let sea = place.seabed();
+            let current = place.current(time);
+            let mut movers: Vec<&dyn Mover> = Vec::with_capacity(self.fish_count + self.crab_count);
+            if self.show_fish {
+                for f in &self.school[..self.fish_count] {
+                    movers.push(f);
+                }
+            }
+            if crab_shown {
+                for c in &self.crabs[..self.crab_count] {
+                    movers.push(c);
+                }
+            }
+            for i in 0..n {
+                let (left, rest) = self.bloom.split_at_mut(i);
+                let (j, right) = rest.split_first_mut().unwrap();
+                let mut others: Vec<&Jellyfish> = Vec::with_capacity(n.saturating_sub(1));
+                for o in left.iter() {
+                    others.push(o);
+                }
+                for o in right[..(n - 1 - i)].iter() {
+                    others.push(o);
+                }
+                j.update(h, bounds, sea, current, &movers, &others);
+            }
+            self.keep_clear();
         }
         let who = who!(self);
         self.place.get_mut().step(h, time, &mut self.rng, who);
         self.settle_silt(h);
+    }
+
+    /// Bells make room for each other, and a fish and a bell for one another:
+    /// the bell gives more.
+    fn keep_clear(&mut self) {
+        let n = self.jelly_count;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (left, right) = self.bloom.split_at_mut(j);
+                Jellyfish::keep_clear_pair(&mut left[i], &mut right[0]);
+            }
+            if self.show_fish {
+                let a = &mut self.bloom[i];
+                for f in self.school[..self.fish_count].iter_mut() {
+                    let reach = f.f * (0.45 * f.size);
+                    let r2 = length_squared(reach);
+                    let along = if r2 > 1e-8 { clampf(dot(a.pos - f.pos, reach) / r2, -1.0, 1.0) } else { 0.0 };
+                    let d = a.pos - (f.pos + reach * along);
+                    let dist = length(d);
+                    let room = 0.2 * f.size + 0.42 * a.size();
+                    if dist.partial_cmp(&room) != Some(std::cmp::Ordering::Less) {
+                        continue;
+                    }
+                    let push = (if dist > 1e-4 { d / dist } else { v3(0.0, 1.0, 0.0) }) * (room - dist);
+                    a.pos += push * 0.7;
+                    f.pos -= push * 0.3;
+                }
+            }
+        }
     }
 
     /// Two fish cannot be in one place: where their bodies, taken as a rod
@@ -455,8 +886,11 @@ impl ReefScene {
             for f in who.school {
                 f.draw(buf, cam, time);
             }
-            if let Some(c) = who.crab {
+            for c in who.crabs {
                 c.draw(buf, cam, time);
+            }
+            for j in who.drifters {
+                j.draw(buf, cam, time);
             }
         };
         let mut silt = |buf: &mut CellBuffer, cam: &Camera| draw_silt(buf, cam, silt, cols, rows);
@@ -475,6 +909,8 @@ impl ReefScene {
         let body_n = fish::RAMP.len() as f32;
         let who = who!(self);
         let place = self.place.get();
+        let crabs = &self.crabs;
+        let bloom = &self.bloom;
         let buf = &mut self.buf;
         for r in 0..self.rows {
             for c in 0..self.cols {
@@ -508,7 +944,18 @@ impl ReefScene {
                     }
                     mat::SHELL | mat::LIMB => {
                         n += 1;
-                        (buf.glyph[i], buf.color[i]) = crab_cell(buf, &self.crab, c, r);
+                        let crab = crabs.iter().find(|cr| cr.owns(buf.oid[i])).unwrap_or(&crabs[0]);
+                        (buf.glyph[i], buf.color[i]) = crab_cell(buf, crab, c, r);
+                    }
+                    mat::BELL | mat::FRILL => {
+                        n += 1;
+                        let idx = (buf.oid[i].saturating_sub(jellyfish::FIRST_OID) / jellyfish::OIDS) as usize;
+                        let jelly = &bloom[idx.min(bloom.len() - 1)];
+                        (buf.glyph[i], buf.color[i]) = if buf.mat[i] == mat::BELL {
+                            jelly.bell_cell(buf, c, r)
+                        } else {
+                            jelly.strand_cell(buf, c, r)
+                        };
                     }
                     _ => {
                         if place.resolve(buf, c, r, self.time, who) {
@@ -686,7 +1133,7 @@ fn crab_cell(b: &CellBuffer, crab: &Crab, c: usize, r: usize) -> (u8, V3) {
         }
         return (fill, base * (0.4 + 0.66 * l));
     }
-    let eye = b.oid[i] != crab::SHELL_OID;
+    let eye = b.oid[i] != crab.shell_oid;
     let (base, mark) = crab.skin(p, eye);
     if mark == 2 {
         return (b'@', base);
@@ -746,12 +1193,13 @@ fn blur_v(src: &[V3], dst: &mut [V3], cols: usize, rows: usize, rad: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::habitat::Scenery;
     use crate::seabed::Seabed;
 
     fn reef(s: &ReefScene) -> &Reef {
         match &s.place {
             Place::Reef(r) => r,
-            Place::Aquarium(_) => panic!("not the reef"),
+            _ => panic!("not the reef"),
         }
     }
 
@@ -880,6 +1328,72 @@ mod tests {
         }
         // with its own water behind the characters
         assert_ne!(a.water(), ReefScene::new(190, 62, 2.0, 7).water());
+    }
+
+    #[test]
+    fn the_kelp_forest_is_a_scene_of_its_own() {
+        let mut a = ReefScene::of_kind(SceneKind::Forest, 190, 62, 2.0, 7);
+        let mut b = ReefScene::of_kind(SceneKind::Forest, 190, 62, 2.0, 7);
+        assert_eq!(a.kind, SceneKind::Forest);
+        assert!(!a.walkable());
+        assert!(matches!(a.place, Place::Forest(_)));
+        a.show_fish = false;
+        a.set_show_jelly(true);
+        a.set_jelly_count(3);
+        b.show_fish = false;
+        b.set_show_jelly(true);
+        b.set_jelly_count(3);
+        for _ in 0..90 {
+            a.advance(1.0 / 30.0);
+            b.advance(1.0 / 30.0);
+        }
+        a.render();
+        b.render();
+        assert_eq!(a.cells, b.cells);
+        assert!(a.buf.mat.contains(&mat::KELP), "kelp should draw in the forest");
+        assert!(a.buf.mat.contains(&mat::BELL), "jellyfish bell should draw");
+        assert!(!a.buf.mat.contains(&mat::SHELL), "no crabs in the kelp forest");
+        assert_ne!(a.water(), ReefScene::new(190, 62, 2.0, 7).water());
+    }
+
+    #[test]
+    fn moon_jellyfish_and_multiple_crabs_stay_finite() {
+        let mut s = ReefScene::new(160, 50, 2.0, 11);
+        s.set_fish_count(3);
+        s.set_crab_count(3);
+        s.set_crab_spread(0.25);
+        s.set_show_jelly(true);
+        s.set_jelly_count(3);
+        s.set_jelly_spread(0.25);
+        for _ in 0..180 {
+            s.advance(1.0 / 30.0);
+        }
+        s.render();
+        for j in &s.bloom[..3] {
+            assert!(j.pos.x.is_finite() && j.pos.y.is_finite() && j.pos.z.is_finite());
+        }
+        for c in &s.crabs[..3] {
+            assert!(c.pos.x.is_finite() && c.pos.y.is_finite() && c.pos.z.is_finite());
+        }
+        assert!(s.char_count > 500);
+    }
+
+    #[test]
+    fn scenery_can_be_left_out() {
+        let mut hidden = ScenerySet::EMPTY;
+        hidden.insert(Scenery::Kelp);
+        let mut forest = ReefScene::of_kind_with_hidden(SceneKind::Forest, 120, 40, 2.0, 7, hidden);
+        forest.show_fish = false;
+        forest.render();
+        assert!(!forest.buf.mat.contains(&mat::KELP));
+
+        let mut hidden_tank = ScenerySet::EMPTY;
+        hidden_tank.insert(Scenery::Clam);
+        hidden_tank.insert(Scenery::Stones);
+        let mut tank = ReefScene::of_kind_with_hidden(SceneKind::Aquarium, 160, 50, 2.0, 7, hidden_tank);
+        tank.render();
+        assert!(!tank.buf.mat.contains(&mat::CLAM));
+        assert!(!tank.buf.mat.contains(&mat::STONE));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer};
 use crate::core::*;
 use crate::crab::{CrabGround, Mover};
 use crate::fish::{Fish, SwimBounds};
-use crate::habitat::{Cast, Habitat, Who};
+use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
 use crate::seabed::Seabed;
 
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ pub struct Reef {
 }
 
 impl Reef {
-    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng) -> Reef {
+    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng, hidden: ScenerySet) -> Reef {
         let mut cam = Camera::default();
         // Fit the view: a landscape screen shows more water to the sides,
         // a portrait one more water above.
@@ -75,8 +75,9 @@ impl Reef {
         let top_y = cam.pos.y + horizon * vis_h;
 
         let rx = clampf(vis_w * 0.24, 0.7, 1.1);
-        let seabed = Seabed::new(rx, 0.7, seed, false);
-        let anemone = Anemone::new(&seabed, (36.0 * rx / 0.9) as usize, rng);
+        let alone = hidden.contains(Scenery::Anemone);
+        let seabed = Seabed::new_with_level(rx, 0.7, seed, alone, false);
+        let anemone = Anemone::new(&seabed, if alone { 0 } else { (36.0 * rx / 0.9) as usize }, rng);
         let bounds = SwimBounds {
             half_w: mn(vis_w * 0.5, 3.8),
             top: mn(top_y, 3.6),
@@ -88,10 +89,12 @@ impl Reef {
             home_z: anemone.rz,
             lowest: 0.0,
             crab: None,
+            more_crabs: Vec::new(),
             crab_claws_up: false,
             wall: None,
             scale: 1.0,
             nooks: Vec::new(),
+            deep: None,
         };
         // as near as it comes, its feet are on the bottom row of the grid
         let rows_below = mx(rows as f32 - cam.cy - 0.5, 1.0);
@@ -123,7 +126,13 @@ impl Reef {
         }
 
         // a few sea fans beside the anemone
-        let spots: &[f32] = if landscape { &[-1.0, 1.0, -1.75] } else { &[-1.0, 1.0] };
+        let spots: &[f32] = if hidden.contains(Scenery::Fans) {
+            &[]
+        } else if landscape {
+            &[-1.0, 1.0, -1.75]
+        } else {
+            &[-1.0, 1.0]
+        };
         let mut corals = Vec::new();
         for &side in spots {
             let x = side * (rx + rng.range(0.45, 0.8));
@@ -259,7 +268,7 @@ impl Reef {
             let (ex, ez) = (p.x / (self.anemone.rx * 1.25), p.z / 1.0);
             b *= 0.15 + 0.85 * smooth(0.45, 1.25, (ex * ex + ez * ez).sqrt());
         }
-        if let Some(crab) = who.crab {
+        for crab in who.crabs {
             let (dx, dz) = (p.x - crab.pos.x, (p.z - crab.pos.z) * 1.3);
             b *= 0.2 + 0.8 * smooth(0.12, 0.42, (dx * dx + dz * dz).sqrt());
         }
@@ -361,11 +370,15 @@ impl Habitat for Reef {
         self.fish_start
     }
 
+    /// the drift the specks in the water show
+    fn current(&self, t: f32) -> V3 {
+        v3(0.008 + 0.005 * (t * 0.2).sin(), 0.0, 0.0)
+    }
+
     fn step(&mut self, h: f32, time: f32, rng: &mut Rng, who: Who) {
         let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
-        if let Some(c) = who.crab {
-            movers.push(c);
-        }
+        movers.extend(who.crabs.iter().map(|c| c as &dyn Mover));
+        movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
         self.anemone.step(h, time, &movers, &self.seabed);
         self.seabed.relax(h);
 
@@ -418,7 +431,7 @@ impl Habitat for Reef {
 
     fn look(&mut self, time: f32) {
         // the eye drifts a little, enough for the layers to slide over each other
-        self.cam.pos.x = if self.seabed.bare { 0.0 } else { 0.22 * (time * 0.045).sin() };
+        self.cam.pos.x = 0.22 * (time * 0.045).sin();
         self.cam.pos.y = 0.45 + 0.03 * (time * 0.037).sin();
     }
 
