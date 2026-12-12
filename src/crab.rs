@@ -189,6 +189,9 @@ pub struct Stir {
 }
 
 pub struct Crab {
+    pub shell_oid: u16,
+    pub eye_oid: u16,
+    pub limb_oid: u16,
     /// shell width in world units
     w: f32,
     stirs: Vec<Stir>,
@@ -263,8 +266,20 @@ pub struct Crab {
 
 impl Crab {
     pub fn new(start: V3, sea: &Seabed) -> Crab {
+        Crab::indexed(start, sea, 0)
+    }
+
+    /// The first has the numbers the one crab always had; each other a run of its own.
+    pub fn indexed(start: V3, sea: &Seabed, index: usize) -> Crab {
+        let run = 800 + 64 * index as u16;
+        let shell_oid = if index == 0 { SHELL_OID } else { run };
+        let eye_oid = if index == 0 { EYE_OID } else { run + 1 };
+        let limb_oid = if index == 0 { LIMB_OID } else { run + 8 };
         let pos = v3(start.x, sea.height(start.x, start.z) + STANCE * BASE_W, start.z);
         let mut c = Crab {
+            shell_oid,
+            eye_oid,
+            limb_oid,
             w: BASE_W,
             stirs: Vec::new(),
             outlined_legs: false,
@@ -401,7 +416,7 @@ impl Crab {
         }
         // each errand is picked from where the last one ended: a few of them reach every place
         for k in 0..12 {
-            self.pick_errand(rng, g);
+            self.pick_errand(rng, g, sea);
             let t = self.target;
             let open = !self.in_anemone && !g.posts.iter().any(|p| length(v3(t.x - p.x, 0.0, t.z - p.z)) < 0.5);
             if open {
@@ -473,7 +488,7 @@ impl Crab {
 
     // what it is up to
 
-    fn pick_errand(&mut self, rng: &mut Rng, g: &CrabGround) {
+    fn pick_errand(&mut self, rng: &mut Rng, g: &CrabGround, sea: &Seabed) {
         self.walking = true;
         self.leg_time = 0.0;
         self.detour = 0.0;
@@ -509,7 +524,7 @@ impl Crab {
             return;
         }
         let r = rng.uni();
-        self.in_anemone = r < 0.1;
+        self.in_anemone = r < 0.1 && !sea.bare;
         if self.in_anemone {
             // up onto the crown from behind, in among the arms
             let a = rng.range(PI + 0.2, TAU - 0.2);
@@ -715,6 +730,21 @@ impl Crab {
             }
         }
 
+        // a place another has taken is given up for the nearest free one
+        if self.walking {
+            for &(bat, br) in &g.blocks {
+                let off = v3(self.target.x - bat.x, 0.0, self.target.z - bat.z);
+                let gap = length(off);
+                if gap < br {
+                    let away = if gap > 1e-3 {
+                        off / gap
+                    } else {
+                        norm(v3(self.pos.x - bat.x, 0.0, self.pos.z - bat.z), v3(1.0, 0.0, 0.0))
+                    };
+                    self.target = v3(bat.x, self.target.y, bat.z) + away * br;
+                }
+            }
+        }
         let mut to = v3(self.target.x - self.pos.x, 0.0, self.target.z - self.pos.z);
         let mut dist = length(to);
         if self.walking {
@@ -726,7 +756,7 @@ impl Crab {
             self.busy_left -= dt;
             self.fidget_left -= dt;
             if self.busy_left <= 0.0 {
-                self.pick_errand(rng, g);
+                self.pick_errand(rng, g, sea);
             } else if self.fidget_left <= 0.0 {
                 self.fidget(rng, g, sea);
             }
@@ -1300,6 +1330,17 @@ impl Crab {
         self.bones = bones;
     }
 
+    pub fn owns(&self, id: u16) -> bool {
+        id == self.shell_oid
+            || (id >= self.eye_oid && id < self.eye_oid + 2)
+            || (id >= self.limb_oid && id < self.limb_oid + 50)
+    }
+
+    /// Moved bodily by another crab that is where it is: its feet catch up.
+    pub fn shove(&mut self, by: V3) {
+        self.pos += v3(by.x, 0.0, by.z);
+    }
+
     pub fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
         let d = p - self.pos;
         let far = 1.7 * self.w + margin;
@@ -1417,7 +1458,7 @@ impl Crab {
                 pts[i * NT + j] = self.world(lp);
             }
         }
-        self.surface(buf, cam, &pts, &lps, NA, NT, self.pos, SHELL_OID, time);
+        self.surface(buf, cam, &pts, &lps, NA, NT, self.pos, self.shell_oid, time);
 
         // two plates hang over its mouth, hinged at the top; they part when it chews
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
@@ -1432,7 +1473,7 @@ impl Crab {
                 ],
                 &[0.04 * self.w, 0.05 * self.w, 0.035 * self.w],
                 &[4.0, 4.3, 4.8],
-                LIMB_OID + 40 + i as u16,
+                self.limb_oid + 40 + i as u16,
                 1.0,
                 time,
             );
@@ -1461,7 +1502,7 @@ impl Crab {
                 &stalk,
                 &[0.05 * self.w, 0.045 * self.w, 0.042 * self.w, 0.04 * self.w],
                 &[0.5, 0.5, 0.5, 0.5],
-                LIMB_OID + 30 + i as u16,
+                self.limb_oid + 30 + i as u16,
                 1.0,
                 time,
             );
@@ -1481,7 +1522,7 @@ impl Crab {
                     q[r * K + k] = eye + (gaze * lp.x + over * lp.y + across * lp.z) * (0.095 * self.w);
                 }
             }
-            self.surface(buf, cam, &q, &lq, R, K, eye, EYE_OID + i as u16, time);
+            self.surface(buf, cam, &q, &lq, R, K, eye, self.eye_oid + i as u16, time);
         }
 
         for (i, l) in self.legs.iter().enumerate() {
@@ -1491,7 +1532,7 @@ impl Crab {
             let lit: f32 = (if dot(foot - self.pos, cam.pos - self.pos) > 0.0 { 1.0 } else { 0.7 })
                 * if i % 2 == 0 { 1.0 } else { 0.8 };
             let (pts, rad, tone) = self.leg_curve(hip, knee, foot, l);
-            self.tube(buf, cam, &pts, &rad, &tone, LIMB_OID + i as u16, lit, time);
+            self.tube(buf, cam, &pts, &rad, &tone, self.limb_oid + i as u16, lit, time);
         }
 
         for (i, c) in self.claws.iter().enumerate() {
@@ -1503,7 +1544,7 @@ impl Crab {
                 &[sh, elbow, wrist],
                 &[0.07 * self.w, 0.065 * self.w, 0.06 * self.w],
                 &[0.05, 0.15, 0.25],
-                LIMB_OID + 10 + n,
+                self.limb_oid + 10 + n,
                 1.0,
                 time,
             );
@@ -1520,7 +1561,7 @@ impl Crab {
                 &[at(-0.17, 0.0), at(-0.05, 0.01), at(0.09, -0.02), at(0.23, -0.1), at(0.4, -0.09)],
                 &[0.07 * self.w, 0.13 * self.w, 0.115 * self.w, 0.06 * self.w, 0.018 * self.w],
                 &[2.0, 2.1, 2.3, 2.7, 3.0],
-                LIMB_OID + 12 + n,
+                self.limb_oid + 12 + n,
                 1.0,
                 time,
             );
@@ -1534,7 +1575,7 @@ impl Crab {
                 &[hinge, hinge + (along * 0.15 + out * 0.035) * self.w, hinge + along * (0.32 * self.w)],
                 &[0.065 * self.w, 0.05 * self.w, 0.014 * self.w],
                 &[2.4, 2.7, 3.0],
-                LIMB_OID + 14 + n,
+                self.limb_oid + 14 + n,
                 1.0,
                 time,
             );

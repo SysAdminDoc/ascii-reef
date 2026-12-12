@@ -24,6 +24,12 @@ pub mod mat {
     pub const CLAM: u8 = 10;
     /// a blade of sea grass
     pub const WEED: u8 = 11;
+    /// the bell of a jellyfish, both its faces
+    pub const BELL: u8 = 12;
+    /// what hangs from the bell: tentacles, and the arms round the mouth
+    pub const FRILL: u8 = 13;
+    /// giant kelp: its stems, floats and leaves
+    pub const KELP: u8 = 14;
 }
 
 #[derive(Clone, Copy, Debug, Default)]

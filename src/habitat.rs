@@ -1,25 +1,133 @@
-//! Port of parity/swift/Habitat.swift: what a place the fish and the crab
-//! can be put in has to give the scene.
+//! Port of parity/swift/Habitat.swift: what a place the fish, the crab and the
+//! jellyfish can be put in has to give the scene.
 
 use crate::cellbuffer::CellBuffer;
 use crate::core::*;
 use crate::crab::{Crab, CrabGround};
 use crate::fish::{Fish, SwimBounds};
+use crate::jellyfish::{self, Jellyfish};
+use crate::scene::SceneKind;
 use crate::seabed::Seabed;
 
-/// Who is in the water now: the fish that swim and the crab, when it is
-/// shown. Upstream keeps these on the place; here the scene hands them over.
+/// What stands or grows in a scene and can be left out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum Scenery {
+    Anemone = 1 << 0,
+    Fans = 1 << 1,
+    Stones = 1 << 2,
+    Grass = 1 << 3,
+    Clam = 1 << 4,
+    Kelp = 1 << 5,
+}
+
+impl Scenery {
+    pub const ALL: [Scenery; 6] =
+        [Scenery::Anemone, Scenery::Fans, Scenery::Stones, Scenery::Grass, Scenery::Clam, Scenery::Kelp];
+
+    pub fn scene(self) -> SceneKind {
+        match self {
+            Scenery::Anemone | Scenery::Fans => SceneKind::Reef,
+            Scenery::Stones | Scenery::Grass | Scenery::Clam => SceneKind::Aquarium,
+            Scenery::Kelp => SceneKind::Forest,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Scenery::Anemone => "Anemone and its mound",
+            Scenery::Fans => "Red sea fans",
+            Scenery::Stones => "Stones",
+            Scenery::Grass => "Sea grass",
+            Scenery::Clam => "Clam",
+            Scenery::Kelp => "Kelp",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Scenery::Anemone => "anemone",
+            Scenery::Fans => "fans",
+            Scenery::Stones => "stones",
+            Scenery::Grass => "grass",
+            Scenery::Clam => "clam",
+            Scenery::Kelp => "kelp",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Scenery> {
+        match s {
+            "anemone" => Some(Scenery::Anemone),
+            "fans" => Some(Scenery::Fans),
+            "stones" => Some(Scenery::Stones),
+            "grass" => Some(Scenery::Grass),
+            "clam" => Some(Scenery::Clam),
+            "kelp" => Some(Scenery::Kelp),
+            _ => None,
+        }
+    }
+}
+
+/// Bitset of scenery pieces left out of a scene. Stored directly as a DWORD
+/// in the Windows registry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ScenerySet(u32);
+
+impl ScenerySet {
+    pub const EMPTY: ScenerySet = ScenerySet(0);
+    const MASK: u32 = (1 << 6) - 1;
+
+    pub const fn from_bits(bits: u32) -> ScenerySet {
+        ScenerySet(bits & Self::MASK)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0 & Self::MASK
+    }
+
+    pub const fn contains(self, s: Scenery) -> bool {
+        (self.0 & (s as u32)) != 0
+    }
+
+    pub const fn with(self, s: Scenery) -> ScenerySet {
+        ScenerySet(self.0 | (s as u32))
+    }
+
+    pub fn insert(&mut self, s: Scenery) {
+        self.0 |= s as u32;
+    }
+
+    pub fn remove(&mut self, s: Scenery) {
+        self.0 &= !(s as u32);
+    }
+
+    pub fn set(&mut self, s: Scenery, hidden: bool) {
+        if hidden {
+            self.insert(s);
+        } else {
+            self.remove(s);
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Who is in the water now: the fish that swim, the crabs that walk, and the
+/// jellyfish that drift.
 #[derive(Clone, Copy)]
 pub struct Who<'a> {
     pub school: &'a [Fish],
-    pub crab: Option<&'a Crab>,
+    pub crabs: &'a [Crab],
+    pub drifters: &'a [Jellyfish],
 }
 
-/// Draws the fish and the crab, or the silt, as an eye sees them.
+/// Draws the fish, the crabs and the jellyfish, or the silt, as an eye sees them.
 pub type Cast<'a> = &'a mut dyn FnMut(&mut CellBuffer, &Camera);
 
-/// A place the fish and the crab can be put in: its floor, what stands and
-/// grows there, its water and its light.
+/// A place the fish, the crab and the jellyfish can be put in: its floor, what
+/// stands and grows there, its water and its light.
 pub trait Habitat {
     fn seabed(&self) -> &Seabed;
     fn seabed_mut(&mut self) -> &mut Seabed;
@@ -28,11 +136,25 @@ pub trait Habitat {
     fn bounds_mut(&mut self) -> &mut SwimBounds;
     fn cam(&self) -> &Camera;
     fn crab_start(&self) -> V3;
+    /// whether there is a floor for the crab
+    fn walkable(&self) -> bool {
+        true
+    }
     fn fish_start(&self) -> V3;
 
     /// body length of a fish here
     fn fish_size(&self) -> f32 {
         1.2
+    }
+
+    /// across a jellyfish's bell
+    fn jelly_size(&self) -> f32 {
+        jellyfish::BASE_SIZE
+    }
+
+    /// which way the water as a whole is going, and how fast
+    fn current(&self, _t: f32) -> V3 {
+        V3::ZERO
     }
 
     /// the water behind everything, at the top of the picture and at its bottom
@@ -47,8 +169,8 @@ pub trait Habitat {
 
     fn step(&mut self, dt: f32, t: f32, rng: &mut Rng, who: Who);
     fn look(&mut self, t: f32);
-    /// Draws everything. `cast` draws the fish and the crab, `silt` what
-    /// they raised from the floor.
+    /// Draws everything. `cast` draws the fish, the crabs and the jellyfish,
+    /// `silt` what they raised from the floor.
     fn draw(&mut self, buf: &mut CellBuffer, t: f32, who: Who, cast: Cast, silt: Cast);
     /// The character and colour of a cell that is water, floor or something
     /// of this place. True if it is a character of an object.

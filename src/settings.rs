@@ -2,12 +2,13 @@
 //! The original macOS saver's options and defaults (music, volume, status
 //! line, and for the scene the fish's lowest level since its 1.0.4, the
 //! fish, the crab and how its legs are drawn since its 1.1.0, how many fish
-//! and how big and the aquarium since its 1.2.0), plus the frame rate, the colors, the
-//! character size, and music, giving way to other sound and pausing on
-//! battery for the live wallpaper.
+//! and how big and the aquarium since its 1.2.0, moon jellyfish, the kelp
+//! forest, multiple crabs, spreads and hideable scenery since its 1.5.0),
+//! plus the frame rate, the colors, the character size, and music, giving
+//! way to other sound and pausing on battery for the live wallpaper.
 
 use ascii_reef::gpu::Theme;
-use ascii_reef::{ReefScene, SceneKind};
+use ascii_reef::{ReefScene, SceneKind, ScenerySet};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -43,25 +44,45 @@ pub struct Settings {
     pub pause_on_battery: bool,
     /// which scene the saver and the wallpaper show
     pub scene: SceneChoice,
-    /// what's in the water on the reef, and in the aquarium
+    /// what's in the water on the reef, in the aquarium, and in the kelp forest
     pub reef: SceneOptions,
     pub tank: SceneOptions,
+    pub forest: SceneOptions,
 }
 
-/// Which scene shows: one of them every time, or either at random, drawn
+/// Which scene shows: one of them every time, or any of them at random, drawn
 /// again for each monitor every time the saver or the wallpaper starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneChoice {
     Reef,
     Aquarium,
+    Forest,
     Random,
 }
 
 impl SceneChoice {
-    pub const ALL: [SceneChoice; 3] = [SceneChoice::Reef, SceneChoice::Aquarium, SceneChoice::Random];
+    pub const ALL: [SceneChoice; 4] =
+        [SceneChoice::Reef, SceneChoice::Aquarium, SceneChoice::Forest, SceneChoice::Random];
 
+    /// Stored registry index: preserves 0 = Reef, 1 = Aquarium, 2 = Random
+    /// from earlier versions, and assigns 3 = Forest.
     pub fn index(self) -> u32 {
-        self as u32
+        match self {
+            SceneChoice::Reef => 0,
+            SceneChoice::Aquarium => 1,
+            SceneChoice::Random => 2,
+            SceneChoice::Forest => 3,
+        }
+    }
+
+    /// Position in `SceneChoice::ALL`, for the segmented control in Settings.
+    pub fn segment(self) -> usize {
+        match self {
+            SceneChoice::Reef => 0,
+            SceneChoice::Aquarium => 1,
+            SceneChoice::Forest => 2,
+            SceneChoice::Random => 3,
+        }
     }
 
     /// The stored value as a choice; anything unknown is Random, the default.
@@ -69,6 +90,7 @@ impl SceneChoice {
         match v {
             0 => SceneChoice::Reef,
             1 => SceneChoice::Aquarium,
+            3 => SceneChoice::Forest,
             _ => SceneChoice::Random,
         }
     }
@@ -78,123 +100,252 @@ impl SceneChoice {
         match self {
             SceneChoice::Reef => SceneKind::Reef,
             SceneChoice::Aquarium => SceneKind::Aquarium,
+            SceneChoice::Forest => SceneKind::Forest,
             SceneChoice::Random => drawn,
         }
     }
 }
 
-/// What one scene has of its own (upstream 1.2.0's `SceneOptions`).
+/// What one scene has of its own (upstream 1.5.0's `SceneOptions`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneOptions {
-    /// the fish and the crab
+    /// the fish, the crab, and the moon jellyfish
     pub fish: bool,
     pub crab: bool,
+    pub jelly: bool,
     /// how far down the fish swim, in percent of the way from the sand (0,
     /// the default) to the top of their range (100)
     pub lowest: u32,
     /// the crab's legs drawn outlined and filled like its claws, or as
     /// strokes along them (the default)
     pub outlined_legs: bool,
-    /// how many fish swim, FISH_COUNTS
+    /// how many fish, crabs, and jellyfish appear, COUNTS (1..=5)
     pub fish_count: u32,
-    /// the fish's size and the crab's next to the one the scene gives them,
-    /// in percent, SIZES: 0 as it is
+    pub crab_count: u32,
+    pub jelly_count: u32,
+    /// sizes next to the one the scene gives them, in percent, SIZES: 0 as it is
     pub fish_size: i32,
     pub crab_size: i32,
-    /// how far the fish of a school are from one size, either way, in
-    /// percent, SPREADS
+    pub jelly_size: i32,
+    /// jellyfish tentacles, mouth arms, and weight next to the usual, in percent
+    pub tentacles: i32,
+    pub arms: i32,
+    pub weight: i32,
+    /// how far those of a kind are from one another in each knob, either way,
+    /// in percent, SPREADS (0..=50)
     pub fish_spread: u32,
+    pub lowest_spread: u32,
+    pub crab_spread: u32,
+    pub jelly_spread: u32,
+    pub tentacles_spread: u32,
+    pub arms_spread: u32,
+    pub weight_spread: u32,
+    /// what stands or grows there that is left out
+    pub hidden: ScenerySet,
 }
 
-/// How many fish can swim.
+/// How many of a kind (fish, crabs, jellyfish) can appear.
 pub const FISH_COUNTS: std::ops::RangeInclusive<u32> = 1..=5;
 
-/// The size range for the fish and the crab, in percent next to the usual.
+/// The size range for fish, crabs, and jellyfish, in percent next to the usual.
 pub const SIZES: std::ops::RangeInclusive<i32> = -95..=200;
 
-/// The range of the school's spread of sizes, in percent either way.
+/// Tentacle length range, in percent next to the usual.
+pub const TENTACLES: std::ops::RangeInclusive<i32> = -90..=300;
+
+/// Mouth-arm size range, in percent next to the usual.
+pub const ARMS: std::ops::RangeInclusive<i32> = -90..=200;
+
+/// Jellyfish weight range, in percent next to the usual.
+pub const WEIGHTS: std::ops::RangeInclusive<i32> = -80..=100;
+
+/// The range of a spread, in percent either way.
 pub const SPREADS: std::ops::RangeInclusive<u32> = 0..=50;
 
 impl SceneOptions {
-    /// The reef's own: the fish and the crab, one fish at its usual size.
+    /// The reef's own: fish, crab, and jellyfish, one of each at its usual size.
     pub const REEF: SceneOptions = SceneOptions {
         fish: true,
         crab: true,
+        jelly: true,
         lowest: 0,
         outlined_legs: false,
         fish_count: 1,
+        crab_count: 1,
+        jelly_count: 1,
         fish_size: 0,
         crab_size: 0,
+        jelly_size: 0,
+        tentacles: 0,
+        arms: 0,
+        weight: 0,
         fish_spread: 0,
+        lowest_spread: 0,
+        crab_spread: 0,
+        jelly_spread: 0,
+        tentacles_spread: 0,
+        arms_spread: 0,
+        weight_spread: 0,
+        hidden: ScenerySet::EMPTY,
     };
 
-    /// The aquarium's: the crab alone, as upstream 1.2.0 has it.
-    pub const TANK: SceneOptions = SceneOptions { fish: false, ..SceneOptions::REEF };
+    /// The aquarium's: the crab alone, as upstream 1.5.0 has it.
+    pub const TANK: SceneOptions = SceneOptions { fish: false, jelly: false, ..SceneOptions::REEF };
 
-    /// The reef's options and the aquarium's from `get` (a stored value by
-    /// its name), each `load`ed. The reef's go by the names they always had,
-    /// the aquarium's by the same with "Tank" in front, as upstream names
-    /// them. One choice of legs used to hold for both
-    /// scenes, so an aquarium without legs of its own takes the reef's, as
-    /// upstream 1.2.0 does.
-    fn load_both(get: impl Fn(&str) -> Option<u32>, d: &Settings) -> (SceneOptions, SceneOptions) {
+    /// The kelp forest's: three moon jellyfish of varied sizes, as upstream 1.5.0 has it.
+    pub const FOREST: SceneOptions =
+        SceneOptions { fish: false, crab: false, jelly: true, jelly_count: 3, jelly_spread: 25, ..SceneOptions::REEF };
+
+    /// All three scenes' options from `get` (a stored value by its name),
+    /// each `load`ed. The reef's go by the names they always had, the
+    /// aquarium's with "Tank" in front, and the forest's with "Forest" in
+    /// front, as upstream names them. One choice of legs used to hold for
+    /// both scenes, so an aquarium without legs of its own takes the reef's.
+    fn load_scenes(get: impl Fn(&str) -> Option<u32>, d: &Settings) -> (SceneOptions, SceneOptions, SceneOptions) {
         let reef = SceneOptions::load(&get, d.reef);
         let tank = SceneOptions::load(
             |name| get(&format!("Tank{name}")),
             SceneOptions { outlined_legs: reef.outlined_legs, ..d.tank },
         );
-        (reef, tank)
+        let forest = SceneOptions::load(|name| get(&format!("Forest{name}")), d.forest);
+        (reef, tank, forest)
     }
 
-    /// The values Fish, Crab and the rest hold in `get`, or `d`'s where
+    /// The values Fish, Crab, Jelly and the rest hold in `get`, or `d`'s where
     /// there are none, each read back in range.
     fn load(get: impl Fn(&str) -> Option<u32>, d: SceneOptions) -> SceneOptions {
+        let clamp_count = |v: u32| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end());
+        let clamp_spread = |v: u32| v.min(*SPREADS.end());
         SceneOptions {
             fish: get("Fish").map_or(d.fish, |v| v != 0),
             crab: get("Crab").map_or(d.crab, |v| v != 0),
+            jelly: get("Jelly").map_or(d.jelly, |v| v != 0),
             lowest: get("FishLowest").map_or(d.lowest, |v| v.min(100)),
             outlined_legs: get("OutlinedLegs").map_or(d.outlined_legs, |v| v != 0),
-            fish_count: get("FishCount").map_or(d.fish_count, |v| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end())),
+            fish_count: get("FishCount").map_or(d.fish_count, clamp_count),
+            crab_count: get("CrabCount").map_or(d.crab_count, clamp_count),
+            jelly_count: get("JellyCount").map_or(d.jelly_count, clamp_count),
             // stored as the DWORD of a signed number
             fish_size: get("FishSize").map_or(d.fish_size, |v| size_from(v as i32)),
             crab_size: get("CrabSize").map_or(d.crab_size, |v| size_from(v as i32)),
-            fish_spread: get("FishSpread").map_or(d.fish_spread, |v| v.min(*SPREADS.end())),
+            jelly_size: get("JellySize").map_or(d.jelly_size, |v| size_from(v as i32)),
+            tentacles: get("Tentacles").map_or(d.tentacles, |v| clamp_i32(v as i32, TENTACLES)),
+            arms: get("Arms").map_or(d.arms, |v| clamp_i32(v as i32, ARMS)),
+            weight: get("Weight").map_or(d.weight, |v| clamp_i32(v as i32, WEIGHTS)),
+            fish_spread: get("FishSpread").map_or(d.fish_spread, clamp_spread),
+            lowest_spread: get("LowestSpread").map_or(d.lowest_spread, clamp_spread),
+            crab_spread: get("CrabSpread").map_or(d.crab_spread, clamp_spread),
+            jelly_spread: get("JellySpread").map_or(d.jelly_spread, clamp_spread),
+            tentacles_spread: get("TentaclesSpread").map_or(d.tentacles_spread, clamp_spread),
+            arms_spread: get("ArmsSpread").map_or(d.arms_spread, clamp_spread),
+            weight_spread: get("WeightSpread").map_or(d.weight_spread, clamp_spread),
+            hidden: get("Hidden").map_or(d.hidden, ScenerySet::from_bits),
         }
     }
 
     fn values(&self, prefix: &str) -> Vec<(Vec<u16>, u32)> {
+        let clamp_count = |v: u32| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end());
+        let clamp_spread = |v: u32| v.min(*SPREADS.end());
         [
             ("Fish", self.fish as u32),
             ("Crab", self.crab as u32),
+            ("Jelly", self.jelly as u32),
             ("FishLowest", self.lowest.min(100)),
             ("OutlinedLegs", self.outlined_legs as u32),
-            ("FishCount", self.fish_count.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end())),
+            ("FishCount", clamp_count(self.fish_count)),
+            ("CrabCount", clamp_count(self.crab_count)),
+            ("JellyCount", clamp_count(self.jelly_count)),
             ("FishSize", size_from(self.fish_size) as u32),
             ("CrabSize", size_from(self.crab_size) as u32),
-            ("FishSpread", self.fish_spread.min(*SPREADS.end())),
+            ("JellySize", size_from(self.jelly_size) as u32),
+            ("Tentacles", clamp_i32(self.tentacles, TENTACLES) as u32),
+            ("Arms", clamp_i32(self.arms, ARMS) as u32),
+            ("Weight", clamp_i32(self.weight, WEIGHTS) as u32),
+            ("FishSpread", clamp_spread(self.fish_spread)),
+            ("LowestSpread", clamp_spread(self.lowest_spread)),
+            ("CrabSpread", clamp_spread(self.crab_spread)),
+            ("JellySpread", clamp_spread(self.jelly_spread)),
+            ("TentaclesSpread", clamp_spread(self.tentacles_spread)),
+            ("ArmsSpread", clamp_spread(self.arms_spread)),
+            ("WeightSpread", clamp_spread(self.weight_spread)),
+            ("Hidden", self.hidden.bits()),
         ]
         .into_iter()
         .map(|(name, v)| (named(prefix, name), v))
         .collect()
     }
 
-    /// What the scene shows: the fish down to their lowest level, how many
-    /// and how big, the crab, its legs and its size.
+    /// What the scene shows: fish, crabs, jellyfish, their counts, sizes, and spreads.
     pub fn apply(&self, scene: &mut ReefScene) {
         scene.set_lowest(self.lowest());
         scene.show_fish = self.fish;
         scene.show_crab = self.crab;
-        scene.crab.outlined_legs = self.outlined_legs;
+        scene.set_outlined_legs(self.outlined_legs);
         scene.set_fish_count(self.fish_count as usize);
-        scene.set_fish_scale(1.0 + size_from(self.fish_size) as f32 / 100.0);
-        scene.set_fish_spread(self.fish_spread.min(*SPREADS.end()) as f32 / 100.0);
-        scene.set_crab_scale(1.0 + size_from(self.crab_size) as f32 / 100.0);
+        scene.set_crab_count(self.crab_count as usize);
+        scene.set_lowest_spread(self.lowest_spread.min(*SPREADS.end()) as f32 / 100.0);
+        scene.set_show_jelly(self.jelly);
+        scene.set_jelly_count(self.jelly_count as usize);
+
+        // these rebuild what they size
+        let fs = 1.0 + size_from(self.fish_size) as f32 / 100.0;
+        if scene.fish_scale() != fs {
+            scene.set_fish_scale(fs);
+        }
+        let fsp = self.fish_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.fish_spread() != fsp {
+            scene.set_fish_spread(fsp);
+        }
+        let cs = 1.0 + size_from(self.crab_size) as f32 / 100.0;
+        if scene.crab_scale() != cs {
+            scene.set_crab_scale(cs);
+        }
+        let csp = self.crab_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.crab_spread() != csp {
+            scene.set_crab_spread(csp);
+        }
+        let js = 1.0 + size_from(self.jelly_size) as f32 / 100.0;
+        if scene.jelly_scale() != js {
+            scene.set_jelly_scale(js);
+        }
+        let jsp = self.jelly_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.jelly_spread() != jsp {
+            scene.set_jelly_spread(jsp);
+        }
+        let t = 1.0 + clamp_i32(self.tentacles, TENTACLES) as f32 / 100.0;
+        if scene.tentacles() != t {
+            scene.set_tentacles(t);
+        }
+        let tsp = self.tentacles_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.tentacles_spread() != tsp {
+            scene.set_tentacles_spread(tsp);
+        }
+        let a = 1.0 + clamp_i32(self.arms, ARMS) as f32 / 100.0;
+        if scene.mouth_arms() != a {
+            scene.set_mouth_arms(a);
+        }
+        let asp = self.arms_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.mouth_arms_spread() != asp {
+            scene.set_mouth_arms_spread(asp);
+        }
+        let w = 1.0 + clamp_i32(self.weight, WEIGHTS) as f32 / 100.0;
+        if scene.jelly_weight() != w {
+            scene.set_jelly_weight(w);
+        }
+        let wsp = self.weight_spread.min(*SPREADS.end()) as f32 / 100.0;
+        if scene.jelly_weight_spread() != wsp {
+            scene.set_jelly_weight_spread(wsp);
+        }
     }
 
     /// The fish's lowest level as the scene wants it, 0.0..=1.0.
     pub fn lowest(&self) -> f32 {
         self.lowest.min(100) as f32 / 100.0
     }
+}
+
+fn clamp_i32(v: i32, range: std::ops::RangeInclusive<i32>) -> i32 {
+    v.clamp(*range.start(), *range.end())
 }
 
 /// A stored size inside SIZES.
@@ -244,6 +395,7 @@ impl Default for Settings {
             scene: SceneChoice::Random,
             reef: SceneOptions::REEF,
             tank: SceneOptions::TANK,
+            forest: SceneOptions::FOREST,
         }
     }
 }
@@ -268,7 +420,7 @@ fn read_dword(name: PCWSTR) -> Option<u32> {
 impl Settings {
     pub fn load() -> Settings {
         let d = Settings::default();
-        let (reef, tank) = SceneOptions::load_both(|name| read_dword(PCWSTR(named("", name).as_ptr())), &d);
+        let (reef, tank, forest) = SceneOptions::load_scenes(|name| read_dword(PCWSTR(named("", name).as_ptr())), &d);
         Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
             wallpaper_music: read_dword(w!("WallpaperMusic")).map_or(d.wallpaper_music, |v| v != 0),
@@ -284,6 +436,7 @@ impl Settings {
             scene: read_dword(w!("Scene")).map_or(d.scene, SceneChoice::from_index),
             reef,
             tank,
+            forest,
         }
     }
 
@@ -292,6 +445,7 @@ impl Settings {
         match kind {
             SceneKind::Reef => &self.reef,
             SceneKind::Aquarium => &self.tank,
+            SceneKind::Forest => &self.forest,
         }
     }
 
@@ -299,6 +453,7 @@ impl Settings {
         match kind {
             SceneKind::Reef => &mut self.reef,
             SceneKind::Aquarium => &mut self.tank,
+            SceneKind::Forest => &mut self.forest,
         }
     }
 
@@ -343,6 +498,7 @@ impl Settings {
         ];
         let mut scene = self.reef.values("");
         scene.extend(self.tank.values("Tank"));
+        scene.extend(self.forest.values("Forest"));
         let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
         let mut result = Ok(());
         for (name, v) in values {
@@ -361,6 +517,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ascii_reef::Scenery;
 
     #[test]
     fn frame_rate_snaps_to_a_choice() {
@@ -412,41 +569,41 @@ mod tests {
 
     #[test]
     fn the_fish_and_the_crab_show_by_default() {
-        // upstream 1.2.0's defaults: the legs as strokes now
+        // upstream 1.5.0's defaults: fish, crab, jellyfish on the reef; legs as strokes
         let d = Settings::default().reef;
-        assert!(d.fish && d.crab && !d.outlined_legs);
+        assert!(d.fish && d.crab && d.jelly && !d.outlined_legs);
         let mut scene = ReefScene::new(60, 20, 2.0, 7);
         Settings { reef: SceneOptions { fish: false, outlined_legs: true, lowest: 40, ..d }, ..Settings::default() }
             .apply(&mut scene);
-        assert!(!scene.show_fish && scene.show_crab && scene.crab.outlined_legs);
+        assert!(!scene.show_fish && scene.show_crab && scene.crab().outlined_legs);
         assert_eq!(scene.lowest(), 0.4);
         Settings { reef: SceneOptions { crab: false, ..d }, ..Settings::default() }.apply(&mut scene);
-        assert!(scene.show_fish && !scene.show_crab && !scene.crab.outlined_legs);
+        assert!(scene.show_fish && !scene.show_crab && !scene.crab().outlined_legs);
     }
 
     #[test]
     fn one_fish_at_its_usual_size_by_default() {
-        // upstream 1.2.0's defaults
+        // upstream 1.5.0's defaults
         let d = Settings::default().reef;
         assert_eq!((d.fish_count, d.fish_size, d.crab_size, d.fish_spread), (1, 0, 0, 0));
         let mut scene = ReefScene::new(60, 20, 2.0, 7);
-        let width = scene.crab.width();
+        let width = scene.crab().width();
         d.apply(&mut scene);
         assert_eq!(scene.fish_count(), 1);
         assert_eq!((scene.fish_scale(), scene.fish_spread(), scene.crab_scale()), (1.0, 0.0, 1.0));
         assert!(scene.school.iter().all(|f| f.size == 1.2));
-        assert_eq!(scene.crab.width(), width);
+        assert_eq!(scene.crab().width(), width);
         // five fish half as big again, a fifth either way, the crab twice its size
         SceneOptions { fish_count: 5, fish_size: 50, fish_spread: 20, crab_size: 100, ..d }.apply(&mut scene);
         assert_eq!(scene.fish_count(), 5);
         let sizes: Vec<f32> = scene.school.iter().map(|f| f.size).collect();
         let want = [1.8, 1.8 * 1.2, 1.8 * 0.8, 1.8 * 1.1, 1.8 * 0.9];
         assert!(sizes.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{sizes:?}");
-        assert!((scene.crab.width() - 2.0 * width).abs() < 1e-6);
+        assert!((scene.crab().width() - 2.0 * width).abs() < 1e-6);
         // and back
         d.apply(&mut scene);
         assert!(scene.school.iter().all(|f| f.size == 1.2));
-        assert_eq!(scene.crab.width(), width);
+        assert_eq!(scene.crab().width(), width);
     }
 
     #[test]
@@ -457,15 +614,36 @@ mod tests {
         assert_eq!(size_from(i32::MAX), 200);
         // a negative size is stored as its DWORD and comes back as it was
         assert_eq!(size_from((-40i32) as u32 as i32), -40);
-        let v = SceneOptions { fish_count: 9, fish_size: -300, crab_size: 999, fish_spread: 80, ..SceneOptions::REEF }
-            .values("");
+        let v = SceneOptions {
+            fish_count: 9,
+            crab_count: 9,
+            jelly_count: 0,
+            fish_size: -300,
+            crab_size: 999,
+            jelly_size: -200,
+            fish_spread: 80,
+            jelly_spread: 90,
+            tentacles: 500,
+            arms: -200,
+            weight: 300,
+            ..SceneOptions::REEF
+        }
+        .values("");
         let get = |name: &str| v.iter().find(|(n, _)| *n == named("", name)).map(|(_, v)| *v);
         assert_eq!(get("FishCount"), Some(5));
+        assert_eq!(get("CrabCount"), Some(5));
+        assert_eq!(get("JellyCount"), Some(1));
         assert_eq!(get("FishSize"), Some((-95i32) as u32));
         assert_eq!(get("CrabSize"), Some(200));
+        assert_eq!(get("JellySize"), Some((-95i32) as u32));
         assert_eq!(get("FishSpread"), Some(50));
+        assert_eq!(get("JellySpread"), Some(50));
+        assert_eq!(get("Tentacles"), Some(300));
+        assert_eq!(get("Arms"), Some((-90i32) as u32));
+        assert_eq!(get("Weight"), Some(100));
         assert_eq!(get("OutlinedLegs"), Some(0));
         assert_eq!(named("Tank", "Fish"), "TankFish".encode_utf16().chain([0]).collect::<Vec<_>>());
+        assert_eq!(named("Forest", "Jelly"), "ForestJelly".encode_utf16().chain([0]).collect::<Vec<_>>());
     }
 
     /// A store holding just `values`.
@@ -476,47 +654,74 @@ mod tests {
     #[test]
     fn the_aquarium_starts_with_the_reefs_legs() {
         let d = Settings::default();
-        let (reef, tank) = SceneOptions::load_both(store(&[]), &d);
-        assert_eq!((reef, tank), (d.reef, d.tank));
+        let (reef, tank, forest) = SceneOptions::load_scenes(store(&[]), &d);
+        assert_eq!((reef, tank, forest), (d.reef, d.tank, d.forest));
         // from before the aquarium: one choice of legs for both scenes
-        let (reef, tank) = SceneOptions::load_both(store(&[("OutlinedLegs", 1)]), &d);
+        let (reef, tank, _) = SceneOptions::load_scenes(store(&[("OutlinedLegs", 1)]), &d);
         assert!(reef.outlined_legs && tank.outlined_legs);
         assert_eq!(tank, SceneOptions { outlined_legs: true, ..d.tank }, "the rest stays the aquarium's own");
         // once it has legs of its own, those count
-        let (reef, tank) = SceneOptions::load_both(store(&[("OutlinedLegs", 1), ("TankOutlinedLegs", 0)]), &d);
+        let (reef, tank, _) = SceneOptions::load_scenes(store(&[("OutlinedLegs", 1), ("TankOutlinedLegs", 0)]), &d);
         assert!(reef.outlined_legs && !tank.outlined_legs);
-        let (reef, tank) =
-            SceneOptions::load_both(store(&[("TankOutlinedLegs", 1), ("TankFish", 1), ("TankFishCount", 9)]), &d);
+        let (reef, tank, forest) = SceneOptions::load_scenes(
+            store(&[
+                ("TankOutlinedLegs", 1),
+                ("TankFish", 1),
+                ("TankFishCount", 9),
+                ("ForestJellyCount", 4),
+                ("ForestHidden", Scenery::Kelp as u32),
+            ]),
+            &d,
+        );
         assert!(!reef.outlined_legs && tank.outlined_legs && tank.fish && tank.fish_count == 5);
         assert!(reef.fish == d.reef.fish && reef.fish_count == 1, "the tank's names leave the reef be");
+        assert_eq!(forest.jelly_count, 4);
+        assert!(forest.hidden.contains(Scenery::Kelp));
     }
 
     #[test]
-    fn the_aquarium_keeps_options_of_its_own() {
-        // upstream 1.2.0's defaults: either scene at random, the tank with the crab alone
+    fn the_three_scenes_keep_options_of_their_own() {
+        // upstream 1.5.0's defaults: any scene at random; tank with crab alone;
+        // forest with three jellyfish of varied sizes
         let d = Settings::default();
         assert_eq!(d.scene, SceneChoice::Random);
-        assert_eq!(d.tank, SceneOptions { fish: false, ..SceneOptions::REEF });
+        assert_eq!(d.tank, SceneOptions { fish: false, jelly: false, ..SceneOptions::REEF });
+        assert!(
+            !d.forest.fish
+                && !d.forest.crab
+                && d.forest.jelly
+                && d.forest.jelly_count == 3
+                && d.forest.jelly_spread == 25
+        );
         for c in SceneChoice::ALL {
             assert_eq!(SceneChoice::from_index(c.index()), c);
         }
+        // existing registry value 2 stays Random
+        assert_eq!(SceneChoice::from_index(2), SceneChoice::Random);
         assert_eq!(SceneChoice::from_index(7), SceneChoice::Random);
         assert_eq!(SceneChoice::Reef.kind(SceneKind::Aquarium), SceneKind::Reef);
         assert_eq!(SceneChoice::Aquarium.kind(SceneKind::Reef), SceneKind::Aquarium);
+        assert_eq!(SceneChoice::Forest.kind(SceneKind::Reef), SceneKind::Forest);
         assert_eq!(SceneChoice::Random.kind(SceneKind::Aquarium), SceneKind::Aquarium);
         assert_eq!(SceneChoice::Random.kind(SceneKind::Reef), SceneKind::Reef);
+        assert_eq!(SceneChoice::Random.kind(SceneKind::Forest), SceneKind::Forest);
         // each scene takes its own options
         let s = Settings { tank: SceneOptions { crab: false, fish_count: 3, ..d.tank }, ..d };
         let mut tank = ReefScene::of_kind(SceneKind::Aquarium, 60, 20, 2.0, 7);
         s.apply(&mut tank);
-        assert!(!tank.show_fish && !tank.show_crab && tank.fish_count() == 3);
+        assert!(!tank.show_fish && !tank.show_crab && !tank.show_jelly() && tank.fish_count() == 3);
         let mut reef = ReefScene::new(60, 20, 2.0, 7);
         s.apply(&mut reef);
-        assert!(reef.show_fish && reef.show_crab && reef.fish_count() == 1);
-        // saved under the reef's names with Tank in front
+        assert!(reef.show_fish && reef.show_crab && reef.show_jelly() && reef.fish_count() == 1);
+        let mut forest = ReefScene::of_kind(SceneKind::Forest, 60, 20, 2.0, 7);
+        s.apply(&mut forest);
+        assert!(!forest.show_fish && !forest.show_crab && forest.show_jelly() && forest.jelly_count() == 3);
+        // saved under the reef's names with Tank or Forest in front
         let v = s.tank.values("Tank");
         assert!(v.iter().any(|(n, v)| *n == named("Tank", "FishCount") && *v == 3));
         assert!(v.iter().any(|(n, v)| *n == named("", "TankCrab") && *v == 0));
+        let vf = s.forest.values("Forest");
+        assert!(vf.iter().any(|(n, v)| *n == named("Forest", "JellyCount") && *v == 3));
     }
 
     #[test]
