@@ -476,12 +476,13 @@ pub(crate) fn move_scene(scene: &mut ReefScene, step: f32, steps: u32) {
     }
 }
 
-/// Any of the three scenes, at random.
+/// Any of the four scenes, at random.
 pub(crate) fn any_scene(salt: u64) -> SceneKind {
-    match random_u64(salt ^ 0xA0A2) % 3 {
+    match random_u64(salt ^ 0xA0A2) % 4 {
         0 => SceneKind::Reef,
         1 => SceneKind::Aquarium,
-        _ => SceneKind::Forest,
+        2 => SceneKind::Forest,
+        _ => SceneKind::Surface,
     }
 }
 
@@ -1431,7 +1432,10 @@ mod tests {
         // a new run tosses again: over a few, both scenes come up
         let runs: Vec<SceneKind> = (0..60).map(|salt| toss_for(&mut Vec::new(), b, salt)).collect();
         assert!(
-            runs.contains(&SceneKind::Reef) && runs.contains(&SceneKind::Aquarium) && runs.contains(&SceneKind::Forest)
+            runs.contains(&SceneKind::Reef)
+                && runs.contains(&SceneKind::Aquarium)
+                && runs.contains(&SceneKind::Forest)
+                && runs.contains(&SceneKind::Surface)
         );
     }
 

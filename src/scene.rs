@@ -9,7 +9,9 @@ use crate::fish::{self, Fish};
 use crate::forest::Forest;
 use crate::habitat::{Habitat, ScenerySet, Who};
 use crate::jellyfish::{self, Jellyfish};
+use crate::manta::{self, Manta, MantaPeer};
 use crate::reef::Reef;
+use crate::surface::{Surface, SurfaceOptions};
 
 /// Sand off the bottom: fine silt that hangs in the water, and grains that
 /// drop straight back.
@@ -31,6 +33,8 @@ pub enum SceneKind {
     Aquarium,
     /// tall giant kelp with slanted sunbeams and drifting jellyfish
     Forest,
+    /// open water seen from its floor, looking up at the waves and sunbeams
+    Surface,
 }
 
 /// Where the scene is; each is big, so they live on the heap.
@@ -38,6 +42,7 @@ pub(crate) enum Place {
     Reef(Box<Reef>),
     Aquarium(Box<Aquarium>),
     Forest(Box<Forest>),
+    Surface(Box<Surface>),
 }
 
 impl Place {
@@ -46,6 +51,7 @@ impl Place {
             Place::Reef(r) => &**r,
             Place::Aquarium(a) => &**a,
             Place::Forest(f) => &**f,
+            Place::Surface(s) => &**s,
         }
     }
 
@@ -54,31 +60,33 @@ impl Place {
             Place::Reef(r) => &mut **r,
             Place::Aquarium(a) => &mut **a,
             Place::Forest(f) => &mut **f,
+            Place::Surface(s) => &mut **s,
         }
     }
 }
 
-/// Who is in the water now: the fish that swim, the crabs on the bottom, and
-/// the jellyfish drifting. A macro, so it borrows only those fields of the
-/// scene.
+/// Who is in the water now: the fish that swim, the crabs on the bottom, the
+/// jellyfish drifting, and the manta rays gliding.
 macro_rules! who {
     ($s:expr) => {
         Who {
             school: if $s.show_fish { &$s.school[..$s.fish_count] } else { &[] },
             crabs: if $s.show_crab && $s.place.get().walkable() { &$s.crabs[..$s.crab_count] } else { &[] },
             drifters: if $s.show_jelly { &$s.bloom[..$s.jelly_count] } else { &[] },
+            rays: if $s.show_manta { &$s.fever[..$s.manta_count] } else { &[] },
         }
     };
 }
 
-/// How far each of a kind is from the middle, as a share of the spread. The
-/// first is always in the middle, and no two things are spread the same way
-/// round: the largest is not also the heaviest.
-const SIZE_AT: [f32; 5] = [0.0, 1.0, -1.0, 0.5, -0.5];
-const LOWEST_AT: [f32; 5] = [0.0, -1.0, 1.0, -0.5, 0.5];
-const REACH_AT: [f32; 5] = [0.0, -1.0, 1.0, 0.5, -0.5];
-const ARMS_AT: [f32; 5] = [0.0, 0.5, -0.5, -1.0, 1.0];
-const WEIGHT_AT: [f32; 5] = [0.0, -0.5, 0.5, 1.0, -1.0];
+/// How far each of a kind is from the middle, as a share of the spread (up to 9).
+const MAX_COUNT: usize = 9;
+const SIZE_AT: [f32; MAX_COUNT] = [0.0, 1.0, -1.0, 0.5, -0.5, 0.75, -0.75, 0.25, -0.25];
+const LOWEST_AT: [f32; MAX_COUNT] = [0.0, -1.0, 1.0, -0.5, 0.5, -0.75, 0.75, -0.25, 0.25];
+const REACH_AT: [f32; MAX_COUNT] = [0.0, -1.0, 1.0, 0.5, -0.5, -0.25, 0.25, 0.75, -0.75];
+const ARMS_AT: [f32; MAX_COUNT] = [0.0, 0.5, -0.5, -1.0, 1.0, 0.25, -0.25, -0.75, 0.75];
+const WEIGHT_AT: [f32; MAX_COUNT] = [0.0, -0.5, 0.5, 1.0, -1.0, -0.75, 0.75, 0.25, -0.25];
+const HAZE_OF_SPECK: f32 = 0.35;
+const HAZE_MOST: f32 = 0.6;
 
 pub struct ReefScene {
     pub cols: usize,
@@ -93,6 +101,7 @@ pub struct ReefScene {
     pub show_fish: bool,
     pub show_crab: bool,
     show_jelly: bool,
+    show_manta: bool,
 
     /// every fish there could be; the first `fish_count` of them swim
     pub school: Vec<Fish>,
@@ -100,6 +109,8 @@ pub struct ReefScene {
     pub crabs: Vec<Crab>,
     /// every moon jellyfish there could be; the first `jelly_count` of them drift
     pub bloom: Vec<Jellyfish>,
+    /// every reef manta ray there could be; the first `manta_count` of them glide
+    pub fever: Vec<Manta>,
     pub char_count: usize,
     /// frames shown a second, for the status line (0: not known yet)
     pub fps: f32,
@@ -128,8 +139,17 @@ pub struct ReefScene {
     mouth_arms_spread: f32,
     jelly_weight: f32,
     jelly_weight_spread: f32,
+    manta_count: usize,
+    manta_scale: f32,
+    manta_spread: f32,
+    manta_pace: f32,
+    manta_loops: f32,
+    manta_black: bool,
     rng: Rng,
     silt: Vec<Silt>,
+    haze_amount: Vec<f32>,
+    haze_color: Vec<V3>,
+    hazed: Vec<usize>,
     acc: f32,
     /// the first crab's own dice, so the fish swims the way it did before there was a crab
     crab_rng: Rng,
@@ -446,6 +466,92 @@ impl ReefScene {
         }
     }
 
+    /// Whether reef manta rays are shown.
+    pub fn show_manta(&self) -> bool {
+        self.show_manta
+    }
+
+    pub fn set_show_manta(&mut self, show: bool) {
+        self.show_manta = show;
+    }
+
+    /// How many manta rays glide, 1..=9.
+    pub fn manta_count(&self) -> usize {
+        self.manta_count
+    }
+
+    pub fn set_manta_count(&mut self, n: usize) {
+        self.manta_count = n.clamp(1, self.fever.len());
+    }
+
+    pub fn manta_scale(&self) -> f32 {
+        self.manta_scale
+    }
+
+    pub fn set_manta_scale(&mut self, k: f32) {
+        if k.is_finite() && k > 0.0 {
+            self.manta_scale = k;
+            self.size_mantas();
+        }
+    }
+
+    pub fn manta_spread(&self) -> f32 {
+        self.manta_spread
+    }
+
+    pub fn set_manta_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.manta_spread = clampf(x, 0.0, 1.0);
+            self.size_mantas();
+        }
+    }
+
+    pub fn set_manta_pace(&mut self, pace: f32) {
+        if pace.is_finite() {
+            self.manta_pace = clampf(pace, 0.3, 3.0);
+            for m in &mut self.fever {
+                m.set_pace(self.manta_pace);
+            }
+        }
+    }
+
+    pub fn set_manta_loops(&mut self, loops: f32) {
+        if loops.is_finite() {
+            self.manta_loops = clampf(loops, 0.0, 4.0);
+            for m in &mut self.fever {
+                m.set_loops(self.manta_loops);
+            }
+        }
+    }
+
+    pub fn set_manta_black(&mut self, black: bool) {
+        self.manta_black = black;
+        for m in &mut self.fever {
+            m.set_black(black);
+        }
+    }
+
+    /// Set OLED slow eye drift distance in characters (0 = off).
+    pub fn set_oled_drift(&mut self, chars: f32) {
+        if chars.is_finite() {
+            self.place.get_mut().set_flight_chars(mx(chars, 0.0));
+        }
+    }
+
+    /// Apply Surface-specific options (no-op on other scenes).
+    pub fn set_surface_options(&mut self, opts: SurfaceOptions) {
+        if let Place::Surface(s) = &mut self.place {
+            s.apply_options(opts);
+        }
+    }
+
+    fn size_mantas(&mut self) {
+        let size = self.place.get().manta_size();
+        for (i, m) in self.fever.iter_mut().enumerate() {
+            m.set_size(size * self.manta_scale * (1.0 + self.manta_spread * SIZE_AT[i]));
+        }
+    }
+
     fn size_fish(&mut self) {
         let size = self.place.get().fish_size();
         for (i, f) in self.school.iter_mut().enumerate() {
@@ -502,13 +608,14 @@ impl ReefScene {
             SceneKind::Aquarium => {
                 Place::Aquarium(Box::new(Aquarium::new(cols, rows, cell_aspect, seed, &mut rng, hidden)))
             }
-            SceneKind::Forest => Place::Forest(Box::new(Forest::new(cols, rows, cell_aspect, &mut rng, hidden))),
+            SceneKind::Forest => Place::Forest(Box::new(Forest::new(cols, rows, cell_aspect, seed, &mut rng, hidden))),
+            SceneKind::Surface => Place::Surface(Box::new(Surface::new(cols, rows, cell_aspect, seed, &mut rng))),
         };
         let p = place.get();
         // the first where the scene puts its crab; the others anywhere it goes, clear of each other
         let mut crabs = vec![Crab::new(p.crab_start(), p.seabed())];
-        let mut more_crab_rng = Vec::with_capacity(4);
-        for k in 1..5usize {
+        let mut more_crab_rng = Vec::with_capacity(MAX_COUNT - 1);
+        for k in 1..MAX_COUNT {
             let mut own = Rng::new(seed ^ 0xC4AB ^ ((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
             let mut c = Crab::indexed(p.crab_start(), p.seabed(), k);
             for _ in 0..12 {
@@ -521,7 +628,7 @@ impl ReefScene {
             more_crab_rng.push(own);
         }
         let k = p.fish_size() / 1.2;
-        let school = (0..5u16)
+        let school = (0..MAX_COUNT as u16)
             .map(|i| {
                 let mut f = Fish::sized(p.fish_size(), if i == 0 { 1 } else { 300 + i });
                 let n = i as f32;
@@ -533,8 +640,17 @@ impl ReefScene {
             .collect();
 
         // each jellyfish begins in a part of the water of its own, further back than the fish
-        let spots =
-            [v3(-0.55, 0.8, -0.5), v3(0.6, 0.55, -1.5), v3(0.1, 0.9, -1.0), v3(-0.8, 0.5, -1.9), v3(0.85, 0.85, 0.2)];
+        let spots = [
+            v3(-0.55, 0.8, -0.5),
+            v3(0.6, 0.55, -1.5),
+            v3(0.1, 0.9, -1.0),
+            v3(-0.8, 0.5, -1.9),
+            v3(0.85, 0.85, 0.2),
+            v3(-0.3, 0.65, -1.3),
+            v3(0.4, 0.75, -0.7),
+            v3(-0.7, 0.85, -1.6),
+            v3(0.7, 0.45, -1.2),
+        ];
         let room = p.bounds();
         let sea = p.seabed();
         let bloom: Vec<Jellyfish> = spots
@@ -542,12 +658,21 @@ impl ReefScene {
             .enumerate()
             .map(|(i, &at)| {
                 let z = if room.wall.is_some() { lerp(room.z_lo, room.z_hi, 0.5 + 0.25 * at.z) } else { at.z };
-                let wide = room.wall.unwrap_or(room.half_w * mx(room.eye.z - z, 1.0) / room.eye.z);
+                let wide = room.wall.unwrap_or(room.half_w * mx(room.eye.z - z, 1.0) / mx(room.eye.z, 1.0));
                 let low = room.bed(sea, at.x * wide, z);
                 let y = lerp(low, room.ceiling(z) + 0.3 * p.fish_size(), at.y);
                 Jellyfish::new(i, p.jelly_size(), v3(at.x * wide, y, z), seed)
             })
             .collect();
+
+        let mut fever = Vec::with_capacity(MAX_COUNT);
+        let mut kin_pos = Vec::with_capacity(MAX_COUNT);
+        for i in 0..MAX_COUNT {
+            let m_seed = seed ^ 0x4A47_A000 ^ ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let m = Manta::new(i, p.manta_size(), room, sea, p.is_from_below(), &kin_pos, m_seed);
+            kin_pos.push(m.pos);
+            fever.push(m);
+        }
 
         let n = cols * rows;
         let mut scene = ReefScene {
@@ -561,9 +686,11 @@ impl ReefScene {
             show_fish: true,
             show_crab: true,
             show_jelly: false,
+            show_manta: false,
             school,
             crabs,
             bloom,
+            fever,
             char_count: 0,
             fps: 0.0,
             clock: None,
@@ -586,8 +713,17 @@ impl ReefScene {
             mouth_arms_spread: 0.0,
             jelly_weight: 1.0,
             jelly_weight_spread: 0.0,
+            manta_count: 1,
+            manta_scale: 1.0,
+            manta_spread: 0.0,
+            manta_pace: 1.0,
+            manta_loops: 1.0,
+            manta_black: true,
             rng,
             silt: Vec::new(),
+            haze_amount: vec![0.0; n],
+            haze_color: vec![V3::ZERO; n],
+            hazed: Vec::new(),
             acc: 0.0,
             crab_rng: Rng::new(seed ^ 0xC4AB),
             more_crab_rng,
@@ -741,6 +877,95 @@ impl ReefScene {
             }
             self.keep_clear();
         }
+        if self.show_manta {
+            let n = self.manta_count;
+            let place = self.place.get();
+            let bounds = place.bounds();
+            let sea = place.seabed();
+            let from_below = place.is_from_below();
+            let current = place.current(time);
+            let mut peers: Vec<MantaPeer> =
+                Vec::with_capacity(self.fish_count + self.crab_count + self.jelly_count + n);
+            if self.show_fish {
+                for (id, f) in self.school[..self.fish_count].iter().enumerate() {
+                    peers.push(MantaPeer {
+                        id: 100 + id,
+                        is_manta: false,
+                        on_floor: false,
+                        pos: f.pos,
+                        vel: f.vel,
+                        facing: f.f,
+                        size: f.size,
+                        radius: 0.25 * f.size,
+                        reach: 0.25 * f.size,
+                        alarm: 0.0,
+                    });
+                }
+            }
+            if crab_shown {
+                for (id, c) in self.crabs[..self.crab_count].iter().enumerate() {
+                    peers.push(MantaPeer {
+                        id: 200 + id,
+                        is_manta: false,
+                        on_floor: true,
+                        pos: c.pos,
+                        vel: c.vel,
+                        facing: v3(1.0, 0.0, 0.0),
+                        size: c.width(),
+                        radius: 0.6 * c.width(),
+                        reach: 0.2 * c.width(),
+                        alarm: c.rear,
+                    });
+                }
+            }
+            if self.show_jelly {
+                for (id, j) in self.bloom[..self.jelly_count].iter().enumerate() {
+                    peers.push(MantaPeer {
+                        id: 300 + id,
+                        is_manta: false,
+                        on_floor: false,
+                        pos: j.pos,
+                        vel: j.vel,
+                        facing: v3(0.0, 1.0, 0.0),
+                        size: j.size(),
+                        radius: 0.45 * j.size(),
+                        reach: 0.5 * j.size(),
+                        alarm: 0.0,
+                    });
+                }
+            }
+            for m in &self.fever[..n] {
+                peers.push(MantaPeer {
+                    id: m.id(),
+                    is_manta: true,
+                    on_floor: false,
+                    pos: m.pos,
+                    vel: m.vel,
+                    facing: m.facing(),
+                    size: m.size(),
+                    radius: m.radius(),
+                    reach: m.reach(),
+                    alarm: 0.0,
+                });
+            }
+            for m in &mut self.fever[..n] {
+                m.update(h, current, sea, bounds, from_below, &peers);
+            }
+            // Keep manta rays from overlapping each other
+            for i in 0..n.saturating_sub(1) {
+                for j in (i + 1)..n {
+                    let d = self.fever[j].pos - self.fever[i].pos;
+                    let dist = length(d);
+                    let room = 0.28 * (self.fever[i].size() + self.fever[j].size());
+                    if dist.partial_cmp(&room) != Some(std::cmp::Ordering::Less) {
+                        continue;
+                    }
+                    let push = (if dist > 1e-4 { d / dist } else { v3(0.0, 1.0, 0.0) }) * ((room - dist) * 0.5);
+                    self.fever[i].shove(-push);
+                    self.fever[j].shove(push);
+                }
+            }
+        }
         let who = who!(self);
         self.place.get_mut().step(h, time, &mut self.rng, who);
         self.settle_silt(h);
@@ -878,10 +1103,14 @@ impl ReefScene {
     pub fn render(&mut self) {
         let time = self.time;
         set_haze_from(self.place.get().haze_from());
+        set_light_dir(self.place.get().light_toward());
         self.place.get_mut().look(time);
         self.buf.clear();
         let who = who!(self);
         let (cols, rows, silt) = (self.cols, self.rows, &self.silt);
+        let haze_amount = &mut self.haze_amount;
+        let haze_color = &mut self.haze_color;
+        let hazed = &mut self.hazed;
         let mut cast = |buf: &mut CellBuffer, cam: &Camera| {
             for f in who.school {
                 f.draw(buf, cam, time);
@@ -892,10 +1121,16 @@ impl ReefScene {
             for j in who.drifters {
                 j.draw(buf, cam, time);
             }
+            for (idx, m) in who.rays.iter().enumerate() {
+                m.draw(buf, cam, time, manta::FIRST_OID + idx as u16 * manta::OIDS);
+            }
         };
-        let mut silt = |buf: &mut CellBuffer, cam: &Camera| draw_silt(buf, cam, silt, cols, rows);
+        let mut silt = |buf: &mut CellBuffer, cam: &Camera| {
+            draw_silt(buf, cam, silt, cols, rows, haze_amount, haze_color, hazed);
+        };
         self.place.get_mut().draw(&mut self.buf, time, who, &mut cast, &mut silt);
         self.resolve();
+        self.apply_haze();
         self.place.get().finish(&mut self.buf, time);
         if self.show_hud {
             self.draw_hud();
@@ -911,6 +1146,7 @@ impl ReefScene {
         let place = self.place.get();
         let crabs = &self.crabs;
         let bloom = &self.bloom;
+        let fever = &self.fever;
         let buf = &mut self.buf;
         for r in 0..self.rows {
             for c in 0..self.cols {
@@ -957,6 +1193,14 @@ impl ReefScene {
                             jelly.strand_cell(buf, c, r)
                         };
                     }
+                    mat::MANTA => {
+                        n += 1;
+                        let rel = buf.oid[i].saturating_sub(manta::FIRST_OID);
+                        let idx = (rel / manta::OIDS) as usize;
+                        let part = rel % manta::OIDS;
+                        let ray = &fever[idx.min(fever.len() - 1)];
+                        (buf.glyph[i], buf.color[i]) = ray.cell(buf, c, r, part);
+                    }
                     _ => {
                         if place.resolve(buf, c, r, self.time, who) {
                             n += 1;
@@ -966,6 +1210,21 @@ impl ReefScene {
             }
         }
         self.char_count = n;
+    }
+
+    /// Each body cell with thin silt in front of it keeps its character and
+    /// goes towards the colour of the dust (upstream v1.7.0 a081279).
+    fn apply_haze(&mut self) {
+        for &i in &self.hazed {
+            let a = self.haze_amount[i];
+            let m = self.buf.mat[i];
+            if m != mat::EMPTY && m != mat::SAND && m != mat::DIRECT && self.buf.glyph[i] != 0 && a > 0.0 {
+                self.buf.color[i] = lerp3(self.buf.color[i], self.haze_color[i] / a, mn(a, HAZE_MOST));
+            }
+            self.haze_amount[i] = 0.0;
+            self.haze_color[i] = V3::ZERO;
+        }
+        self.hazed.clear();
     }
 
     /// The status line, `tail 1.3 Hz   speed 0.46   chars 3995   30 fps`
@@ -1091,7 +1350,17 @@ fn closest(p1: V3, q1: V3, p2: V3, q2: V3) -> (V3, V3) {
     (p1 + d1 * s, p2 + d2 * t)
 }
 
-fn draw_silt(buf: &mut CellBuffer, cam: &Camera, silt: &[Silt], cols: usize, rows: usize) {
+#[allow(clippy::too_many_arguments)]
+fn draw_silt(
+    buf: &mut CellBuffer,
+    cam: &Camera,
+    silt: &[Silt],
+    cols: usize,
+    rows: usize,
+    haze_amount: &mut [f32],
+    haze_color: &mut [V3],
+    hazed: &mut Vec<usize>,
+) {
     let dust = rgb(226.0, 204.0, 164.0);
     for s in silt {
         let p = cam.project(s.p);
@@ -1102,14 +1371,23 @@ fn draw_silt(buf: &mut CellBuffer, cam: &Camera, silt: &[Silt], cols: usize, row
             buf.plot(p, if s.v.y > 0.0 { b'\'' } else { b',' }, dust * (0.9 * fog(p.z)));
             continue;
         }
-        // thick at first and hiding what is behind it; thinned out, it only shows against the sand and the water
+        // thick at first and hiding what is behind it; thinned out, a haze over a body behind it
         let f = 1.0 - s.age / s.life;
         if f < 0.5 {
             if !(p.x >= 0.0 && p.y >= 0.0 && p.x < cols as f32 && p.y < rows as f32) {
                 continue;
             }
-            let m = buf.mat[p.y as usize * cols + p.x as usize];
+            let i = p.y as usize * cols + p.x as usize;
+            let m = buf.mat[i];
             if m != mat::EMPTY && m != mat::SAND && m != mat::DIRECT {
+                let a = HAZE_OF_SPECK * 2.0 * f;
+                if p.z < buf.depth[i] && a > 0.0 {
+                    if haze_amount[i] == 0.0 {
+                        hazed.push(i);
+                    }
+                    haze_amount[i] += a;
+                    haze_color[i] += dust * (0.7 * fog(p.z) * a);
+                }
                 continue;
             }
         }

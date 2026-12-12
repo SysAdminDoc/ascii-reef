@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use ascii_reef::core::{length, PI};
 use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, Offscreen, Theme, SHIFT_EVERY};
-use ascii_reef::{ReefScene, SceneKind, Scenery, ScenerySet};
+use ascii_reef::{ReefScene, SceneKind, Scenery, ScenerySet, SurfaceOptions, SurfaceStyle};
 
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
@@ -69,6 +69,7 @@ fn main() {
     let mut fish = true;
     let mut crab = true;
     let mut jelly = true;
+    let mut manta: Option<bool> = None;
     let mut outlined = false;
     let mut lively = true;
     let mut count = 1usize;
@@ -83,6 +84,14 @@ fn main() {
     let mut tentacles = 0.0f32;
     let mut mouth_arms = 0.0f32;
     let mut weight = 0.0f32;
+    let mut mantas = 3usize;
+    let mut manta_size = 0.0f32;
+    let mut manta_spread = 0.25f32;
+    let mut manta_pace = 0.0f32;
+    let mut manta_loops = 0.0f32;
+    let mut manta_black = true;
+    let mut oled_drift = 0.0f32;
+    let mut surface_opts = SurfaceOptions::default();
     let mut hidden = ScenerySet::EMPTY;
     let mut kind = SceneKind::Reef;
 
@@ -133,8 +142,9 @@ fn main() {
                     "reef" => SceneKind::Reef,
                     "aquarium" => SceneKind::Aquarium,
                     "forest" => SceneKind::Forest,
+                    "surface" => SceneKind::Surface,
                     _ => {
-                        eprintln!("--scene takes reef, aquarium or forest, not {v}");
+                        eprintln!("--scene takes reef, aquarium, forest or surface, not {v}");
                         exit(2);
                     }
                 };
@@ -143,19 +153,65 @@ fn main() {
             "--no-fish" => fish = false,
             "--no-crab" => crab = false,
             "--no-jelly" => jelly = false,
+            "--manta" => manta = Some(true),
+            "--no-manta" => manta = Some(false),
             "--outlined" => outlined = true,
             "--strokes" => outlined = false,
             "--still" => lively = false,
-            "--fish" | "--crabs" | "--jellies" => {
+            "--fish" | "--crabs" | "--jellies" | "--mantas" => {
                 let v = value();
-                let n = v.parse().ok().filter(|n| (1..=5).contains(n)).unwrap_or_else(|| {
-                    eprintln!("{a} takes a count from 1 to 5, not {v}");
+                let n = v.parse().ok().filter(|n| (1..=9).contains(n)).unwrap_or_else(|| {
+                    eprintln!("{a} takes a count from 1 to 9, not {v}");
                     exit(2);
                 });
                 match a.as_str() {
                     "--fish" => count = n,
                     "--crabs" => crabs = n,
-                    _ => jellies = n,
+                    "--jellies" => jellies = n,
+                    _ => {
+                        mantas = n;
+                        manta = Some(true);
+                    }
+                }
+            }
+            "--manta-colour" | "--manta-color" => {
+                let v = value();
+                manta_black = match v.as_str() {
+                    "black" => true,
+                    "chevron" => false,
+                    _ => {
+                        eprintln!("{a} takes black or chevron, not {v}");
+                        exit(2);
+                    }
+                };
+            }
+            "--surface-style" => {
+                let v = value();
+                surface_opts.style = SurfaceStyle::from_name(&v).unwrap_or_else(|| {
+                    eprintln!("--surface-style takes halftones, outlines, crests or whitecaps, not {v}");
+                    exit(2);
+                });
+            }
+            "--tilt" | "--sunside" | "--sunahead" | "--waves" | "--hue" | "--vivid" | "--bright" | "--oled-drift"
+            | "--manta-size" | "--manta-spread" | "--manta-pace" | "--manta-loops" => {
+                let v = value();
+                let x: f32 = v.parse().unwrap_or_else(|_| {
+                    eprintln!("{a} takes a number, not {v}");
+                    exit(2);
+                });
+                match a.as_str() {
+                    "--tilt" => surface_opts.tilt_deg = x.clamp(0.0, 55.0),
+                    "--sunside" => surface_opts.sunside_deg = x.clamp(-95.0, 95.0),
+                    "--sunahead" => surface_opts.sunahead_deg = x.clamp(-95.0, 95.0),
+                    "--waves" => surface_opts.waves_pct = x.clamp(-100.0, 200.0),
+                    "--hue" => surface_opts.hue_deg = x.clamp(-70.0, 50.0),
+                    "--vivid" => surface_opts.vivid_pct = x.clamp(-100.0, 50.0),
+                    "--bright" => surface_opts.bright_pct = x.clamp(-80.0, 30.0),
+                    "--oled-drift" => oled_drift = x.clamp(0.0, 10.0),
+                    "--manta-size" => manta_size = x.clamp(-0.95, 2.0),
+                    "--manta-spread" => manta_spread = x.clamp(0.0, 0.5),
+                    "--manta-pace" => manta_pace = x.clamp(-0.5, 1.0),
+                    _ => manta_loops = x.clamp(-1.0, 2.0),
                 }
             }
             "--fish-size" | "--crab-size" | "--jelly-size" | "--spread" | "--crab-spread" | "--jelly-spread"
@@ -241,6 +297,16 @@ fn main() {
     scene.set_mouth_arms_spread(spread);
     scene.set_jelly_weight(1.0 + weight);
     scene.set_jelly_weight_spread(spread);
+    let show_manta = manta.unwrap_or(kind == SceneKind::Surface);
+    scene.set_show_manta(show_manta);
+    scene.set_manta_count(mantas);
+    scene.set_manta_scale(1.0 + manta_size);
+    scene.set_manta_spread(manta_spread);
+    scene.set_manta_pace(1.0 + manta_pace);
+    scene.set_manta_loops(1.0 + manta_loops);
+    scene.set_manta_black(manta_black);
+    scene.set_oled_drift(oled_drift);
+    scene.set_surface_options(surface_opts);
     eprintln!(
         "grid {}x{}, cell {}x{} px, font {}, {} ({})",
         grid.cols, grid.rows, grid.cell_w, grid.cell_h, grid.font, gpu.adapter, gpu.kind

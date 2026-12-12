@@ -196,6 +196,9 @@ pub struct Jellyfish {
     want: V3,
     beats_left: i32,
     hush: bool,
+    /// the sand touched since the last beat; a moon jellyfish swims up from a touch and keeps on a while (Albert 2011)
+    felt: bool,
+    rising: bool,
 
     wall_r: [f32; SECTORS * (RINGS + 1)],
     wall_y: [f32; SECTORS * (RINGS + 1)],
@@ -251,6 +254,8 @@ impl Jellyfish {
             want: v3(0.0, 1.0, 0.0),
             beats_left: 0,
             hush: false,
+            felt: false,
+            rising: false,
             wall_r: [0.0; SECTORS * (RINGS + 1)],
             wall_y: [0.0; SECTORS * (RINGS + 1)],
             has_walls: false,
@@ -278,7 +283,20 @@ impl Jellyfish {
 
     pub fn set_size(&mut self, size: f32) {
         if (self.size - size).abs() > 0.0 {
+            let old = self.size;
             self.size = size;
+            let k = if old > 0.0 { size / old } else { 1.0 };
+            if k.is_finite() {
+                if k < 1.0 {
+                    self.vel *= k;
+                }
+                self.wake *= k * k * k;
+                self.felt = false;
+                if self.rising {
+                    self.rising = false;
+                    self.goal = self.pos;
+                }
+            }
             self.rig();
         }
     }
@@ -571,6 +589,18 @@ impl Jellyfish {
         }
     }
 
+    /// Straight up from where it was touched, a few body lengths, beating hard all the way.
+    fn rise(&mut self, b: &SwimBounds, sea: &Seabed) {
+        self.rising = true;
+        self.hush = false;
+        self.rests = false;
+        self.beats_left = 3 + self.rng.int(3) as i32;
+        let lo = self.low(b, sea, self.pos.x, self.pos.z);
+        let top = mx(self.high(b, self.pos.z) - 0.2 * self.size, lo);
+        self.goal =
+            v3(self.pos.x, clampf(mx(self.pos.y, lo) + self.size * self.rng.range(1.5, 3.0), lo, top), self.pos.z);
+    }
+
     /// What it decides between one beat and the next: where to head, how soon
     /// to beat again and how hard.
     fn begin_beat(&mut self, b: &SwimBounds, sea: &Seabed, others: &[&Jellyfish]) {
@@ -582,7 +612,11 @@ impl Jellyfish {
         // carried out of its water, it thinks again
         let astray =
             self.pos.x.abs() > self.side(b, self.pos.z) + 0.5 * self.size && self.goal.x.abs() > self.pos.x.abs();
-        if self.beats_left <= 0 || astray || length(self.goal - self.pos) < 0.6 * self.size {
+        if self.felt {
+            self.felt = false;
+            self.rise(b, sea);
+        } else if self.beats_left <= 0 || astray || length(self.goal - self.pos) < 0.6 * self.size {
+            self.rising = false;
             self.pick_goal_refs(b, sea, others);
         }
         // It leans the way it is going and no further: bell up, it holds its height by how hard and how
@@ -592,7 +626,11 @@ impl Jellyfish {
         let lo = self.low(b, sea, self.pos.x, self.pos.z);
         let hi = self.high(b, self.pos.z);
         let aim = clampf(self.goal.y, lo, mx(hi - 0.2 * self.size, lo));
-        let mut eager = clampf(0.4 + 1.3 * (aim - self.pos.y) / self.size - 2.5 * self.vel.y / self.size, 0.05, 1.0);
+        let mut eager = if self.rising {
+            1.0
+        } else {
+            clampf(0.4 + 1.3 * (aim - self.pos.y) / self.size - 2.5 * self.vel.y / self.size, 0.05, 1.0)
+        };
         if self.hush {
             eager *= 0.6;
         }
@@ -759,6 +797,7 @@ impl Jellyfish {
 
         let floor = sea.height(self.pos.x, self.pos.z) + 0.3 * self.size;
         if self.pos.y < floor {
+            self.felt = true;
             self.pos.y = floor;
             self.vel.y = mx(self.vel.y, 0.0);
         }
@@ -782,6 +821,10 @@ impl Jellyfish {
         }
 
         self.trail(dt, sea, current, movers, others);
+        // a touch sets the beat off early
+        if self.felt {
+            self.period = mx(mn(self.period, self.since + 0.05 * self.tempo), 0.85 * self.tempo);
+        }
     }
 
     /// Two bells cannot be in one place.
@@ -861,7 +904,8 @@ impl Jellyfish {
         firm: f32,
         sink: f32,
         drag: (f32, f32),
-    ) {
+    ) -> bool {
+        let mut touched = false;
         let n = s.p.len();
         let from = s.p.clone();
         s.p[0] = root;
@@ -922,7 +966,11 @@ impl Jellyfish {
                     p = q;
                 }
             }
-            p.y = mx(p.y, sea.height(p.x, p.z) + rad);
+            let ground = sea.height(p.x, p.z) + rad;
+            if p.y < ground {
+                p.y = ground;
+                touched = true;
+            }
             s.p[k] = p;
             let mut v = (p - from[k]) / dt;
             let fast = length(v);
@@ -933,6 +981,7 @@ impl Jellyfish {
             s.v[k] = v;
         }
         s.v[0] = (root - from[0]) / dt;
+        touched
     }
 
     fn trail(&mut self, dt: f32, sea: &Seabed, still: V3, movers: &[&dyn Mover], others: &[&Jellyfish]) {
@@ -954,7 +1003,7 @@ impl Jellyfish {
             self.shape(self.lean.x * ca + self.lean.y * sa, self.first.x * ca + self.first.y * sa, &mut scratch);
             let root = self.pos + out * scratch.r[RINGS] + self.axis * scratch.y[RINGS];
             let lead = out * scratch.phi[RINGS].cos() - self.axis * scratch.phi[RINGS].sin();
-            self.step_strand(
+            if self.step_strand(
                 t,
                 dt,
                 sea,
@@ -967,7 +1016,9 @@ impl Jellyfish {
                 5.0,
                 0.26 * self.size,
                 (4.0, 9.0),
-            );
+            ) {
+                self.felt = true;
+            }
         }
         self.scratch = scratch;
         self.tentacles = tentacles;
@@ -976,7 +1027,7 @@ impl Jellyfish {
         let mut arms = std::mem::take(&mut self.arms);
         for a in arms.iter_mut() {
             let out = self.e1 * a.az.cos() + self.e2 * a.az.sin();
-            self.step_strand(
+            if self.step_strand(
                 a,
                 dt,
                 sea,
@@ -989,7 +1040,9 @@ impl Jellyfish {
                 4.0,
                 0.16 * self.size,
                 (2.2, 4.5),
-            );
+            ) {
+                self.felt = true;
+            }
         }
         self.arms = arms;
 
@@ -1074,8 +1127,9 @@ impl Jellyfish {
                 let p = self.pos + out * f.r[i] + self.axis * f.y[i];
                 let sp = cam.project(p);
                 let dim = 0.5 + 0.5 * fog(sp.z);
-                // clear jelly: brightest where the eye looks along it, at its edges
-                let along = 1.0 - dot(n, norm_y(cam.pos - p)).abs();
+                // clear jelly: brightest where the eye looks along it, at its edges.
+                // Seen straight on, the dot can round slightly over 1, and pow of < 0 is NaN.
+                let along = mx(0.0, 1.0 - dot(n, norm_y(cam.pos - p)).abs());
                 let ripple = 0.86 + 0.28 * vnoise(p.x * 3.1 + time * 0.9, p.y * 2.2 + p.z * 3.1 - time * 0.6);
                 let l = (0.36 + 0.55 * along.powf(1.4) + 0.3 * mx(0.0, dot(n, ld))) * ripple;
                 outer[i * NT + j] = Vtx { s: sp, lum: mn(l, 1.0) * dim, p: v3(s, ca, sa) };
