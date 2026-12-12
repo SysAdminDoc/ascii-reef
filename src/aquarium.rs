@@ -8,7 +8,9 @@ use crate::clam::Clam;
 use crate::core::*;
 use crate::crab::{CrabGround, Mover};
 use crate::fish::SwimBounds;
+use crate::flight::Flight;
 use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
+use crate::manta;
 use crate::seabed::Seabed;
 use crate::weed::Weed;
 
@@ -59,6 +61,7 @@ pub struct Aquarium {
     ground: CrabGround,
     bounds: SwimBounds,
     cam: Camera,
+    flight: Flight,
     crab_start: V3,
     fish_start: V3,
 
@@ -299,6 +302,7 @@ impl Aquarium {
             ground,
             bounds,
             cam,
+            flight: Flight::new(seed),
             crab_start,
             fish_start,
             cols,
@@ -561,6 +565,14 @@ impl Habitat for Aquarium {
         0.36
     }
 
+    fn manta_size(&self) -> f32 {
+        manta::AQUARIUM_SIZE
+    }
+
+    fn set_flight_chars(&mut self, chars: f32) {
+        self.flight.chars = mx(chars, 0.0);
+    }
+
     /// the water goes to and fro along the tank, as the grass shows
     fn current(&self, t: f32) -> V3 {
         v3(0.012 * (0.21 * t).sin(), 0.0, 0.0)
@@ -580,6 +592,7 @@ impl Habitat for Aquarium {
         let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
         movers.extend(who.crabs.iter().map(|c| c as &dyn Mover));
         movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
+        movers.extend(who.rays.iter().map(|m| m as &dyn Mover));
         self.weed.step(dt, t, &movers, &self.seabed);
         self.seabed.relax(dt);
         let near: Vec<V3> = movers.iter().map(|m| m.pos()).collect();
@@ -647,6 +660,12 @@ impl Habitat for Aquarium {
     fn look(&mut self, t: f32) {
         self.cam.pos.x = 0.24 * (t * 0.045).sin();
         self.cam.pos.y = self.eye_y + 0.035 * (t * 0.037).sin();
+        let z_f = self.bounds.z_hi + 0.3;
+        let mid = self.eye_away + (z_f - self.z_b) * 0.5;
+        let per_unit = self.cam.focal * self.cam.aspect * (1.0 / self.eye_away - 1.0 / mid);
+        let across = mx(0.4 * self.eye_away / mx(z_f - self.z_b, 0.1) - 0.24, 0.0);
+        let down = mx(self.eye_y - 0.035 - (Y0 + 0.4), 0.0);
+        self.cam.pos += self.flight.offset(t, per_unit, across, down, f32::INFINITY);
         let k = self.cam.focal / self.eye_away;
         self.cam.cx = self.cols as f32 / 2.0 + self.cam.pos.x * k * self.cam.aspect;
         self.cam.cy = (Y0 + self.vis_h - self.cam.pos.y) * k;

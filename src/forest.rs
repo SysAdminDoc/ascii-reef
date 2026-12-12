@@ -5,6 +5,7 @@ use crate::cellbuffer::{mat, CellBuffer};
 use crate::core::*;
 use crate::crab::{CrabGround, Mover};
 use crate::fish::SwimBounds;
+use crate::flight::Flight;
 use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
 use crate::kelp::Kelp;
 use crate::seabed::Seabed;
@@ -23,6 +24,7 @@ pub struct Forest {
     ground: CrabGround,
     bounds: SwimBounds,
     cam: Camera,
+    flight: Flight,
     fish_start: V3,
 
     cols: usize,
@@ -35,7 +37,7 @@ pub struct Forest {
 }
 
 impl Forest {
-    pub fn new(cols: usize, rows: usize, cell_aspect: f32, rng: &mut Rng, hidden: ScenerySet) -> Forest {
+    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng, hidden: ScenerySet) -> Forest {
         let aspect = cols as f32 / (rows as f32 * cell_aspect);
         let (vis_w, vis_h) = if aspect >= 1.0 {
             let vis_h: f32 = 3.4;
@@ -128,7 +130,21 @@ impl Forest {
             specks.push(Speck { p: v3(x, y, z), ph, sp });
         }
 
-        Forest { seabed, ground, bounds, cam, fish_start, cols, rows, kelp, specks, vis_w, vis_h, top }
+        Forest {
+            seabed,
+            ground,
+            bounds,
+            cam,
+            flight: Flight::new(seed),
+            fish_start,
+            cols,
+            rows,
+            kelp,
+            specks,
+            vis_w,
+            vis_h,
+            top,
+        }
     }
 
     /// Light comes down through the water in slanted lanes, strongest at the top.
@@ -195,6 +211,7 @@ impl Habitat for Forest {
     fn step(&mut self, dt: f32, t: f32, _rng: &mut Rng, who: Who) {
         let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
         movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
+        movers.extend(who.rays.iter().map(|m| m as &dyn Mover));
         self.kelp.step(dt, t, &movers);
         let (vis_w, vis_h, top) = (self.vis_w, self.vis_h, self.top);
         for s in self.specks.iter_mut() {
@@ -209,9 +226,15 @@ impl Habitat for Forest {
         }
     }
 
+    fn set_flight_chars(&mut self, chars: f32) {
+        self.flight.chars = mx(chars, 0.0);
+    }
+
     fn look(&mut self, t: f32) {
         self.cam.pos.x = 0.25 * (t * 0.045).sin();
         self.cam.pos.y = EYE_Y + 0.04 * (t * 0.037).sin();
+        let per_unit = self.cam.focal * self.cam.aspect / (self.bounds.eye.z + 0.7);
+        self.cam.pos += self.flight.offset(t, per_unit, f32::INFINITY, 0.25, 0.45);
     }
 
     fn draw(&mut self, buf: &mut CellBuffer, t: f32, _who: Who, cast: Cast, _silt: Cast) {

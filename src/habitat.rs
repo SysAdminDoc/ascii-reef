@@ -6,6 +6,7 @@ use crate::core::*;
 use crate::crab::{Crab, CrabGround};
 use crate::fish::{Fish, SwimBounds};
 use crate::jellyfish::{self, Jellyfish};
+use crate::manta::{self, Manta};
 use crate::scene::SceneKind;
 use crate::seabed::Seabed;
 
@@ -121,6 +122,7 @@ pub struct Who<'a> {
     pub school: &'a [Fish],
     pub crabs: &'a [Crab],
     pub drifters: &'a [Jellyfish],
+    pub rays: &'a [Manta],
 }
 
 /// Draws the fish, the crabs and the jellyfish, or the silt, as an eye sees them.
@@ -140,6 +142,10 @@ pub trait Habitat {
     fn walkable(&self) -> bool {
         true
     }
+    /// whether the eye looks up from below (Surface scene)
+    fn is_from_below(&self) -> bool {
+        false
+    }
     fn fish_start(&self) -> V3;
 
     /// body length of a fish here
@@ -151,6 +157,19 @@ pub trait Habitat {
     fn jelly_size(&self) -> f32 {
         jellyfish::BASE_SIZE
     }
+
+    /// wingspan of a manta ray here
+    fn manta_size(&self) -> f32 {
+        manta::BASE_SIZE
+    }
+
+    /// direction toward the light source in this place
+    fn light_toward(&self) -> V3 {
+        default_light_dir()
+    }
+
+    /// set OLED slow eye drift distance in characters (0 = off)
+    fn set_flight_chars(&mut self, _chars: f32) {}
 
     /// which way the water as a whole is going, and how fast
     fn current(&self, _t: f32) -> V3 {

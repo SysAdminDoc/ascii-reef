@@ -65,7 +65,7 @@ const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom: the first LEFT down the left, the
 /// scene's own down the middle (under the tab, Item::Shown).
-const ROWS: [Item; 23] = [
+const ROWS: [Item; 25] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -73,6 +73,7 @@ const ROWS: [Item; 23] = [
     Item::Status,
     Item::Clock,
     Item::Battery,
+    Item::OledDrift,
     Item::Rate,
     Item::Colors,
     Item::Size,
@@ -89,8 +90,9 @@ const ROWS: [Item; 23] = [
     Item::Jelly,
     Item::JellyCount,
     Item::JellySize,
+    Item::Manta,
 ];
-const LEFT: usize = 11;
+const LEFT: usize = 12;
 const RIGHT: usize = ROWS.len() - LEFT;
 const TALL: usize = if LEFT > RIGHT { LEFT } else { RIGHT };
 const H: f32 = ROW_TOP + ROW_H * TALL as f32 + 72.0;
@@ -284,6 +286,7 @@ enum Item {
     Status,
     Clock,
     Battery,
+    OledDrift,
     Rate,
     Colors,
     Size,
@@ -304,10 +307,11 @@ enum Item {
     Jelly,
     JellyCount,
     JellySize,
+    Manta,
     Done,
 }
 
-const ORDER: [Item; 25] = [
+const ORDER: [Item; 27] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -315,6 +319,7 @@ const ORDER: [Item; 25] = [
     Item::Status,
     Item::Clock,
     Item::Battery,
+    Item::OledDrift,
     Item::Rate,
     Item::Colors,
     Item::Size,
@@ -332,6 +337,7 @@ const ORDER: [Item; 25] = [
     Item::Jelly,
     Item::JellyCount,
     Item::JellySize,
+    Item::Manta,
     Item::Done,
 ];
 
@@ -394,8 +400,10 @@ fn live(s: &Settings, shown: SceneKind, item: Item) -> bool {
         Item::Lowest => r.fish && shown == SceneKind::Reef,
         Item::Count | Item::FishSize => r.fish,
         Item::Spread => r.fish && r.fish_count > 1,
-        Item::Crab => shown != SceneKind::Forest,
-        Item::CrabCount | Item::Legs | Item::CrabSize => r.crab && shown != SceneKind::Forest,
+        Item::Crab => shown != SceneKind::Forest && shown != SceneKind::Surface,
+        Item::CrabCount | Item::Legs | Item::CrabSize => {
+            r.crab && shown != SceneKind::Forest && shown != SceneKind::Surface
+        }
         Item::JellyCount | Item::JellySize => r.jelly,
         _ => true,
     }
@@ -419,6 +427,8 @@ fn next_focus(s: &Settings, shown: SceneKind, from: Item, step: isize) -> Item {
 /// usual one, the spread either way.
 fn shown(item: Item, v: i32) -> String {
     match item {
+        Item::OledDrift if v == 0 => "Off".to_string(),
+        Item::OledDrift => format!("{:.1} ch", v as f32 / 10.0),
         Item::FishSize | Item::CrabSize | Item::JellySize if v > 0 => format!("+{v}%"),
         Item::FishSize | Item::CrabSize | Item::JellySize if v < 0 => format!("\u{2212}{}%", -v),
         Item::Spread if v > 0 => format!("\u{b1}{v}%"),
@@ -491,6 +501,7 @@ fn label(item: Item) -> &'static str {
         Item::Status => "Show the status line",
         Item::Clock => "Show the time",
         Item::Battery => "Pause the wallpaper on battery",
+        Item::OledDrift => "OLED drift",
         Item::Rate => "Frame rate",
         Item::Colors => "Colors",
         Item::Size => "Character size",
@@ -508,6 +519,7 @@ fn label(item: Item) -> &'static str {
         Item::Jelly => "Show jellyfish",
         Item::JellyCount => "Jellyfish",
         Item::JellySize => "Jellyfish size",
+        Item::Manta => "Show manta rays",
         Item::Done => "Done",
     }
 }
@@ -526,6 +538,7 @@ fn checked(s: &Settings, shown: SceneKind, item: Item) -> Option<bool> {
         Item::Fish => Some(o.fish),
         Item::Crab => Some(o.crab),
         Item::Jelly => Some(o.jelly),
+        Item::Manta => Some(o.manta),
         _ => None,
     }
 }
@@ -542,6 +555,7 @@ fn slider(s: &Settings, shown: SceneKind, item: Item, size: u32) -> Option<(i32,
     let o = s.options(shown);
     match item {
         Item::Volume => Some((s.volume as i32, 0, 100)),
+        Item::OledDrift => Some((s.oled_drift as i32, 0, 100)),
         Item::Lowest => Some((o.lowest as i32, 0, 100)),
         Item::FishSize => Some((o.fish_size, *SIZES.start(), *SIZES.end())),
         Item::CrabSize => Some((o.crab_size, *SIZES.start(), *SIZES.end())),
@@ -564,8 +578,9 @@ fn choice(s: &Settings, shown: SceneKind, item: Item) -> (usize, usize) {
                 SceneKind::Reef => 0,
                 SceneKind::Aquarium => 1,
                 SceneKind::Forest => 2,
+                SceneKind::Surface => 3,
             },
-            3,
+            4,
         ),
         Item::Count => {
             let n = s.options(shown).fish_count;
@@ -589,8 +604,8 @@ fn choice_names(item: Item) -> Vec<String> {
     match item {
         Item::Rate => FRAME_RATES.iter().map(|fps| format!("{fps} fps")).collect(),
         Item::Colors => Theme::ALL.iter().map(|t| t.name().to_string()).collect(),
-        Item::Scene => ["Reef", "Aquarium", "Forest", "Random"].map(String::from).to_vec(),
-        Item::Shown => ["Reef", "Aquarium", "Forest"].map(String::from).to_vec(),
+        Item::Scene => ["Reef", "Aquarium", "Forest", "Surface", "Random"].map(String::from).to_vec(),
+        Item::Shown => ["Reef", "Aquarium", "Forest", "Surface"].map(String::from).to_vec(),
         Item::Count | Item::CrabCount | Item::JellyCount => FISH_COUNTS.map(|n| n.to_string()).collect(),
         Item::Legs => ["Outlined", "Strokes"].map(String::from).to_vec(),
         _ => Vec::new(),
@@ -1025,6 +1040,14 @@ impl Ui {
                     self.save();
                 }
             }
+            Item::OledDrift => {
+                let v = v.clamp(0, 100) as u32;
+                let v = if v < 3 { 0 } else { v.clamp(5, 100) };
+                if v != self.s.oled_drift {
+                    self.s.oled_drift = v;
+                    self.save();
+                }
+            }
             Item::Lowest => {
                 let v = v.clamp(0, 100) as u32;
                 let o = self.s.options_mut(self.shown);
@@ -1117,7 +1140,8 @@ impl Ui {
                 let k = match i {
                     0 => SceneKind::Reef,
                     1 => SceneKind::Aquarium,
-                    _ => SceneKind::Forest,
+                    2 => SceneKind::Forest,
+                    _ => SceneKind::Surface,
                 };
                 if k != self.shown {
                     self.shown = k;
@@ -1199,6 +1223,11 @@ impl Ui {
                 o.jelly = !o.jelly;
                 self.save();
             }
+            Item::Manta => {
+                let o = self.s.options_mut(self.shown);
+                o.manta = !o.manta;
+                self.save();
+            }
             Item::Rate
             | Item::Colors
             | Item::Scene
@@ -1212,6 +1241,7 @@ impl Ui {
             }
             Item::Done => return After::Close,
             Item::Volume
+            | Item::OledDrift
             | Item::Size
             | Item::Lowest
             | Item::FishSize
@@ -2585,6 +2615,7 @@ mod tests {
             (Item::Status, Role::CheckBox, "Show the status line"),
             (Item::Clock, Role::CheckBox, "Show the time"),
             (Item::Battery, Role::CheckBox, "Pause the wallpaper on battery"),
+            (Item::OledDrift, Role::Slider, "OLED drift"),
             (Item::Rate, Role::RadioGroup, "Frame rate"),
             (Item::Colors, Role::RadioGroup, "Colors"),
             (Item::Size, Role::Slider, "Character size"),
@@ -2602,6 +2633,7 @@ mod tests {
             (Item::Jelly, Role::CheckBox, "Show jellyfish"),
             (Item::JellyCount, Role::RadioGroup, "Jellyfish"),
             (Item::JellySize, Role::Slider, "Jellyfish size"),
+            (Item::Manta, Role::CheckBox, "Show manta rays"),
             (Item::Done, Role::Button, "Done"),
         ];
         assert_eq!(controls.map(|c| c.0), ORDER);
@@ -2612,12 +2644,12 @@ mod tests {
         let segments: [(Item, &[&str]); 8] = [
             (Item::Rate, &["30 fps", "60 fps"]),
             (Item::Colors, &["Reef", "Green", "Amber", "White"]),
-            (Item::Scene, &["Reef", "Aquarium", "Forest", "Random"]),
-            (Item::Shown, &["Reef", "Aquarium", "Forest"]),
-            (Item::Count, &["1", "2", "3", "4", "5"]),
-            (Item::CrabCount, &["1", "2", "3", "4", "5"]),
+            (Item::Scene, &["Reef", "Aquarium", "Forest", "Surface", "Random"]),
+            (Item::Shown, &["Reef", "Aquarium", "Forest", "Surface"]),
+            (Item::Count, &["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
+            (Item::CrabCount, &["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
             (Item::Legs, &["Outlined", "Strokes"]),
-            (Item::JellyCount, &["1", "2", "3", "4", "5"]),
+            (Item::JellyCount, &["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
         ];
         for (item, names) in segments {
             let ids: Vec<NodeId> = (0..names.len()).map(|i| segment_id(item, i)).collect();

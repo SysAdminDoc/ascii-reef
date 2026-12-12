@@ -6,6 +6,7 @@ use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer};
 use crate::core::*;
 use crate::crab::{CrabGround, Mover};
 use crate::fish::{Fish, SwimBounds};
+use crate::flight::Flight;
 use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
 use crate::seabed::Seabed;
 
@@ -40,6 +41,7 @@ pub struct Reef {
     pub(crate) ground: CrabGround,
     pub(crate) bounds: SwimBounds,
     cam: Camera,
+    flight: Flight,
     crab_start: V3,
     fish_start: V3,
 
@@ -152,6 +154,7 @@ impl Reef {
             ground,
             bounds,
             cam,
+            flight: Flight::new(seed),
             crab_start,
             fish_start,
             cols,
@@ -379,6 +382,7 @@ impl Habitat for Reef {
         let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
         movers.extend(who.crabs.iter().map(|c| c as &dyn Mover));
         movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
+        movers.extend(who.rays.iter().map(|m| m as &dyn Mover));
         self.anemone.step(h, time, &movers, &self.seabed);
         self.seabed.relax(h);
 
@@ -429,10 +433,16 @@ impl Habitat for Reef {
         }
     }
 
+    fn set_flight_chars(&mut self, chars: f32) {
+        self.flight.chars = mx(chars, 0.0);
+    }
+
     fn look(&mut self, time: f32) {
         // the eye drifts a little, enough for the layers to slide over each other
         self.cam.pos.x = 0.22 * (time * 0.045).sin();
         self.cam.pos.y = 0.45 + 0.03 * (time * 0.037).sin();
+        let per_unit = self.cam.focal * self.cam.aspect / mx(self.bounds.eye.z, 1.0);
+        self.cam.pos += self.flight.offset(time, per_unit, f32::INFINITY, 0.1, 0.3);
     }
 
     fn draw(&mut self, buf: &mut CellBuffer, time: f32, who: Who, cast: Cast, silt: Cast) {
