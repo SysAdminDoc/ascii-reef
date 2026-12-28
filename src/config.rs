@@ -2410,9 +2410,15 @@ mod tests {
         let (wide, zoom) = fit(area, frame, dpi);
         assert!(wide && zoom < 1.0, "{zoom}");
         assert!(fits(area, frame, dpi, (wide, zoom)));
-        // at 150% it would draw everything so small that the options go
-        // alone, as big as the height lets them
+        // at 150% on 1366 by 768 the height holds the options within 10%
+        // of the wide zoom, so the scene stays
         let (area, frame, dpi) = ((1366, 720), (22, 53), 144);
+        let (wide, zoom) = fit(area, frame, dpi);
+        assert!(wide && zoom < LEAST_ZOOM, "{zoom}");
+        assert!(fits(area, frame, dpi, (wide, zoom)));
+        // on 1280 by 768 at 150% it would draw everything so small that the
+        // options go alone, as big as the height lets them
+        let (area, frame, dpi) = ((1280, 720), (22, 53), 144);
         let (wide, zoom) = fit(area, frame, dpi);
         assert!(!wide && (zoom - (720.0 - 53.0) / (H * 1.5)).abs() < 1e-5, "{zoom}");
         assert!(fits(area, frame, dpi, (wide, zoom)));
@@ -2494,7 +2500,7 @@ mod tests {
         }
         // a choice's segments sit inside its own row, after the label
         for (item, n) in
-            [(Item::Count, 5), (Item::CrabCount, 5), (Item::JellyCount, 5), (Item::Scene, 4), (Item::Shown, 3)]
+            [(Item::Count, 9), (Item::CrabCount, 9), (Item::JellyCount, 9), (Item::Scene, 5), (Item::Shown, 4)]
         {
             let r = row(item, NARROW);
             for i in 0..n {
@@ -2549,12 +2555,13 @@ mod tests {
         // one fish: the spread is skipped
         assert_eq!(next_focus(&d, Reef, Item::FishSize, 1), Item::Crab);
         assert_eq!(next_focus(&d, Reef, Item::Crab, -1), Item::FishSize);
-        // no crab: Crab goes on to Jelly; no jelly: Jelly goes on to Done
+        // no crab: Crab goes on to Jelly; no jelly: Jelly goes on to Manta, then Done
         let no_crab = Settings { reef: SceneOptions { crab: false, jelly: false, fish_count: 3, ..d.reef }, ..d };
         assert_eq!(next_focus(&no_crab, Reef, Item::FishSize, 1), Item::Spread);
         assert_eq!(next_focus(&no_crab, Reef, Item::Crab, 1), Item::Jelly);
-        assert_eq!(next_focus(&no_crab, Reef, Item::Jelly, 1), Item::Done);
-        assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Jelly);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Jelly, 1), Item::Manta);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Manta, 1), Item::Done);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Manta);
         assert_eq!(next_focus(&d, Reef, Item::Done, 1), Item::Music);
         // the aquarium's own options: no fish there by default, and the
         // lowest level is passed over once there are
@@ -2706,9 +2713,10 @@ mod tests {
             Item::Fish,
             Item::Crab,
             Item::Jelly,
+            Item::Manta,
         ];
         let on: Vec<Option<Toggled>> = boxes.iter().map(|&i| node(&tree, item_id(i)).toggled()).collect();
-        let want = [false, true, true, false, true, true, true, false, true];
+        let want = [false, true, true, false, true, true, true, false, true, false];
         assert_eq!(on, want.map(|b| Some(if b { Toggled::True } else { Toggled::False })));
         assert_eq!(reads(&tree, Item::Volume), (Some(35.0), Some(0.0), Some(100.0), Some("35%"), false));
         // the size where 150% draws on this monitor
@@ -2733,9 +2741,9 @@ mod tests {
         assert!(node(&tree, segment_id(Item::Legs, 1)).is_disabled());
         assert_eq!(toggles(&tree, Item::Rate), picked(1, 2));
         assert_eq!(toggles(&tree, Item::Colors), picked(2, 4));
-        assert_eq!(toggles(&tree, Item::Scene), picked(1, 4));
-        assert_eq!(toggles(&tree, Item::Shown), picked(0, 3));
-        assert_eq!(toggles(&tree, Item::Count), picked(2, 5));
+        assert_eq!(toggles(&tree, Item::Scene), picked(1, 5));
+        assert_eq!(toggles(&tree, Item::Shown), picked(0, 4));
+        assert_eq!(toggles(&tree, Item::Count), picked(2, 9));
         assert_eq!(toggles(&tree, Item::Legs), picked(0, 2));
         assert_eq!(node(&tree, FOOTER_ID).value(), Some("Couldn't save the settings (see the log)"));
         let (cols, rows, _) = grid_size(1920, 1080, 1.0, 1.5);
@@ -2758,10 +2766,10 @@ mod tests {
         let tank = access_tree(&access(s, SceneKind::Aquarium, Item::Done));
         assert_eq!(node(&reef, MIDDLE_ID).label(), Some("Reef options"));
         assert_eq!(node(&tank, MIDDLE_ID).label(), Some("Aquarium options"));
-        assert_eq!(toggles(&reef, Item::Shown), picked(0, 3));
-        assert_eq!(toggles(&tank, Item::Shown), picked(1, 3));
-        assert_eq!(toggles(&reef, Item::Count), picked(0, 5));
-        assert_eq!(toggles(&tank, Item::Count), picked(1, 5));
+        assert_eq!(toggles(&reef, Item::Shown), picked(0, 4));
+        assert_eq!(toggles(&tank, Item::Shown), picked(1, 4));
+        assert_eq!(toggles(&reef, Item::Count), picked(0, 9));
+        assert_eq!(toggles(&tank, Item::Count), picked(1, 9));
         // the aquarium's fish swim the whole tank, and two fish can differ in size
         assert!(!node(&reef, item_id(Item::Lowest)).is_disabled());
         assert!(node(&tank, item_id(Item::Lowest)).is_disabled());
@@ -2776,7 +2784,7 @@ mod tests {
         assert_eq!(focus(SceneKind::Reef, Item::Colors), segment_id(Item::Colors, 3));
         assert_eq!(focus(SceneKind::Reef, Item::Rate), segment_id(Item::Rate, 0));
         // Random is the default scene
-        assert_eq!(focus(SceneKind::Reef, Item::Scene), segment_id(Item::Scene, 3));
+        assert_eq!(focus(SceneKind::Reef, Item::Scene), segment_id(Item::Scene, 4));
         assert_eq!(focus(SceneKind::Aquarium, Item::Shown), segment_id(Item::Shown, 1));
         assert_eq!(focus(SceneKind::Reef, Item::Volume), item_id(Item::Volume));
         assert_eq!(focus(SceneKind::Reef, Item::Done), item_id(Item::Done));
@@ -2790,7 +2798,7 @@ mod tests {
         assert_eq!(node(&tree, WINDOW_ID).bounds(), None);
         assert_eq!(node(&tree, item_id(Item::Volume)).bounds(), at(row(Item::Volume, WIDE)));
         assert_eq!(node(&tree, item_id(Item::CrabSize)).bounds(), at(row(Item::CrabSize, WIDE)));
-        assert_eq!(node(&tree, segment_id(Item::Count, 4)).bounds(), at(segment(Item::Count, 4, 5)));
+        assert_eq!(node(&tree, segment_id(Item::Count, 4)).bounds(), at(segment(Item::Count, 4, 9)));
         // without the scene, Done moves in and the line about it goes
         let narrow = access_tree(&Access { width: NARROW, ..access(Settings::default(), SceneKind::Reef, Item::Done) });
         assert!(narrow.nodes.iter().all(|(id, _)| *id != CHARS_ID));
