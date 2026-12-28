@@ -712,8 +712,8 @@ mod tests {
         // a negative size is stored as its DWORD and comes back as it was
         assert_eq!(size_from((-40i32) as u32 as i32), -40);
         let v = SceneOptions {
-            fish_count: 9,
-            crab_count: 9,
+            fish_count: 15,
+            crab_count: 15,
             jelly_count: 0,
             fish_size: -300,
             crab_size: 999,
@@ -727,8 +727,8 @@ mod tests {
         }
         .values("");
         let get = |name: &str| v.iter().find(|(n, _)| *n == named("", name)).map(|(_, v)| *v);
-        assert_eq!(get("FishCount"), Some(5));
-        assert_eq!(get("CrabCount"), Some(5));
+        assert_eq!(get("FishCount"), Some(9));
+        assert_eq!(get("CrabCount"), Some(9));
         assert_eq!(get("JellyCount"), Some(1));
         assert_eq!(get("FishSize"), Some((-95i32) as u32));
         assert_eq!(get("CrabSize"), Some(200));
@@ -764,13 +764,13 @@ mod tests {
             store(&[
                 ("TankOutlinedLegs", 1),
                 ("TankFish", 1),
-                ("TankFishCount", 9),
+                ("TankFishCount", 15),
                 ("ForestJellyCount", 4),
                 ("ForestHidden", Scenery::Kelp as u32),
             ]),
             &d,
         );
-        assert!(!reef.outlined_legs && tank.outlined_legs && tank.fish && tank.fish_count == 5);
+        assert!(!reef.outlined_legs && tank.outlined_legs && tank.fish && tank.fish_count == 9);
         assert!(reef.fish == d.reef.fish && reef.fish_count == 1, "the tank's names leave the reef be");
         assert_eq!(forest.jelly_count, 4);
         assert!(forest.hidden.contains(Scenery::Kelp));
