@@ -1870,4 +1870,26 @@ mod tests {
         let text = s.hud_text();
         assert!(text.starts_with("tail ") && text.ends_with(&format!("chars {}   30 fps", s.char_count)), "{text}");
     }
+
+    #[test]
+    fn the_surface_and_manta_rays_stay_finite() {
+        let mut s = ReefScene::of_kind(SceneKind::Surface, 120, 40, 2.0, 7);
+        assert_eq!(s.kind, SceneKind::Surface);
+        assert!(!s.walkable());
+        s.show_fish = false;
+        s.show_crab = false;
+        s.set_show_jelly(false);
+        s.set_show_manta(true);
+        s.set_manta_count(3);
+        s.set_manta_spread(0.25);
+        s.set_oled_drift(2.5);
+        for _ in 0..90 {
+            s.advance(1.0 / 30.0);
+        }
+        s.render();
+        assert!(s.char_count > 100, "surface rendered too few chars: {}", s.char_count);
+        for m in &s.fever[..s.manta_count()] {
+            assert!(m.pos.x.is_finite() && m.pos.y.is_finite() && m.pos.z.is_finite());
+        }
+    }
 }

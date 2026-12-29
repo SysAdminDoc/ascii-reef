@@ -341,6 +341,33 @@ const ORDER: [Item; 27] = [
     Item::Done,
 ];
 
+const CHECKBOXES: [Item; 10] = [
+    Item::Music,
+    Item::WallMusic,
+    Item::GiveWay,
+    Item::Status,
+    Item::Clock,
+    Item::Battery,
+    Item::Fish,
+    Item::Crab,
+    Item::Jelly,
+    Item::Manta,
+];
+
+const SLIDERS: [Item; 8] = [
+    Item::Volume,
+    Item::OledDrift,
+    Item::Size,
+    Item::Lowest,
+    Item::FishSize,
+    Item::Spread,
+    Item::CrabSize,
+    Item::JellySize,
+];
+
+const CHOICES: [Item; 8] =
+    [Item::Rate, Item::Colors, Item::Scene, Item::Shown, Item::Count, Item::CrabCount, Item::Legs, Item::JellyCount];
+
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
 }
@@ -1451,17 +1478,7 @@ impl Ui {
         }
 
         // checkboxes
-        for item in [
-            Item::Music,
-            Item::WallMusic,
-            Item::GiveWay,
-            Item::Status,
-            Item::Clock,
-            Item::Battery,
-            Item::Fish,
-            Item::Crab,
-            Item::Jelly,
-        ] {
+        for item in CHECKBOXES {
             let on = checked(&self.s, self.shown, item).unwrap_or(false);
             let r = row(item, self.width);
             let y = mid(&r);
@@ -1518,9 +1535,7 @@ impl Ui {
         }
 
         // sliders
-        for item in
-            [Item::Volume, Item::Size, Item::Lowest, Item::FishSize, Item::Spread, Item::CrabSize, Item::JellySize]
-        {
+        for item in SLIDERS {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
             let r = row(item, self.width);
             let y = mid(&r);
@@ -1570,16 +1585,7 @@ impl Ui {
         }
 
         // choices
-        for item in [
-            Item::Rate,
-            Item::Colors,
-            Item::Scene,
-            Item::Shown,
-            Item::Count,
-            Item::CrabCount,
-            Item::Legs,
-            Item::JellyCount,
-        ] {
+        for item in CHOICES {
             let names = choice_names(item);
             let r = row(item, self.width);
             let live = self.enabled(item);
@@ -2574,6 +2580,9 @@ mod tests {
     #[test]
     fn slider_values_read_as_they_mean() {
         assert_eq!(shown(Item::Volume, 40), "40%");
+        assert_eq!(shown(Item::OledDrift, 0), "Off");
+        assert_eq!(shown(Item::OledDrift, 5), "0.5 ch");
+        assert_eq!(shown(Item::OledDrift, 100), "10.0 ch");
         assert_eq!(shown(Item::Lowest, 0), "0%");
         assert_eq!(shown(Item::FishSize, 50), "+50%");
         assert_eq!(shown(Item::CrabSize, -95), "\u{2212}95%");
@@ -2585,6 +2594,29 @@ mod tests {
         assert_eq!(snap(Item::CrabSize, -93.0), -95);
         assert_eq!(snap(Item::FishSize, 197.6), 200);
         assert_eq!(snap(Item::Lowest, 41.4), 41);
+    }
+
+    #[test]
+    fn every_control_in_order_is_drawn() {
+        let d = Settings::default();
+        let mut drawn: Vec<Item> = Vec::new();
+        for item in CHECKBOXES {
+            assert!(checked(&d, SceneKind::Reef, item).is_some(), "{item:?} is not a checkbox");
+            drawn.push(item);
+        }
+        for item in SLIDERS {
+            assert!(slider(&d, SceneKind::Reef, item, d.char_size).is_some(), "{item:?} is not a slider");
+            drawn.push(item);
+        }
+        for item in CHOICES {
+            assert!(choice(&d, SceneKind::Reef, item).1 > 0, "{item:?} is not a choice");
+            drawn.push(item);
+        }
+        drawn.push(Item::Done);
+        assert_eq!(drawn.len(), ORDER.len());
+        for item in ORDER {
+            assert_eq!(drawn.iter().filter(|&&x| x == item).count(), 1, "{item:?} drawn count");
+        }
     }
 
     fn access(s: Settings, shown: SceneKind, focus: Item) -> Access {

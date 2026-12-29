@@ -162,8 +162,11 @@ pub struct SceneOptions {
     pub hidden: ScenerySet,
 }
 
-/// How many of a kind (fish, crabs, jellyfish, manta rays) can appear.
+/// How many fish, crabs, or jellyfish can appear.
 pub const FISH_COUNTS: std::ops::RangeInclusive<u32> = 1..=9;
+
+/// How many manta rays can appear (upstream Manta.species.most = 5).
+pub const MANTA_COUNTS: std::ops::RangeInclusive<u32> = 1..=5;
 
 /// The size range for fish, crabs, and jellyfish, in percent next to the usual.
 pub const SIZES: std::ops::RangeInclusive<i32> = -95..=200;
@@ -251,6 +254,7 @@ impl SceneOptions {
     /// there are none, each read back in range.
     fn load(get: impl Fn(&str) -> Option<u32>, d: SceneOptions) -> SceneOptions {
         let clamp_count = |v: u32| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end());
+        let clamp_manta = |v: u32| v.clamp(*MANTA_COUNTS.start(), *MANTA_COUNTS.end());
         let clamp_spread = |v: u32| v.min(*SPREADS.end());
         SceneOptions {
             fish: get("Fish").map_or(d.fish, |v| v != 0),
@@ -262,7 +266,7 @@ impl SceneOptions {
             fish_count: get("FishCount").map_or(d.fish_count, clamp_count),
             crab_count: get("CrabCount").map_or(d.crab_count, clamp_count),
             jelly_count: get("JellyCount").map_or(d.jelly_count, clamp_count),
-            manta_count: get("MantaCount").map_or(d.manta_count, clamp_count),
+            manta_count: get("MantaCount").map_or(d.manta_count, clamp_manta),
             // stored as the DWORD of a signed number
             fish_size: get("FishSize").map_or(d.fish_size, |v| size_from(v as i32)),
             crab_size: get("CrabSize").map_or(d.crab_size, |v| size_from(v as i32)),
@@ -288,6 +292,7 @@ impl SceneOptions {
 
     fn values(&self, prefix: &str) -> Vec<(Vec<u16>, u32)> {
         let clamp_count = |v: u32| v.clamp(*FISH_COUNTS.start(), *FISH_COUNTS.end());
+        let clamp_manta = |v: u32| v.clamp(*MANTA_COUNTS.start(), *MANTA_COUNTS.end());
         let clamp_spread = |v: u32| v.min(*SPREADS.end());
         [
             ("Fish", self.fish as u32),
@@ -299,7 +304,7 @@ impl SceneOptions {
             ("FishCount", clamp_count(self.fish_count)),
             ("CrabCount", clamp_count(self.crab_count)),
             ("JellyCount", clamp_count(self.jelly_count)),
-            ("MantaCount", clamp_count(self.manta_count)),
+            ("MantaCount", clamp_manta(self.manta_count)),
             ("FishSize", size_from(self.fish_size) as u32),
             ("CrabSize", size_from(self.crab_size) as u32),
             ("JellySize", size_from(self.jelly_size) as u32),
@@ -715,6 +720,7 @@ mod tests {
             fish_count: 15,
             crab_count: 15,
             jelly_count: 0,
+            manta_count: 9,
             fish_size: -300,
             crab_size: 999,
             jelly_size: -200,
@@ -730,6 +736,7 @@ mod tests {
         assert_eq!(get("FishCount"), Some(9));
         assert_eq!(get("CrabCount"), Some(9));
         assert_eq!(get("JellyCount"), Some(1));
+        assert_eq!(get("MantaCount"), Some(5));
         assert_eq!(get("FishSize"), Some((-95i32) as u32));
         assert_eq!(get("CrabSize"), Some(200));
         assert_eq!(get("JellySize"), Some((-95i32) as u32));
