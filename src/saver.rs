@@ -1013,6 +1013,9 @@ impl App {
             scene.clock = if thumbnail || preview { None } else { clock.clone() };
             scene.fps = v.fps.fps;
             self.settings.apply(scene);
+            if thumbnail || preview {
+                scene.set_oled_drift(0.0);
+            }
             move_scene(scene, step, steps);
             scene.render();
             match target.rtv() {
