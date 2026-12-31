@@ -125,6 +125,10 @@ A frame of the simulation takes about 1.5 ms of CPU. At the 50% character size t
 
 `tools\music\make-music.ps1` renders it again (it needs [Swift for Windows](https://www.swift.org/install/windows/) and ffmpeg). Change the seed or the chords in the source for a different piece, then rebuild the screen saver, which carries the loop inside it.
 
+## Privacy
+
+ASCII Reef doesn't connect to the internet and sends no telemetry. There's no networking code in it, and `build.ps1` refuses a build where either `.scr` links to one of Windows' networking libraries. Crash reports are left to Windows Error Reporting and whatever it's set to on your PC. Your settings live in `HKEY_CURRENT_USER\Software\AsciiReef` and the log in `%LOCALAPPDATA%\AsciiReef`. Uninstalling removes both.
+
 ## Build
 
 You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The ARM64 build needs `rustup target add aarch64-pc-windows-msvc` and the MSVC ARM64 build tools, which the Visual Studio Installer lists under Individual components. The installer needs [Inno Setup 7](https://jrsoftware.org/isinfo.php) as well (6 still works).

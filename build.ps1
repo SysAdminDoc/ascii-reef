@@ -77,6 +77,11 @@ foreach ($t in $targets) {
     Write-Host "built $scr"
 }
 
+# ASCII Reef makes no network connections; stop a dependency that would
+# link a networking DLL into either build
+& (Join-Path $root 'tools\check-imports.ps1') -Path @(foreach ($t in $targets) { Join-Path $dist $t.File })
+if ($LASTEXITCODE -ne 0) { throw 'A release build links to a networking DLL' }
+
 if (-not $NoInstaller) {
     # Inno Setup 7 first (its 64-bit edition goes to Program Files, the
     # 32-bit one to Program Files (x86), or "Inno Setup 7 (32-bit)" when
