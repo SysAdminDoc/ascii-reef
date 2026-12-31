@@ -29,7 +29,7 @@ pub struct Settings {
     pub wallpaper_music_gives_way: bool,
     /// 0..=100, for both
     pub volume: u32,
-    /// the status line in the top left corner
+    /// the status line in the top left corner; off by default
     pub status_line: bool,
     /// the time in the top right corner; off by default
     pub clock: bool,
@@ -235,7 +235,7 @@ impl Default for Settings {
             wallpaper_music: false,
             wallpaper_music_gives_way: true,
             volume: 60,
-            status_line: true,
+            status_line: false,
             clock: false,
             frame_rate: 30,
             theme: Theme::Reef,
@@ -523,5 +523,11 @@ mod tests {
     fn pause_on_battery_is_off_by_default() {
         // nothing changes for anyone who had the wallpaper before the option
         assert!(!Settings::default().pause_on_battery);
+    }
+
+    #[test]
+    fn the_status_line_is_off_by_default() {
+        // a fresh profile gets a clean picture; a saved StatusLine still wins
+        assert!(!Settings::default().status_line);
     }
 }

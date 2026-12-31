@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The status line is off by default now, so a fresh install shows only the reef. Turn on **Show the status line** in Settings to get the readout back. If you've saved your settings before, you keep whatever you had. This follows ASCII Reef 1.6.0 for macOS by a0s.
+
 ## v1.2.0 - 2026-12-06
 
 - Screen readers can use the Settings window now. Narrator and others read each option's name and its setting (a slider's value as the window shows it, or which choice is picked), and they can change any of them. Moving with Tab and the arrow keys reads out each option you land on and every change you make, and grayed-out options say so. If the settings can't be saved, the message under the options is read out too. This uses [AccessKit](https://github.com/AccessKit/accesskit).
