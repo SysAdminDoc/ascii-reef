@@ -63,8 +63,12 @@ function Get-ImportedDll([string]$file) {
     }
 }
 
+# `-File` hands a list as one comma-joined string, and .NET reads relative
+# paths against its own working folder rather than PowerShell's
+$files = @($Path | ForEach-Object { $_ -split ',' } | Where-Object { $_ } |
+    ForEach-Object { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_.Trim()) })
 $failed = $false
-foreach ($file in $Path) {
+foreach ($file in $files) {
     $dlls = @(Get-ImportedDll $file | ForEach-Object { $_.ToLowerInvariant() })
     $network = @($dlls | Where-Object { $banned -contains $_ })
     if ($network) {
