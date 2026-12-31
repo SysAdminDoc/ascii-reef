@@ -22,6 +22,8 @@ Nothing in it is a video. The fish, the crab and the anemone are simulated every
 
 Download `AsciiReef-Setup-1.2.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
 
+Smart App Control is stricter. When it's on, Windows may block the unsigned installer outright, with no **Run anyway** to click. To see whether it's on, open **Windows Security → App & browser control → Smart App Control settings**. Then you can wait for a signed release, or turn Smart App Control off. Turning it off lowers the protection for the whole PC, so if you count on it, wait.
+
 You can skip the installer, too. Download `AsciiReef.scr` from the same release (`AsciiReef-arm64.scr` on a Snapdragon or other ARM PC), right-click it and choose **Install**.
 
 It needs 64-bit Windows 10 or 11 on an Intel, AMD or ARM processor. The installer picks the native build for your PC. To remove it, uninstall **ASCII Reef** in **Settings → Apps → Installed apps**. If it was your screen saver, Windows goes back to having none. A running wallpaper closes, and it won't start with Windows anymore.
@@ -146,6 +148,8 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub, and builds once more with the oldest Rust it supports (`rust-version` in `Cargo.toml`, 1.87 now). The parity check needs Swift, so it only runs locally.
 
 ## If something goes wrong
+
+If the installer won't start and Windows offers no **Run anyway**, Smart App Control is probably on. [Install](#install) says how to check and what you can do.
 
 ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the environment variable `ASCIIREEF_DEBUG=1` and it logs a lot more. `ASCIIREEF_WARP=1` draws with Windows' software renderer instead of the graphics card, which helps tell a driver problem from a bug. The music needs Media Foundation, so Windows N editions without the Media Feature Pack run without sound.
 
