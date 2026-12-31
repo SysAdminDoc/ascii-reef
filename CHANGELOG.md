@@ -4,6 +4,7 @@
 
 - The status line is off by default now, so a fresh install shows only the reef. Turn on **Show the status line** in Settings to get the readout back. If you've saved your settings before, you keep whatever you had. This follows ASCII Reef 1.6.0 for macOS by a0s.
 - The live wallpaper holds a still picture while you're connected to the PC over Remote Desktop, the clock included, so the connection doesn't have to carry a moving desktop. It starts drawing again when you're back at the PC itself.
+- On Windows 11 24H2 and later, the live wallpaper keeps its windows when Explorer replaces the window that holds the desktop picture, which a slideshow can do with each new picture. It used to take all of them down and set itself up again, and now it only moves the new window back behind the reef.
 
 ## v1.2.0 - 2026-12-06
 

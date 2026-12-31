@@ -283,15 +283,42 @@ impl Desktop {
         self.parent
     }
 
-    /// Whether the windows found are still Explorer's desktop.
+    /// Whether the windows found are still Explorer's desktop. The raised
+    /// layout's WorkerW doesn't count: the reef's windows are Progman's
+    /// children, and `follow_wallpaper` finds a new WorkerW.
     pub fn alive(&self) -> bool {
         let progman = unsafe { FindWindowW(w!("Progman"), PCWSTR::null()) }.unwrap_or_default();
         progman == self.progman
             && alive(self.parent)
             && match self.layout {
-                Layout::Raised => alive(self.icons) && (self.wallpaper.is_invalid() || alive(self.wallpaper)),
+                Layout::Raised => alive(self.icons),
                 Layout::Classic => true,
             }
+    }
+
+    /// Raised layout: when Explorer replaces the wallpaper's WorkerW (a
+    /// slideshow does at each picture), take the new one so `keep_order` can
+    /// put it under the reef, without remaking the reef's windows.
+    pub fn follow_wallpaper(&mut self) {
+        if self.layout != Layout::Raised || alive(self.wallpaper) {
+            return;
+        }
+        let had = !self.wallpaper.is_invalid();
+        if had {
+            // as `find` does, in case Explorer is waiting to be asked
+            unsafe {
+                SendMessageTimeoutW(self.progman, SPAWN_WORKERW, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, None);
+            }
+        }
+        let now = child(Some(self.progman), None, w!("WorkerW")).unwrap_or_default();
+        if had || !now.is_invalid() {
+            log::info(if now.is_invalid() {
+                "the wallpaper's WorkerW is gone; keeping the reef's windows"
+            } else {
+                "the wallpaper has a new WorkerW; keeping the reef's windows"
+            });
+        }
+        self.wallpaper = now;
     }
 
     /// Layered windows for the raised layout.

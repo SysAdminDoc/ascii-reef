@@ -855,6 +855,11 @@ impl App {
             self.others = None;
         }
         let due = wallpaper::take_check_now() | (now >= wall.next_check) | flipped;
+        if due {
+            if let Some(d) = wall.desktop.as_mut() {
+                d.follow_wallpaper();
+            }
+        }
         let gone = due && !(wall.desktop.is_some_and(|d| d.alive()) && self.views.iter().all(|v| window_alive(v.hwnd)));
         let retry = due && !gone && wall.retry.due(now);
         let told = FLAGS.with(|f| f.lost.replace(false) | f.display_changed.replace(false));
