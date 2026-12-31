@@ -75,7 +75,7 @@ Every two minutes the whole picture, status line and clock included, moves one c
 
 ## Live wallpaper
 
-The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. A monitor stops drawing while a maximized or full-screen window is on it, or while windows hide at least 95% of it between them (two snapped side by side, say). It starts again once you can see it. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped).
+The reef can also sit on your desktop, behind the icons, with a fish on every monitor. Open **ASCII Reef wallpaper** from the Start menu or run `AsciiReef.exe /wallpaper`. A monitor stops drawing while a maximized or full-screen window is on it, or while windows hide at least 95% of it between them (two snapped side by side, say). It starts again once you can see it. The whole wallpaper rests while the PC is locked, and also while your session is in the background (you switched to another account, or a Remote Desktop connection dropped). While you're connected to the PC over Remote Desktop, it holds a still picture, clock included, so the connection doesn't have to carry a moving desktop. It starts again when you're back at the PC itself.
 
 The wallpaper is quiet until you turn on **Play music on the wallpaper** in Settings or **Music** in its tray menu. Then the screen saver's music plays at the same volume and keeps going behind your windows, maximized ones included. It fades out when a game or a video goes full screen, and stays off while the wallpaper is paused or the displays are asleep.
 

@@ -92,6 +92,8 @@ struct Tray {
     locked: Cell<bool>,
     /// the session's screen went to another PC (Remote Desktop) or nowhere
     disconnected: Cell<bool>,
+    /// the session's screen is a Remote Desktop client's
+    remote: Cell<bool>,
     /// look at the desktop at once instead of at the next check
     check_now: Cell<bool>,
     /// the icon is in the taskbar
@@ -106,6 +108,7 @@ thread_local! {
             paused: Cell::new(false),
             locked: Cell::new(false),
             disconnected: Cell::new(false),
+            remote: Cell::new(false),
             check_now: Cell::new(false),
             shown: Cell::new(false),
             icon: Cell::new(HICON(std::ptr::null_mut())),
@@ -122,6 +125,12 @@ pub fn paused() -> bool {
 /// The desktop is on screen: the session isn't locked or in the background.
 pub fn on_screen() -> bool {
     TRAY.with(|t| !t.locked.get() && !t.disconnected.get())
+}
+
+/// A Remote Desktop client has the session's screen, so every frame drawn
+/// has to be sent to it.
+pub fn remote() -> bool {
+    TRAY.with(|t| t.remote.get())
 }
 
 /// Explorer may have come back (the taskbar was made again): look at once.
@@ -882,7 +891,10 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WTS_SESSION_LOCK => TRAY.with(|t| t.locked.set(true)),
                 WTS_SESSION_UNLOCK => TRAY.with(|t| t.locked.set(false)),
                 WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => TRAY.with(|t| t.disconnected.set(true)),
-                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => TRAY.with(|t| t.disconnected.set(false)),
+                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => TRAY.with(|t| {
+                    t.disconnected.set(false);
+                    t.remote.set(event == WTS_REMOTE_CONNECT);
+                }),
                 _ => return LRESULT(0),
             }
             log::info(format!("session change {event}"));
@@ -1053,12 +1065,16 @@ impl Wallpaper {
             log::info("no taskbar yet; the tray icon comes when Explorer starts");
         }
         let (locked, disconnected) = session_state();
-        if locked || disconnected {
-            log::info(format!("started with the session locked {locked}, disconnected {disconnected}"));
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        if locked || disconnected || remote {
+            log::info(format!(
+                "started with the session locked {locked}, disconnected {disconnected}, remote {remote}"
+            ));
         }
         TRAY.with(|t| {
             t.locked.set(locked);
             t.disconnected.set(disconnected);
+            t.remote.set(remote);
         });
         let now = Instant::now();
         Ok(Wallpaper {

@@ -115,11 +115,14 @@ fn music_rest(
 }
 
 /// Why the wallpaper has nothing to draw, or None: no desktop, paused,
-/// locked, the displays off, saving power (`power`) with Pause on battery on,
-/// or every monitor covered. Saving power alone only lowers the frame rate.
+/// locked, a Remote Desktop client watching (`remote`, which would be sent
+/// every frame), the displays off, saving power (`power`) with Pause on
+/// battery on, or every monitor covered. Saving power alone only lowers the
+/// frame rate.
 fn wallpaper_rest(
     no_desktop: bool,
     paused: bool,
+    remote: bool,
     display_off: bool,
     pause_on_battery: bool,
     power: Option<&'static str>,
@@ -129,6 +132,8 @@ fn wallpaper_rest(
         "no desktop"
     } else if paused {
         "paused, or the session is locked or in the background"
+    } else if remote {
+        "connected over Remote Desktop"
     } else if display_off {
         "the displays are off"
     } else if let Some(p) = power.filter(|_| pause_on_battery) {
@@ -813,6 +818,7 @@ impl App {
         wallpaper_rest(
             self.views.is_empty(),
             wallpaper::paused(),
+            wallpaper::remote(),
             FLAGS.with(|f| f.display_off.get()),
             self.settings.pause_on_battery,
             power,
@@ -1338,9 +1344,15 @@ pub fn run(mode: Mode) -> i32 {
                     app.views.iter_mut().for_each(|v| v.fps.clear());
                 }
                 // the picture holds still while paused, but a monitor that
-                // hasn't drawn it yet does, and a clock on it keeps time
+                // hasn't drawn it yet does, and a clock on it keeps time;
+                // over Remote Desktop the clock holds still too
                 let clock = app.clock_text();
-                if wallpaper::on_screen() && !FLAGS.with(|f| f.display_off.get()) && still_due(&app.views, &clock) {
+                let due = if wallpaper::remote() {
+                    app.views.iter().any(|v| !v.covered && v.clock_shown.is_none())
+                } else {
+                    still_due(&app.views, &clock)
+                };
+                if wallpaper::on_screen() && !FLAGS.with(|f| f.display_off.get()) && due {
                     if !app.frame(0.0, 0) && !app.recover() {
                         code = 1;
                         break 'run;
@@ -1528,32 +1540,57 @@ mod tests {
     fn the_wallpaper_pauses_on_battery_only_when_asked() {
         let battery = Some("on battery");
         // off (the default): saving power only lowers the frame rate
-        assert_eq!(wallpaper_rest(false, false, false, false, battery, false), None);
+        assert_eq!(wallpaper_rest(false, false, false, false, false, battery, false), None);
         // on: it rests while saving power, saying why
         assert_eq!(
-            wallpaper_rest(false, false, false, true, battery, false).as_deref(),
+            wallpaper_rest(false, false, false, false, true, battery, false).as_deref(),
             Some("Pause on battery, on battery")
         );
         assert_eq!(
-            wallpaper_rest(false, false, false, true, Some("Energy Saver is on"), false).as_deref(),
+            wallpaper_rest(false, false, false, false, true, Some("Energy Saver is on"), false).as_deref(),
             Some("Pause on battery, Energy Saver is on")
         );
         // and draws again on AC
-        assert_eq!(wallpaper_rest(false, false, false, true, None, false), None);
+        assert_eq!(wallpaper_rest(false, false, false, false, true, None, false), None);
         // the reasons before it still come first
-        assert_eq!(wallpaper_rest(true, false, false, true, battery, false).as_deref(), Some("no desktop"));
-        assert!(wallpaper_rest(false, true, false, true, battery, false).is_some_and(|w| w.starts_with("paused")));
-        assert_eq!(wallpaper_rest(false, false, true, true, battery, false).as_deref(), Some("the displays are off"));
-        assert_eq!(wallpaper_rest(false, false, false, false, None, true).as_deref(), Some("every monitor is covered"));
+        assert_eq!(wallpaper_rest(true, false, false, false, true, battery, false).as_deref(), Some("no desktop"));
+        assert!(
+            wallpaper_rest(false, true, false, false, true, battery, false).is_some_and(|w| w.starts_with("paused"))
+        );
+        assert_eq!(
+            wallpaper_rest(false, false, false, true, true, battery, false).as_deref(),
+            Some("the displays are off")
+        );
+        assert_eq!(
+            wallpaper_rest(false, false, false, false, false, None, true).as_deref(),
+            Some("every monitor is covered")
+        );
         // and it comes before covered monitors, so unplugging names the battery
         assert_eq!(
-            wallpaper_rest(false, false, false, true, battery, true).as_deref(),
+            wallpaper_rest(false, false, false, false, true, battery, true).as_deref(),
             Some("Pause on battery, on battery")
         );
         assert_eq!(
-            wallpaper_rest(false, false, false, false, battery, true).as_deref(),
+            wallpaper_rest(false, false, false, false, false, battery, true).as_deref(),
             Some("every monitor is covered")
         );
+    }
+
+    #[test]
+    fn the_wallpaper_rests_over_remote_desktop() {
+        assert_eq!(
+            wallpaper_rest(false, false, true, false, false, None, false).as_deref(),
+            Some("connected over Remote Desktop")
+        );
+        // it names the session before the battery or covered monitors
+        assert_eq!(
+            wallpaper_rest(false, false, true, false, true, Some("on battery"), true).as_deref(),
+            Some("connected over Remote Desktop")
+        );
+        // pausing still says it's paused
+        assert!(wallpaper_rest(false, true, true, false, false, None, false).is_some_and(|w| w.starts_with("paused")));
+        // and back at the console it draws again
+        assert_eq!(wallpaper_rest(false, false, false, false, false, None, false), None);
     }
 
     #[test]
