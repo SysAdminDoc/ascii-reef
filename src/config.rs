@@ -3287,7 +3287,8 @@ mod tests {
         assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Piece(Scenery::Fans));
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Shown, 1), Item::Tilt);
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Fish, 1), Item::Jelly);
-        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::Loops);
+        // three manta rays, so the somersault spread is the last row
+        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::LoopsSpread);
         assert_eq!(next_focus(&d, Reef, Item::Done, 1), Item::Music);
         // the aquarium's own options: no fish there by default, and the
         // lowest level is passed over once there are
