@@ -1,6 +1,6 @@
 <p align="center">
   <img src="docs/demo.gif" width="720"
-       alt="A clownfish drawn in text characters swims over its anemone and turns to face the screen, while a crab sits on the sand at the lower left">
+       alt="A clownfish drawn in text characters swims over its anemone and turns to face the screen, under a drifting jellyfish, while a crab sits on the sand at the lower left">
 </p>
 
 # ASCII Reef
@@ -15,7 +15,7 @@ A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS scr
 Nothing in it is a video. The fish, the crab and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish, or they can share one reef across all of them.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="820" alt="The fish facing out from among the anemone's arms, with the crab on the sand at the lower right and red sea fans at both edges">
+  <img src="docs/screenshot.png" width="820" alt="The clownfish facing out from among the anemone's arms, a jellyfish just above it, light slanting down at the upper right and red sea fans at both edges">
 </p>
 
 ## Install
@@ -73,7 +73,7 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
 **Scenery** comes last. Uncheck a piece to leave it out. The reef has the anemone and its mound, plus red sea fans. The aquarium has stones, sea grass and a clam. In the forest you can hide the kelp.
 
 <p align="center">
-  <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 60 percent, the status line on, the time off, 30 fps, Reef colors, character size 100 percent and the Random scene. In the middle, the options for the reef: one fish at 0 percent lowest and usual size, size spread grayed out, the crab shown with Strokes legs. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
+  <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 0 percent, the status line, the time and pausing on battery off, OLED drift off, 30 fps, Reef colors, character size 100 percent, the Random scene and one reef across all monitors off. In the middle, a scrolling list of the reef's options: one fish at 0 percent lowest and usual size with both spreads grayed out, one crab with Strokes legs at usual size, and one jellyfish. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
 </p>
 
 The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It keeps moving while you drag the window around. It stops drawing while the window is minimized or sits on another virtual desktop, and while other windows cover nearly all of it. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
@@ -95,6 +95,8 @@ The wallpaper is quiet until you turn on **Play music on the wallpaper** in Sett
 It also makes way for other sound. When another app starts playing something on your default speakers or on the device Windows uses for calls (often a headset), like a video in your browser or a call, the music fades out within a second or two and comes back about three seconds after that app goes quiet. Once the music is playing, a sound shorter than half a second (most chat pings) doesn't stop it. If the sound keeps starting again as soon as the music is back, the music waits longer each time, up to half a minute. Apps that keep a stream open on silence don't count, and neither do Windows' notification sounds or ASCII Reef itself. Mixer apps that play everything back out of your headset or speakers, the music included, are left out too: Voicemeeter, SteelSeries Sonar and Elgato Wave Link. Untick **Quiet while other apps play sound** in Settings to keep the music going over them.
 
 On battery the wallpaper draws 15 frames per second, like the screen saver. Turn on **Pause the wallpaper on battery** in Settings, or **Pause on battery** in its tray menu, and it holds a still picture instead until you plug the PC back in. It does the same while Energy Saver is on.
+
+On a desktop with an Intel Core Ultra 9 285 and a GeForce RTX 4070 SUPER, the 1.3.0 wallpaper took about 24% of one processor core at 30 fps and about 48% at 60 fps, drawing Random scenes on three monitors (one 3440x1440 and two 1920x1080). Paused, it took 0.05%. Memory held at 55 MB of working set and 63 MB of private bytes. That was measured on January 1, 2027. To check your own PC, add the **CPU time** column on Task Manager's **Details** tab and see how much `AsciiReef.exe` adds in a minute.
 
 Right-click its tray icon for these:
 
