@@ -43,7 +43,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Show the status line.** Off by default. The top left corner shows how many characters are on screen and the frame rate you're getting, for example `chars 3995   30 fps`.
 - **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). AM and PM marks in another script, such as Korean or Chinese, show as AM and PM. It keeps time on a paused wallpaper too. Like the status line, it's left out of the preview box and of windows too small for it.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
-- **OLED drift.** Off by default. Set it anywhere from 0.5 to 10 characters and the view glides slowly back and forth over the scene by up to that much either way, so the bright parts of the picture keep moving on an OLED screen. It comes on top of the one-character shift every two minutes described below.
+- **OLED drift.** Off by default. Set it anywhere from 0.5 to 10 characters and the view glides slowly back and forth over the scene by up to that much either way, so the bright parts of the picture keep moving on an OLED screen. It comes on top of the one-character shift every two minutes described below. On an OLED screen, also let Windows turn the screen off after a while in its power settings. ASCII Reef never keeps the screen on, and many OLED panels run their pixel refresh while they're off.
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
@@ -176,6 +176,10 @@ Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub, 
 ## If something goes wrong
 
 If the installer won't start and Windows offers no **Run anyway**, Smart App Control is probably on. [Install](#install) says how to check and what you can do.
+
+If Microsoft Defender removes or blocks the download, compare it with `SHA256SUMS` on the release page first (`Get-FileHash .\AsciiReef-Setup-*.exe` in PowerShell prints the hash). When they match, you have the file from the release, and you can report it as a false positive on [Microsoft's file submission page](https://www.microsoft.com/en-us/wdsi/filesubmission).
+
+If the saver never starts on its own on a work PC, a policy may turn screen savers on without setting how long to wait. Windows then has no timeout and [never starts any screen saver](https://learn.microsoft.com/en-us/troubleshoot/windows-client/group-policy/group-policy-screensaver-setting-not-work). Whoever manages the PC can set the **Screen saver timeout** policy (User Configuration, Administrative Templates, Control Panel, Personalization) or a `ScreenSaveTimeOut` text value in seconds, such as `600`, under `HKEY_CURRENT_USER\Control Panel\Desktop`.
 
 ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the environment variable `ASCIIREEF_DEBUG=1` and it logs a lot more. `ASCIIREEF_WARP=1` draws with Windows' software renderer instead of the graphics card, which helps tell a driver problem from a bug. The music needs Media Foundation, so Windows N editions without the Media Feature Pack run without sound.
 
