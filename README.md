@@ -5,7 +5,7 @@
 
 # ASCII Reef
 
-![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-orange)
+![Version 1.3.0](https://img.shields.io/badge/version-1.3.0-orange)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
@@ -20,7 +20,7 @@ Nothing in it is a video. The fish, the crab and the anemone are simulated every
 
 ## Install
 
-Download `AsciiReef-Setup-1.2.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
+Download `AsciiReef-Setup-1.3.0.exe` from the [latest release](https://github.com/SysAdminDoc/ascii-reef/releases/latest) and run it. It copies `AsciiReef.scr` into `C:\Windows\System32`, where Windows looks for screen savers, and opens Screen Saver Settings with ASCII Reef already picked. It also puts `AsciiReef.exe` in `C:\Program Files\ASCII Reef` for the [live wallpaper](#live-wallpaper), with an **ASCII Reef wallpaper** shortcut in the Start menu. The installer isn't signed, so SmartScreen may stop it the first time. Click **More info**, then **Run anyway**.
 
 Smart App Control is stricter. When it's on, Windows may block the unsigned installer outright, with no **Run anyway** to click. To see whether it's on, open **Windows Security → App & browser control → Smart App Control settings**. Then you can wait for a signed release, or turn Smart App Control off. Turning it off lowers the protection for the whole PC, so if you count on it, wait.
 
@@ -154,7 +154,7 @@ You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.
 .\build.ps1
 ```
 
-That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.2.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr` files.
+That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.3.0.exe` in `dist`. Add `-NoInstaller` to stop after the `.scr` files.
 
 | Command | Result |
 | --- | --- |
