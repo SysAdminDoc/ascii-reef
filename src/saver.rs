@@ -50,7 +50,7 @@ use crate::clock::TimeFormat;
 use crate::log;
 use crate::music::Music;
 use crate::othersound::OtherSound;
-use crate::settings::{Settings, MOST_GAP};
+use crate::settings::{SceneChoice, Settings, MOST_GAP, MOST_SCENE_EVERY};
 use crate::wallpaper::{self, Desktop, Retry, Wallpaper};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -502,6 +502,24 @@ fn toss_for(coins: &mut Vec<(RECT, SceneKind)>, r: RECT, salt: u64) -> SceneKind
     let kind = any_scene(salt);
     coins.push((r, kind));
     kind
+}
+
+/// Another scene than `was` for the monitor at `r`, kept in its coin so
+/// views made again for it keep the new one.
+fn retoss(coins: &mut Vec<(RECT, SceneKind)>, r: RECT, was: SceneKind, salt: u64) -> SceneKind {
+    let others: Vec<SceneKind> = SceneKind::ALL.into_iter().filter(|k| *k != was).collect();
+    let kind = others[(random_u64(salt ^ 0x5CE7) % others.len() as u64) as usize];
+    match coins.iter_mut().find(|(at, _)| *at == r) {
+        Some(coin) => coin.1 = kind,
+        None => coins.push((r, kind)),
+    }
+    kind
+}
+
+/// Whether a scene `time` seconds old has been on screen for `every`
+/// minutes (0 never).
+fn rotation_due(every: u32, time: f32) -> bool {
+    every > 0 && time > every as f32 * 60.0
 }
 
 pub(crate) fn random_seed(salt: u64) -> u64 {
@@ -1033,6 +1051,7 @@ impl App {
             return self.frame_span(step, steps, shift, clock);
         }
         self.span = None;
+        let rotation = self.rotation();
         let mut drew = false;
         for v in &mut self.views {
             if v.covered {
@@ -1061,6 +1080,15 @@ impl App {
                     return false;
                 }
             };
+            // a long-running Random wallpaper draws another scene now and then
+            if let (Some(every), Some(s)) = (rotation, &v.scene) {
+                if rotation_due(every, s.time) {
+                    self.seeds += 1;
+                    let was = v.drawn;
+                    v.drawn = retoss(&mut self.coins, v.screen, was, self.seeds);
+                    log::info(format!("{every} minutes of {was:?}, so {:?} next", v.drawn));
+                }
+            }
             let kind = self.settings.scene.kind(v.drawn);
             let stale = match &v.scene {
                 None => true,
@@ -1136,6 +1164,13 @@ impl App {
         true
     }
 
+    /// Minutes between scenes on a Random wallpaper, when it draws new ones.
+    fn rotation(&self) -> Option<u32> {
+        let every = self.settings.scene_every.min(MOST_SCENE_EVERY);
+        (matches!(self.mode, Mode::Wallpaper) && self.settings.scene == SceneChoice::Random && every > 0)
+            .then_some(every)
+    }
+
     /// Whether one reef spans every monitor: Settings ask for it, and the
     /// screen saver or the wallpaper has more than one monitor.
     fn spans(&self) -> bool {
@@ -1161,6 +1196,14 @@ impl App {
         let cw = cell_width(mw, mh, scale, (self.settings.char_size as f64 / 100.0).clamp(0.5, 2.0));
         let (reef, cols, rows) = span_grid(&screens, cw);
         // one scene for them all, so Random picks one for them all
+        if let Some(every) = self.rotation() {
+            if self.span.as_ref().is_some_and(|s| rotation_due(every, s.time)) {
+                self.seeds += 1;
+                let (was, at) = (self.views[0].drawn, self.views[0].screen);
+                self.views[0].drawn = retoss(&mut self.coins, at, was, self.seeds);
+                log::info(format!("{every} minutes of {was:?}, so {:?} next", self.views[0].drawn));
+            }
+        }
         let kind = self.settings.scene.kind(self.views[0].drawn);
         let hidden = self.settings.options(kind).hidden;
         let stale = self.span.as_ref().is_none_or(|s| {
@@ -1733,6 +1776,29 @@ mod tests {
                 && runs.contains(&SceneKind::Forest)
                 && runs.contains(&SceneKind::Surface)
         );
+    }
+
+    #[test]
+    fn a_random_wallpaper_draws_another_scene_and_keeps_it() {
+        let a = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let b = RECT { left: 1920, right: 3840, ..a };
+        // off, or not yet an hour on screen, draws nothing new
+        assert!(!rotation_due(0, 1e9));
+        assert!(!rotation_due(60, 3599.0));
+        assert!(rotation_due(60, 3601.0));
+        let mut seen = Vec::new();
+        for salt in 0..60 {
+            let mut coins = vec![(b, SceneKind::Forest)];
+            let was = toss_for(&mut coins, a, salt);
+            let next = retoss(&mut coins, a, was, salt);
+            assert_ne!(next, was);
+            // a view made again for the monitor keeps the new one, and the other
+            // monitor keeps its own
+            assert_eq!(toss_for(&mut coins, a, salt + 1), next);
+            assert_eq!(coins, vec![(b, SceneKind::Forest), (a, next)]);
+            seen.push(next);
+        }
+        assert!(SceneKind::ALL.iter().all(|k| seen.contains(k)));
     }
 
     #[test]

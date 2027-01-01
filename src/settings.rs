@@ -51,6 +51,9 @@ pub struct Settings {
     /// pixels of reef left unseen at each seam between spanned monitors, for
     /// their bezels; 0 by default, set in the registry
     pub span_gap: u32,
+    /// minutes on screen before a Random wallpaper's monitor draws another
+    /// scene; 0 never (the default), set in the registry
+    pub scene_every: u32,
     /// what's in the water in each scene
     pub reef: SceneOptions,
     pub tank: SceneOptions,
@@ -457,6 +460,10 @@ fn named(prefix: &str, name: &str) -> Vec<u16> {
 /// The widest bezel gap, in pixels.
 pub const MOST_GAP: u32 = 400;
 
+/// The longest wait before a Random wallpaper draws another scene, in
+/// minutes: six hours, when every scene starts over anyway.
+pub const MOST_SCENE_EVERY: u32 = 360;
+
 /// The character size range, in percent.
 pub const CHAR_SIZES: std::ops::RangeInclusive<u32> = 50..=200;
 
@@ -495,6 +502,7 @@ impl Default for Settings {
             scene: SceneChoice::Random,
             span: false,
             span_gap: 0,
+            scene_every: 0,
             reef: SceneOptions::REEF,
             tank: SceneOptions::TANK,
             forest: SceneOptions::FOREST,
@@ -556,6 +564,7 @@ impl Settings {
             scene: read_dword(w!("Scene")).map_or(d.scene, SceneChoice::from_index),
             span: read_dword(w!("Span")).map_or(d.span, |v| v != 0),
             span_gap: read_dword(w!("SpanGap")).map_or(d.span_gap, |v| v.min(MOST_GAP)),
+            scene_every: read_dword(w!("SceneEvery")).map_or(d.scene_every, |v| v.min(MOST_SCENE_EVERY)),
             reef,
             tank,
             forest,
@@ -650,6 +659,7 @@ impl Settings {
             (w!("Scene"), self.scene.index()),
             (w!("Span"), self.span as u32),
             (w!("SpanGap"), self.span_gap.min(MOST_GAP)),
+            (w!("SceneEvery"), self.scene_every.min(MOST_SCENE_EVERY)),
         ];
         let scene = self.scene_values();
         let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
