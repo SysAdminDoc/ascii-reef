@@ -6,12 +6,12 @@
 //!               [--theme reef|green|amber|white] [--char-size 50..200] [--shift]
 //!               [--lowest 0..1] [--no-fish] [--no-crab] [--no-jelly]
 //!               [--outlined | --strokes] [--still]
-//!               [--fish 1..5] [--fish-size -0.95..2] [--spread 0..0.5]
-//!               [--crabs 1..5] [--crab-size -0.95..2] [--crab-spread 0..0.5]
-//!               [--jellies 1..5] [--jelly-size -0.95..2] [--jelly-spread 0..0.5]
+//!               [--fish 1..9] [--fish-size -0.95..2] [--spread 0..0.5]
+//!               [--crabs 1..9] [--crab-size -0.95..2] [--crab-spread 0..0.5]
+//!               [--jellies 1..9] [--jelly-size -0.95..2] [--jelly-spread 0..0.5]
 //!               [--tentacles -0.9..3] [--arms -0.9..2] [--weight -0.8..1]
 //!               [--hide anemone,fans,stones,grass,clam,kelp]
-//!               [--scene reef|aquarium|forest]
+//!               [--mantas 1..9] [--scene reef|aquarium|forest|surface]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 //!
 //! The sizes are next to the scene's own, as in the saver's options: 0 is as
