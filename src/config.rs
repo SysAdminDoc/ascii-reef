@@ -558,8 +558,10 @@ impl Rows {
                 rect(16.0, top, W - 16.0, top + ROW_H)
             } else {
                 let top = view.top + (i - LEFT.len() - 1) as f32 * ROW_H - self.offset;
-                // Leave a strip for the column's bar beside the window's.
-                rect(view.left + 16.0, top, view.right - 26.0, top + ROW_H)
+                // Leave a strip for the column's bar beside the window's,
+                // where the column has one.
+                let bar = if self.width < NARROW { 0.0 } else { 10.0 };
+                rect(view.left + 16.0, top, view.right - 16.0 - bar, top + ROW_H)
             };
             (item, r)
         })
@@ -777,10 +779,13 @@ fn layout(area: (i32, i32), frame: (i32, i32), dpi: u32, text: f32) -> (f32, f32
     }
 }
 
-/// A slider's track in the column at `x0`: the middle column's ends 10
-/// sooner, as its rows do, to leave its value room before the scroll bar.
-fn track(item: Item, x0: f32) -> (f32, f32) {
-    (x0 + TRACK_L, x0 + TRACK_R - if item.middle() { 10.0 } else { 0.0 })
+/// A slider's track in a window `width` wide: beside the shared options,
+/// the scene column's ends 10 sooner, as its rows do, to leave its value
+/// room before that column's scroll bar.
+fn track(item: Item, width: f32) -> (f32, f32) {
+    let x0 = column(item, width);
+    let bar = item.middle() && width >= NARROW;
+    (x0 + TRACK_L, x0 + TRACK_R - if bar { 10.0 } else { 0.0 })
 }
 
 /// Where the scene row's segments start: right after its short label, since
@@ -2005,7 +2010,7 @@ impl Ui {
     /// nearest to it.
     fn slider_at(&mut self, item: Item, x: f32) {
         if let Some((_, lo, hi)) = self.slider(item) {
-            let (left, right) = track(item, column(item, self.width));
+            let (left, right) = track(item, self.width);
             let k = ((x - left) / (right - left)).clamp(0.0, 1.0);
             let v = lo as f32 + k * (hi - lo) as f32;
             if item == Item::Size {
@@ -2354,7 +2359,7 @@ impl Ui {
         let draw_slider = |item: Item, r: D2D_RECT_F, (v, lo, hi): (i32, i32, i32)| {
             let y = mid(&r);
             let x0 = column(item, self.width);
-            let (left, right) = track(item, x0);
+            let (left, right) = track(item, self.width);
             let on = self.enabled(item);
             let at = |v: i32| left + (v - lo) as f32 / (hi - lo) as f32 * (right - left);
             let x = at(v);
@@ -2743,7 +2748,7 @@ impl Ui {
                     unsafe { SetCapture(self.hwnd) };
                     // on the track or its knob; a click on the label or the
                     // value only focuses the row
-                    let (left, right) = track(item, column(item, self.width));
+                    let (left, right) = track(item, self.width);
                     if self.slider(item).is_some() && (left - 12.0..=right + 12.0).contains(&x) {
                         self.dragging = Some(item);
                         self.slider_at(item, x);
@@ -3684,6 +3689,8 @@ mod tests {
             assert_eq!(top, rows.viewport().bottom);
         }
         assert_eq!(row(Item::Shown, ONE).top, row(Item::Span, ONE).bottom);
+        assert_eq!(row(Item::FishSize, ONE).right, row(Item::Volume, ONE).right);
+        assert_eq!(track(Item::FishSize, ONE), track(Item::Volume, ONE));
         assert_eq!(row(Item::Fish, ONE).top, row(Item::Shown, ONE).bottom);
     }
 
