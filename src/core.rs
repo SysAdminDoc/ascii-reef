@@ -310,6 +310,22 @@ impl Camera {
         let k = self.focal / z;
         v3(self.cx + dot(d, self.right) * k * self.aspect, self.cy - dot(d, self.up) * k, z)
     }
+
+    /// How many cells across and down from where this eye shows what is at depth `d`,
+    /// `first` saw it.
+    #[inline(always)]
+    pub fn shift(&self, depth: f32, first: &Camera) -> (f32, f32) {
+        let moved = self.pos - first.pos;
+        (
+            first.cx - self.cx + dot(moved, self.right) * self.focal * self.aspect / depth,
+            first.cy - self.cy - dot(moved, self.up) * self.focal / depth,
+        )
+    }
+
+    #[inline(always)]
+    pub fn laid_shift(c: usize, r: usize, shift: (f32, f32)) -> (i64, i64) {
+        ((c as f32 + 0.5 + shift.0).floor() as i64, (r as f32 + 0.5 + shift.1).floor() as i64)
+    }
 }
 
 thread_local! {
@@ -317,11 +333,24 @@ thread_local! {
     /// this in a global the scene sets before it moves or draws anything;
     /// here each thread has its own, so scenes on two threads can't mix.
     static HAZE_FROM: std::cell::Cell<f32> = const { std::cell::Cell::new(4.7) };
+    /// Direction toward the light source (under the surface the sun can move).
+    static LIGHT_DIR: std::cell::Cell<V3> = const { std::cell::Cell::new(v3(-0.296_631_7, 0.889_895_1, 0.346_070_3)) };
 }
 
 /// Set by the scene that is about to move or be drawn (see `fog`).
 pub fn set_haze_from(z: f32) {
     HAZE_FROM.with(|h| h.set(z));
+}
+
+/// Set the active light direction for shading creatures in the current scene.
+pub fn set_light_dir(dir: V3) {
+    LIGHT_DIR.with(|l| l.set(dir));
+}
+
+/// Default reef/aquarium/forest light direction.
+#[inline(always)]
+pub fn default_light_dir() -> V3 {
+    norm_y(v3(-0.3, 0.9, 0.35))
 }
 
 /// Things further from the eye sink into the dark water.
@@ -337,7 +366,7 @@ pub fn arm_fog(z: f32) -> f32 {
 
 #[inline(always)]
 pub fn light_dir() -> V3 {
-    norm_y(v3(-0.3, 0.9, 0.35))
+    LIGHT_DIR.with(|l| l.get())
 }
 
 /// The light the anemone's arms are shaded with comes more from the side,

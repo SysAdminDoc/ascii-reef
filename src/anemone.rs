@@ -102,7 +102,7 @@ impl Anemone {
                 // Soft arms in water: once bent they drift back slowly and
                 // do not swing past where they rest. The bend fades on its
                 // own; the arm only follows it.
-                let mut bend = arm.bend[k] * (-dt / lerp(1.8, 2.8, u)).exp();
+                let mut bend = arm.bend[k] * (-dt / lerp(0.7, 1.1, u)).exp();
                 let mut p = arm.pos[k];
                 // water dragged along by whoever is passing
                 for m in movers {
@@ -111,9 +111,12 @@ impl Anemone {
                 }
                 let target = arm.rest[k] + surge + own + bend;
 
-                let v = (p - arm.prev[k]) * 0.9;
+                // two decays, how it follows and how it loses speed, and no swing at any step
+                let follow = (-dt / lerp(0.15, 0.45, u)).exp();
+                let coast = (-dt / 0.05).exp();
+                let v = (p - arm.prev[k]) * (follow * coast);
                 arm.prev[k] = p;
-                p += v + (target - p) * lerp(0.11, 0.03, u);
+                p += v + (target - p) * ((1.0 - follow) * (1.0 - coast));
                 for m in movers {
                     if let Some(q) = m.push_out(p, rad) {
                         // pushed aside, and it stays aside for a while

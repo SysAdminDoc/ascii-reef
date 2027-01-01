@@ -53,8 +53,8 @@ fn main() {
             ("aquarium", None) => {}
             ("nofish", None) => scene.show_fish = false,
             ("nocrab", None) => scene.show_crab = false,
-            ("outlined", None) => scene.crab.outlined_legs = true,
-            ("strokes", None) => scene.crab.outlined_legs = false,
+            ("outlined", None) => scene.set_outlined_legs(true),
+            ("strokes", None) => scene.set_outlined_legs(false),
             ("count", Some(v)) => scene.set_fish_count(v as usize),
             ("fishsize", Some(v)) => scene.set_fish_scale(1.0 + v),
             ("spread", Some(v)) => scene.set_fish_spread(v),
@@ -88,7 +88,7 @@ fn main() {
                 f.hz.to_bits()
             );
         }
-        let c = &scene.crab;
+        let c = scene.crab();
         println!(
             "crab {:x} {:x} {:x} yaw {:x} rear {:x}",
             c.pos.x.to_bits(),

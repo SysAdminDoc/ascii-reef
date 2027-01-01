@@ -26,6 +26,8 @@ pub struct SwimBounds {
     pub lowest: f32,
     /// The crab, when there is one: the fish rides up over it.
     pub crab: Option<V3>,
+    /// any other crabs: it rides up over them too
+    pub more_crabs: Vec<V3>,
     pub crab_claws_up: bool,
     /// in a tank: how far to either side the glass is
     pub wall: Option<f32>,
@@ -34,6 +36,8 @@ pub struct SwimBounds {
     pub scale: f32,
     /// in a tank: quiet places to hang in
     pub nooks: Vec<V3>,
+    /// open water with no floor in sight: how far below the eye the picture ends, at the depth of the scene's middle
+    pub deep: Option<f32>,
 }
 
 impl SwimBounds {
@@ -64,6 +68,10 @@ impl SwimBounds {
     pub fn bed(&self, sea: &Seabed, x: f32, z: f32) -> f32 {
         let mut y = self.y_lo + sea.height(x, z) + mx(0.55 - self.y_lo, 0.0) * smooth(1.3, 0.5, sea.spread(x, z));
         if let Some(c) = self.crab {
+            let (dx, dz) = (x - c.x, z - c.z);
+            y = mx(y, c.y + 0.62 * self.scale * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
+        }
+        for c in &self.more_crabs {
             let (dx, dz) = (x - c.x, z - c.z);
             y = mx(y, c.y + 0.62 * self.scale * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
         }
