@@ -63,7 +63,7 @@ pub(crate) const CLASS: PCWSTR = w!("AsciiReefSettings");
 /// one column of options
 const W: f32 = 440.0;
 const PAD: f32 = 28.0;
-const TRACK_L: f32 = 180.0;
+const TRACK_L: f32 = 192.0;
 const TRACK_R: f32 = 356.0;
 const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
@@ -114,6 +114,7 @@ const SURFACE1: u32 = 0x45475a;
 const SURFACE2: u32 = 0x585b70;
 const OVERLAY0: u32 = 0x6c7086;
 const OVERLAY1: u32 = 0x7f849c;
+const OVERLAY2: u32 = 0x9399b2;
 const SUBTEXT: u32 = 0xa6adc8;
 const TEXT: u32 = 0xcdd6f4;
 const RED: u32 = 0xf38ba8;
@@ -141,8 +142,13 @@ struct Palette {
     hot: D2D1_COLOR_F,
     /// an empty checkbox and the strip behind the choices
     field: D2D1_COLOR_F,
+    /// an empty checkbox's edge, at least 3:1 against the window
     edge: D2D1_COLOR_F,
     edge_hot: D2D1_COLOR_F,
+    /// heading lines and the lines between parts of the window
+    rule: D2D1_COLOR_F,
+    /// round the scene, the tip and the plain buttons
+    frame: D2D1_COLOR_F,
     /// around the strip of choices (the dark theme doesn't need one)
     outline: D2D1_COLOR_F,
     track: D2D1_COLOR_F,
@@ -166,16 +172,18 @@ impl Palette {
             text: rgb(TEXT),
             quiet: rgb(SUBTEXT),
             dim: rgb(OVERLAY0),
-            footer: rgb(OVERLAY1),
+            footer: rgb(OVERLAY2),
             error: rgb(RED),
             logo: rgba(ACCENT, 0.85),
             wash: rgba(SURFACE0, 0.6),
             hot: rgb(SURFACE1),
             field: rgb(SURFACE0),
-            edge: rgb(SURFACE2),
-            edge_hot: rgb(OVERLAY1),
+            edge: rgb(OVERLAY1),
+            edge_hot: rgb(SUBTEXT),
+            rule: rgb(SURFACE1),
+            frame: rgb(SURFACE2),
             outline: rgba(BASE, 0.0),
-            track: rgb(SURFACE1),
+            track: rgb(OVERLAY0),
             track_off: rgb(SURFACE0),
             off: rgb(SURFACE2),
             accent: rgb(ACCENT),
@@ -209,6 +217,8 @@ impl Palette {
             field: window,
             edge: text,
             edge_hot: highlight,
+            rule: text,
+            frame: text,
             outline: text,
             track: text,
             track_off: gray,
@@ -442,6 +452,12 @@ impl Item {
         )
     }
 
+    /// An animal's size or amount, which Usual sizes puts back to 0. The
+    /// surface's relative amounts start elsewhere, so they read as numbers.
+    fn resets(self) -> bool {
+        self.relative() && !matches!(self, Item::Waves | Item::Vividness | Item::Brightness)
+    }
+
     /// Sun angles move in tenths internally and read in degrees, including
     /// the numbers UI Automation reads and writes.
     fn units(self) -> f64 {
@@ -566,9 +582,13 @@ impl Rows {
     }
 
     fn hit(self, s: &Settings, x: f32, y: f32) -> Option<Item> {
-        self.iter().find_map(|(item, r)| {
-            (inside(&self.clip(item, r), x, y) && self.has(item) && live(s, self.shown, item)).then_some(item)
-        })
+        self.under(x, y).filter(|&item| live(s, self.shown, item))
+    }
+
+    /// The row under a point, grayed out or not: a grayed-out row still
+    /// shows its tip, which says why it's off.
+    fn under(self, x: f32, y: f32) -> Option<Item> {
+        self.iter().find_map(|(item, r)| (inside(&self.clip(item, r), x, y) && self.has(item)).then_some(item))
     }
 
     /// Move just far enough to show the entire row within the column.
@@ -650,10 +670,27 @@ fn shown(item: Item, v: i32) -> String {
         Item::OledDrift => format!("{:.1} ch", v as f32 / 10.0),
         Item::Tilt | Item::Hue => format!("{v}°").replace('-', "−"),
         Item::SunSide | Item::SunHeight => format!("{:.1}°", f64::from(v) / item.units()).replace('-', "−"),
+        _ if item.resets() && v == 0 => "Usual".to_string(),
         _ if item.relative() && v > 0 => format!("+{v}%"),
         _ if item.relative() && v < 0 => format!("\u{2212}{}%", -v),
         _ if item.spread() && v > 0 => format!("\u{b1}{v}%"),
         _ => format!("{v}%"),
+    }
+}
+
+/// Where a slider's mark for the usual amount goes, if it has one: the
+/// default character size, the surface's default angles and hue, and 0 on
+/// the amounts that are relative to the usual.
+fn usual_value(item: Item) -> Option<i32> {
+    let surface = ascii_reef::SurfaceOptions::default();
+    match item {
+        Item::Size => Some(Settings::default().char_size as i32),
+        Item::Tilt => Some(surface.tilt_deg.round() as i32),
+        Item::Hue => Some(surface.hue_deg.round() as i32),
+        Item::SunSide => Some((surface.sunside_deg * 10.0).round() as i32),
+        Item::SunHeight => Some((surface.sunahead_deg * 10.0).round() as i32),
+        _ if item.relative() => Some(0),
+        _ => None,
     }
 }
 
@@ -719,11 +756,18 @@ fn layout(area: (i32, i32), frame: (i32, i32), dpi: u32, text: f32) -> (f32, f32
     }
 }
 
+/// A slider's track in the column at `x0`: the middle column's ends 10
+/// sooner, as its rows do, to leave its value room before the scroll bar.
+fn track(item: Item, x0: f32) -> (f32, f32) {
+    (x0 + TRACK_L, x0 + TRACK_R - if item.middle() { 10.0 } else { 0.0 })
+}
+
 /// Where the scene row's segments start: right after its short label, since
 /// its five names don't fit from TRACK_L.
 const SCENE_LEFT: f32 = 104.0;
 /// Their shares of the row, each about its name's width and some room:
-/// Reef, Aquarium, Forest, Surface, Random.
+/// Reef, Aquarium, Forest, Surface, Random. The scene tab takes the first
+/// four, so "Aquarium" doesn't crowd its neighbors.
 const SCENE_SHARES: [f32; 5] = [45.0, 72.0, 56.0, 62.0, 68.0];
 
 /// Segment `i` of `n` in a choice row, or the whole control for (0, 1).
@@ -732,15 +776,26 @@ fn segment(item: Item, row: D2D_RECT_F, i: usize, n: usize) -> D2D_RECT_F {
     let (x, y) = (row.left - 16.0, mid(&row));
     let scene = item == Item::Scene;
     let left = x + if scene || item == Item::Style { SCENE_LEFT } else { TRACK_L };
-    let all = x + W - PAD - left;
-    let (l, w) = if scene && n == SCENE_SHARES.len() {
-        let k = all / SCENE_SHARES.iter().sum::<f32>();
-        (left + k * SCENE_SHARES[..i].iter().sum::<f32>(), k * SCENE_SHARES[i])
+    let all = row.right - 12.0 - left;
+    let shares = match item {
+        Item::Scene if n == SCENE_SHARES.len() => Some(&SCENE_SHARES[..]),
+        Item::Shown if n == 4 => Some(&SCENE_SHARES[..4]),
+        _ => None,
+    };
+    let (l, w) = if let Some(shares) = shares {
+        let k = all / shares.iter().sum::<f32>();
+        (left + k * shares[..i].iter().sum::<f32>(), k * shares[i])
     } else {
         let w = all / n as f32;
         (left + w * i as f32, w)
     };
     rect(l, y - 13.0, l + w, y + 13.0)
+}
+
+/// The Usual sizes button within its row.
+fn reset_button(row: D2D_RECT_F) -> D2D_RECT_F {
+    let x0 = row.left - 16.0;
+    rect(x0 + PAD + 30.0, row.top + 5.0, x0 + PAD + 170.0, row.bottom - 5.0)
 }
 
 fn mid(r: &D2D_RECT_F) -> f32 {
@@ -763,11 +818,41 @@ fn knob_about(species: &str, key: &str) -> Option<&'static str> {
 
 /// A row's tip, shown beside it and read to screen readers as its
 /// description. The rows upstream gives a tooltip get its words, taken from
-/// the species and places where they're kept, and the rest get none.
+/// the species and places where they're kept. The shared options and the
+/// buttons that aren't plain get their own, and the rest get none.
 fn tip(item: Item) -> Option<&'static str> {
     let surface = |key: &str| SceneKind::Surface.place().knobs.iter().find(|k| k.key == key).map(|k| k.about);
     match item {
         _ if item.spread() => Some(SPREAD_TIP),
+        Item::Music => Some("A quiet ambient loop that plays while the screen saver runs."),
+        Item::WallMusic => Some(
+            "The same music while the wallpaper shows. It rests while something runs full screen, the PC is \
+             locked or the wallpaper is paused.",
+        ),
+        Item::GiveWay => Some(
+            "The wallpaper's music fades out while another app plays sound, and comes back a few seconds after \
+             it stops.",
+        ),
+        Item::Status => {
+            Some("A line in the top left corner with how many characters are on screen and the frame rate.")
+        }
+        Item::Clock => Some("The time in the top right corner, in the format your Region settings use."),
+        Item::Battery => Some("On battery power, the wallpaper holds still and its music rests until you plug in."),
+        Item::Colors => Some(
+            "Reef draws each part of the scene in its own colors. Green, Amber and White draw all of it in one \
+             color, like an old terminal.",
+        ),
+        Item::Span => {
+            Some("With two or more monitors, one scene as wide as all of them together instead of one on each.")
+        }
+        Item::Reset => Some(
+            "Sets every size and amount for this scene's animals back to the usual, and every spread to 0. \
+             Counts, the fish's lowest level and what's shown stay as they are.",
+        ),
+        Item::StartOver => Some(
+            "Draws the scene beside the options again from a new start, so you can see your settings on another \
+             one. It changes no settings.",
+        ),
         Item::OledDrift => Some(
             "Against burn-in on OLED screens. The view drifts slowly over the scene, about this many characters \
              either way in the middle of it, so nothing stays on the same pixels. Off keeps it where it is.",
@@ -808,6 +893,60 @@ fn tip(item: Item) -> Option<&'static str> {
         Item::Vividness => surface("vivid"),
         Item::Brightness => surface("bright"),
         _ => None,
+    }
+}
+
+/// Why a grayed-out row is off, with settings `s` while the middle column
+/// shows scene `shown`; None for a row that's on.
+fn why_off(s: &Settings, shown: SceneKind, item: Item) -> Option<&'static str> {
+    if live(s, shown, item) || item.heading() {
+        return None;
+    }
+    let o = s.options(shown);
+    let fish_row = matches!(item, Item::Count | Item::Lowest | Item::LowestSpread | Item::FishSize | Item::Spread);
+    Some(match item {
+        Item::Volume => "Turn on music in the screen saver or on the wallpaper to set this.",
+        Item::GiveWay => "Turn on Play music on the wallpaper to use this.",
+        Item::Lowest | Item::LowestSpread if shown != SceneKind::Reef => "The fish swims lower only on the reef.",
+        _ if fish_row && !o.fish => "Turn on Show the fish to change this.",
+        Item::CrabCount | Item::Legs | Item::CrabSize | Item::CrabSpread if !o.crab => {
+            "Turn on Show the crab to change this."
+        }
+        Item::JellyCount
+        | Item::JellySize
+        | Item::JellySpread
+        | Item::Tentacles
+        | Item::TentaclesSpread
+        | Item::Arms
+        | Item::ArmsSpread
+        | Item::Weight
+        | Item::WeightSpread
+            if !o.jelly =>
+        {
+            "Turn on Show jellyfish to change this."
+        }
+        Item::MantaCount
+        | Item::MantaColors
+        | Item::MantaSize
+        | Item::MantaSpread
+        | Item::Pace
+        | Item::PaceSpread
+        | Item::Loops
+        | Item::LoopsSpread
+            if !o.manta =>
+        {
+            "Turn on Show manta rays to change this."
+        }
+        _ if item.spread() => "Pick more than one above first.",
+        _ => return None,
+    })
+}
+
+/// The tip a row shows: its own words, and why it's off when it's grayed out.
+fn tip_text(s: &Settings, shown: SceneKind, item: Item) -> Option<String> {
+    match (tip(item), why_off(s, shown, item)) {
+        (Some(t), Some(w)) => Some(format!("{t} {w}")),
+        (t, w) => t.or(w).map(String::from),
     }
 }
 
@@ -867,10 +1006,10 @@ fn label(item: Item) -> &'static str {
         Item::PaceSpread => "Pace spread",
         Item::Loops => "Somersaults",
         Item::LoopsSpread => "Somersault spread",
-        Item::Reset => "Sizes to 0%",
+        Item::Reset => "Usual sizes",
         Item::SceneryHeading => "Scenery",
         Item::Piece(piece) => piece.title(),
-        Item::StartOver => "Start over",
+        Item::StartOver => "Restart scene",
         Item::Done => "Done",
     }
 }
@@ -1070,7 +1209,7 @@ fn change_choice(s: &mut Settings, shown: SceneKind, item: Item, i: usize) -> bo
     true
 }
 
-/// Upstream's "Sizes to 0%" for scene `shown`: each animal's size and every
+/// Usual sizes (upstream's "Sizes to 0%") for scene `shown`: each animal's size and every
 /// amount back to the usual, and every spread to 0. Levels, counts, choices,
 /// the place's own knobs and the scenery stay, and so does an animal the
 /// scene can't have (the crab where there's no floor), which upstream leaves
@@ -1262,8 +1401,8 @@ fn access_tree(a: &Access) -> TreeUpdate {
             n
         };
         node.set_label(label(item));
-        // set once for the row and never changed, so no event reports it
-        if let Some(t) = tip(item) {
+        // changes only when a setting grays the row out or back in
+        if let Some(t) = tip_text(&a.s, a.shown, item) {
             node.set_description(t);
         }
         node.set_bounds(bounds(rows.seen(item, r)));
@@ -1563,6 +1702,9 @@ struct Ui {
     tip: Option<Item>,
     /// the row under the mouse or in focus, whose tip comes after TIP_DELAY
     tip_target: Option<Item>,
+    /// the tip follows the keyboard focus, so the mouse leaving the window
+    /// doesn't put it away
+    tip_keys: bool,
 }
 
 thread_local! {
@@ -1637,9 +1779,10 @@ impl Ui {
         if item == self.tip_target {
             return;
         }
+        let has = item.and_then(|i| tip_text(&self.s, self.shown, i)).is_some();
         self.tip_target = item;
         self.hide_tip();
-        if item.and_then(tip).is_some() {
+        if has {
             unsafe { SetTimer(Some(self.hwnd), TIP_TIMER, TIP_DELAY, None) };
         }
     }
@@ -1657,15 +1800,16 @@ impl Ui {
 
     /// The tip that's up and its box, in the options' DIPs: under its row,
     /// or over it where the window has no room below.
-    fn tip_place(&self) -> Option<(&'static str, D2D_RECT_F)> {
+    fn tip_place(&self) -> Option<(String, D2D_RECT_F)> {
         let item = self.tip?;
-        let words = tip(item)?;
+        let words = tip_text(&self.s, self.shown, item)?;
         let rows = self.rows();
         let (_, r) = rows.iter().find(|&(i, _)| i == item)?;
         let r = rows.seen(item, r);
         let width = TIP_W.min(self.width - 40.0);
         let left = (column(item, self.width) + PAD + 30.0).min(self.width - 20.0 - width);
-        let layout = unsafe { self.dw.CreateTextLayout(&wide(words), &self.fonts.tip, width - 20.0, f32::MAX) }.ok()?;
+        let layout =
+            unsafe { self.dw.CreateTextLayout(&wide(&words), &self.fonts.tip, width - 20.0, f32::MAX) }.ok()?;
         let mut m = DWRITE_TEXT_METRICS::default();
         unsafe { layout.GetMetrics(&mut m) }.ok()?;
         let h = m.height.ceil() + 14.0;
@@ -1821,7 +1965,8 @@ impl Ui {
     /// nearest to it.
     fn slider_at(&mut self, item: Item, x: f32) {
         if let Some((_, lo, hi)) = self.slider(item) {
-            let k = ((x - column(item, self.width) - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+            let (left, right) = track(item, column(item, self.width));
+            let k = ((x - left) / (right - left)).clamp(0.0, 1.0);
             let v = lo as f32 + k * (hi - lo) as f32;
             if item == Item::Size {
                 let stops = size_stops(self.hwnd).stops;
@@ -1904,6 +2049,7 @@ impl Ui {
         self.focus = tab(&self.s, self.rows(), self.focus, step);
         self.scroll_into_view(self.focus);
         self.want_tip(Some(self.focus));
+        self.tip_keys = true;
         self.keys = true;
         self.redraw();
     }
@@ -2107,7 +2253,8 @@ impl Ui {
 
         let checkbox = |item: Item, r: D2D_RECT_F, on: bool| {
             let y = mid(&r);
-            let pad = column(item, self.width) + PAD;
+            // under the wallpaper's music, which it depends on
+            let pad = column(item, self.width) + PAD + if item == Item::GiveWay { 20.0 } else { 0.0 };
             let live = self.enabled(item);
             let hot = live && self.hover == Some(item);
             let b = rect(pad, y - 9.0, pad + 18.0, y + 9.0);
@@ -2162,7 +2309,7 @@ impl Ui {
         let draw_slider = |item: Item, r: D2D_RECT_F, (v, lo, hi): (i32, i32, i32)| {
             let y = mid(&r);
             let x0 = column(item, self.width);
-            let (left, right) = (x0 + TRACK_L, x0 + TRACK_R);
+            let (left, right) = track(item, x0);
             let on = self.enabled(item);
             let at = |v: i32| left + (v - lo) as f32 / (hi - lo) as f32 * (right - left);
             let x = at(v);
@@ -2172,17 +2319,16 @@ impl Ui {
                 rect(x0 + PAD + 30.0, r.top, left - 8.0, r.bottom),
                 if on { p.text } else { p.dim },
             );
-            fill(rect(left, y - 2.0, right, y + 2.0), 2.0, if on { p.track } else { p.track_off });
+            // a contrast theme's track is solid text color, so it's drawn
+            // thinner than the fill to keep the two apart
+            let t = if p.contrast { 1.0 } else { 2.0 };
+            fill(rect(left, y - t, right, y + t), t, if on { p.track } else { p.track_off });
             // relative amounts fill from zero, either way
             let from = if item.relative() { at(0) } else { left };
             let (a, b) = (from.min(x), from.max(x));
             fill(rect(a, y - 2.0, b.max(a + 0.1), y + 2.0), 2.0, if on { p.accent } else { p.off });
             // a mark at the usual amount
-            let usual = match item {
-                Item::Size => Some(Settings::default().char_size as i32),
-                _ if item.relative() => Some(0),
-                _ => None,
-            };
+            let usual = usual_value(item);
             if let Some(m) = usual.map(at) {
                 fill(rect(m - 1.0, y + 5.0, m + 1.0, y + 10.0), 1.0, p.dim);
             }
@@ -2190,17 +2336,25 @@ impl Ui {
             let radius = if big { 9.0 } else { 8.0 };
             unsafe {
                 let e = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
-                brush.SetColor(if on { &p.text } else { &p.off });
+                // a contrast theme's knob is its window color in a highlight
+                // ring, since a text colored one reads as a blot on a light theme
+                brush.SetColor(if !on {
+                    &p.off
+                } else if p.contrast {
+                    &p.back
+                } else {
+                    &p.text
+                });
                 rt.FillEllipse(&e, &brush);
                 if on {
                     brush.SetColor(&p.accent);
-                    rt.DrawEllipse(&e, &brush, 2.0, None);
+                    rt.DrawEllipse(&e, &brush, if p.contrast { 2.5 } else { 2.0 }, None);
                 }
             }
             text(
                 &shown(item, v),
                 &f.value,
-                rect(right + 8.0, r.top, x0 + W - PAD, r.bottom),
+                rect(right + 8.0, r.top, r.right - 12.0, r.bottom),
                 if on { p.quiet } else { p.dim },
             );
         };
@@ -2216,9 +2370,9 @@ impl Ui {
                 if live { p.text } else { p.dim },
             );
             let (chosen, n) = self.choice(item);
-            fill(segment(item, r, 0, 1), 7.0, p.field);
+            fill(segment(item, r, 0, 1), 8.0, p.field);
             if p.contrast {
-                stroke(segment(item, r, 0, 1), 7.0, if live { p.outline } else { p.off }, 1.0);
+                stroke(segment(item, r, 0, 1), 8.0, if live { p.outline } else { p.off }, 1.0);
             }
             for (i, name) in names.iter().enumerate() {
                 let s = segment(item, r, i, n);
@@ -2228,24 +2382,31 @@ impl Ui {
                     // the pick as a gray ring with gray text, which a contrast
                     // theme's GrayText keeps apart from its window color
                     if i == chosen {
-                        stroke(inner, 5.0, p.off, 1.5);
+                        stroke(inner, 6.0, p.off, 1.5);
                     }
                     text(name, &f.choice, s, p.dim);
                     continue;
                 }
                 if i == chosen {
-                    fill(inner, 5.0, if hot { p.accent_hot } else { p.accent });
+                    fill(inner, 6.0, if hot { p.accent_hot } else { p.accent });
                 } else if hot {
-                    fill(inner, 5.0, p.hot);
+                    fill(inner, 6.0, p.hot);
                 }
                 if hot && p.contrast {
                     // just outside the fill: inside it there's no room below the
                     // descenders in "fps". The chosen one's ring is in the text
                     // color, which shows against its highlight fill.
                     let ring = rect(inner.left - 0.75, inner.top - 0.75, inner.right + 0.75, inner.bottom + 0.75);
-                    stroke(ring, 5.75, if i == chosen { p.outline } else { p.edge_hot }, 1.5);
+                    stroke(ring, 6.75, if i == chosen { p.outline } else { p.edge_hot }, 1.5);
                 }
-                text(name, &f.choice, s, if i == chosen { p.on_accent } else { p.quiet });
+                let color = if i == chosen {
+                    p.on_accent
+                } else if hot {
+                    p.text
+                } else {
+                    p.quiet
+                };
+                text(name, &f.choice, s, color);
             }
         };
 
@@ -2257,26 +2418,31 @@ impl Ui {
             }
             if item.heading() {
                 text(label(item), &f.body, rect(view.left + PAD, r.top, r.right, r.bottom), p.quiet);
-                fill(rect(view.left + TRACK_L, mid(&r), view.right - PAD, mid(&r) + 1.0), 0.0, p.track);
+                fill(rect(view.left + TRACK_L, mid(&r), r.right - 12.0, mid(&r) + 1.0), 0.0, p.rule);
             } else if let Some(on) = checked(&self.s, self.shown, item) {
                 checkbox(item, r, on);
             } else if let Some(values) = self.slider(item) {
                 draw_slider(item, r, values);
             } else if item == Item::Reset {
                 let x0 = column(item, self.width);
-                let b = rect(x0 + PAD + 30.0, r.top + 5.0, x0 + PAD + 170.0, r.bottom - 5.0);
+                let b = reset_button(r);
                 let hot = self.hover == Some(item);
                 let down = hot && self.pressed == Some(item);
-                fill(b, 7.0, if hot { p.hot } else { p.field });
-                if p.contrast || down {
-                    stroke(b, 7.0, if hot { p.edge_hot } else { p.outline }, if down { 2.0 } else { 1.0 });
-                }
+                fill(b, 6.0, if hot { p.hot } else { p.field });
+                let edge = if hot {
+                    p.edge_hot
+                } else if p.contrast {
+                    p.outline
+                } else {
+                    p.frame
+                };
+                stroke(b, 6.0, edge, if down { 2.0 } else { 1.0 });
                 text(label(item), &f.choice, b, p.text);
             } else {
                 draw_choice(item, r);
             }
             if self.keys && self.focus == item {
-                stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 8.0, p.focus_row, 1.5);
+                stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 8.0, p.focus_row, 2.0);
             }
         };
         let mut controls = rows.iter();
@@ -2291,18 +2457,29 @@ impl Ui {
             }
         }
         unsafe { rt.PopAxisAlignedClip() };
+        // a line where the column starts, under its tab, and one above the footer
+        let tab = rows.row(Item::Shown);
+        let y = ((tab.bottom + view.top) / 2.0).min(view.top - 1.0);
+        fill(rect(tab.left, y, tab.right, y + 1.0), 0.0, p.rule);
+        let y = rows.row(Item::Done).top - 10.0;
+        fill(rect(PAD, y, self.width - PAD, y + 1.0), 0.0, p.rule);
 
         if rows.has(Item::StartOver) {
             let b = rows.row(Item::StartOver);
             let hot = self.hover == Some(Item::StartOver);
             let down = hot && self.pressed == Some(Item::StartOver);
             fill(b, 8.0, if hot { p.hot } else { p.field });
-            if p.contrast || down {
-                stroke(b, 8.0, if hot { p.edge_hot } else { p.outline }, if down { 2.0 } else { 1.0 });
-            }
+            let edge = if hot {
+                p.edge_hot
+            } else if p.contrast {
+                p.outline
+            } else {
+                p.frame
+            };
+            stroke(b, 8.0, edge, if down { 2.0 } else { 1.0 });
             text(label(Item::StartOver), &f.button, b, p.text);
             if self.keys && self.focus == Item::StartOver {
-                stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 10.0, p.focus, 1.5);
+                stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 10.0, p.focus, 2.0);
             }
         }
 
@@ -2337,7 +2514,7 @@ impl Ui {
         if self.width > NARROW {
             let m = monitor(self.hwnd);
             let b = scene_box(m);
-            stroke(rect(b.left - 1.0, b.top - 1.0, b.right + 1.0, b.bottom + 1.0), 2.0, p.edge, 1.0);
+            stroke(rect(b.left - 1.0, b.top - 1.0, b.right + 1.0, b.bottom + 1.0), 2.0, p.frame, 1.0);
             let (line, place) = chars_line(m, self.s.char_size);
             text(&line, &f.small, place, p.footer);
         }
@@ -2348,13 +2525,13 @@ impl Ui {
         text(&footer(self.error), &f.small, footer_place(rows), color);
 
         if self.keys && self.focus == Item::Done {
-            stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 1.5);
+            stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 2.0);
         }
 
         if let Some((words, b)) = self.tip_place() {
             fill(b, 6.0, p.field);
-            stroke(b, 6.0, p.edge, 1.0);
-            text(words, &f.tip, rect(b.left + 10.0, b.top + 7.0, b.right - 10.0, b.bottom), p.text);
+            stroke(b, 6.0, p.frame, 1.0);
+            text(&words, &f.tip, rect(b.left + 10.0, b.top + 7.0, b.right - 10.0, b.bottom), p.text);
         }
 
         unsafe { rt.SetTransform(&Matrix3x2::identity()) };
@@ -2462,14 +2639,18 @@ impl Ui {
                     self.hover_segment = hs;
                     self.redraw();
                 }
-                if self.dragging.is_none() {
-                    self.want_tip(h);
+                let under = self.rows().under(x, y);
+                if self.dragging.is_none() && under != self.tip_target {
+                    self.want_tip(under);
+                    self.tip_keys = false;
                 }
                 zero
             }
             WM_MOUSELEAVE => {
                 self.tracking = false;
-                self.want_tip(None);
+                if !self.tip_keys {
+                    self.want_tip(None);
+                }
                 if self.hover.is_some() {
                     self.hover = None;
                     self.hover_segment = None;
@@ -2514,8 +2695,8 @@ impl Ui {
                     unsafe { SetCapture(self.hwnd) };
                     // on the track or its knob; a click on the label or the
                     // value only focuses the row
-                    let x0 = column(item, self.width);
-                    if self.slider(item).is_some() && (x0 + TRACK_L - 12.0..=x0 + TRACK_R + 12.0).contains(&x) {
+                    let (left, right) = track(item, column(item, self.width));
+                    if self.slider(item).is_some() && (left - 12.0..=right + 12.0).contains(&x) {
                         self.dragging = Some(item);
                         self.slider_at(item, x);
                     }
@@ -2598,7 +2779,7 @@ impl Ui {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd), TIP_TIMER);
                 }
-                if self.tip_target.and_then(tip).is_some() && self.dragging.is_none() {
+                if self.tip_target.and_then(|i| tip_text(&self.s, self.shown, i)).is_some() && self.dragging.is_none() {
                     self.tip = self.tip_target;
                     self.redraw();
                 }
@@ -2996,6 +3177,7 @@ fn open(owner: Option<HWND>) -> Result<()> {
             dw: dwrite,
             tip: None,
             tip_target: None,
+            tip_keys: false,
         })
     });
     // before the window is shown, as AccessKit requires: it subclasses the
@@ -3130,6 +3312,8 @@ mod tests {
             field,
             edge,
             edge_hot,
+            rule,
+            frame,
             outline,
             track,
             track_off,
@@ -3154,6 +3338,8 @@ mod tests {
             field,
             edge,
             edge_hot,
+            rule,
+            frame,
             outline,
             track,
             track_off,
@@ -3194,6 +3380,30 @@ mod tests {
         assert_eq!(p.on_accent, rgb(BASE));
         assert_eq!(p.wash, rgba(SURFACE0, 0.6));
         assert_eq!(p.focus, rgba(ACCENT, 0.9));
+    }
+
+    /// WCAG's contrast ratio between two opaque colors.
+    fn contrast(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> f32 {
+        let lum = |c: D2D1_COLOR_F| {
+            let ch = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn the_dark_theme_is_easy_to_read() {
+        let p = Palette::dark();
+        // WCAG 1.4.11: a checkbox's edge and a slider's track 3:1 against the window
+        assert!(contrast(p.edge, p.back) >= 3.0, "{}", contrast(p.edge, p.back));
+        assert!(contrast(p.track, p.back) >= 3.0, "{}", contrast(p.track, p.back));
+        // 1.4.3: small text 4.5:1, a hovered choice's name on its wash too
+        for (c, on) in [(p.footer, p.back), (p.quiet, p.back), (p.text, p.hot)] {
+            let k = contrast(c, on);
+            assert!(k >= 4.5, "{c:?} on {on:?}: {k}");
+        }
+        assert!(contrast(p.on_accent, p.accent) >= 4.5);
     }
 
     #[test]
@@ -3664,7 +3874,9 @@ mod tests {
         assert_eq!(shown(Item::Lowest, 0), "0%");
         assert_eq!(shown(Item::FishSize, 50), "+50%");
         assert_eq!(shown(Item::CrabSize, -95), "\u{2212}95%");
-        assert_eq!(shown(Item::FishSize, 0), "0%");
+        // an animal at its usual size reads so, where 0% read as no fish at all
+        assert_eq!(shown(Item::FishSize, 0), "Usual");
+        assert_eq!(shown(Item::Waves, 0), "0%");
         assert_eq!(shown(Item::Spread, 20), "\u{b1}20%");
         assert_eq!(shown(Item::Spread, 0), "0%");
         assert_eq!(shown(Item::TentaclesSpread, 25), "±25%");
@@ -3816,8 +4028,13 @@ mod tests {
         for item in tipped {
             assert!(tip(item).is_some(), "{item:?}");
         }
-        // upstream gives these none
-        for item in [Item::Music, Item::Volume, Item::Fish, Item::Count, Item::FishSize, Item::Reset, Item::Done] {
+        // the shared options and the buttons that aren't plain have their own
+        for item in [Item::Music, Item::GiveWay, Item::Status, Item::Clock, Item::Colors, Item::Reset, Item::StartOver]
+        {
+            assert!(tip(item).is_some(), "{item:?}");
+        }
+        // plain ones have none
+        for item in [Item::Volume, Item::Fish, Item::Count, Item::FishSize, Item::Done] {
             assert_eq!(tip(item), None, "{item:?}");
         }
         for t in all_items().filter_map(tip) {
@@ -3825,8 +4042,35 @@ mod tests {
         }
         let tree = access_tree(&access(Settings::default(), SceneKind::Reef, Item::Done));
         assert_eq!(node(&tree, item_id(Item::Lowest)).description(), tip(Item::Lowest));
-        assert_eq!(node(&tree, item_id(Item::Spread)).description(), Some(SPREAD_TIP));
+        // one fish by default, so its size spread is off and says why
+        let why = format!("{SPREAD_TIP} Pick more than one above first.");
+        assert_eq!(node(&tree, item_id(Item::Spread)).description(), Some(why.as_str()));
         assert_eq!(node(&tree, item_id(Item::Done)).description(), None);
+    }
+
+    #[test]
+    fn a_grayed_out_row_says_what_turns_it_on() {
+        let mut s = Settings::default();
+        // the wallpaper's music is off by default
+        assert_eq!(
+            why_off(&s, SceneKind::Reef, Item::GiveWay),
+            Some("Turn on Play music on the wallpaper to use this.")
+        );
+        assert_eq!(why_off(&s, SceneKind::Reef, Item::Volume), None);
+        s.music = false;
+        assert!(tip_text(&s, SceneKind::Reef, Item::Volume).is_some_and(|t| t.starts_with("Turn on music")));
+        // the animal's own switch comes before its count
+        s.reef.crab = false;
+        for item in [Item::CrabCount, Item::CrabSize, Item::CrabSpread] {
+            assert_eq!(why_off(&s, SceneKind::Reef, item), Some("Turn on Show the crab to change this."), "{item:?}");
+        }
+        assert_eq!(why_off(&s, SceneKind::Aquarium, Item::Lowest), Some("The fish swims lower only on the reef."));
+        // every grayed-out row has a reason, and rows that are on have none
+        for shown in SceneKind::ALL {
+            for item in items(shown).filter(|i| !i.heading()) {
+                assert_eq!(why_off(&s, shown, item).is_some(), !live(&s, shown, item), "{shown:?} {item:?}");
+            }
+        }
     }
 
     #[test]
@@ -3877,11 +4121,11 @@ mod tests {
             (Item::PaceSpread, Role::Slider, "Pace spread"),
             (Item::Loops, Role::Slider, "Somersaults"),
             (Item::LoopsSpread, Role::Slider, "Somersault spread"),
-            (Item::Reset, Role::Button, "Sizes to 0%"),
+            (Item::Reset, Role::Button, "Usual sizes"),
             (Item::SceneryHeading, Role::Heading, "Scenery"),
             (Item::Piece(Scenery::Anemone), Role::CheckBox, "Anemone and its mound"),
             (Item::Piece(Scenery::Fans), Role::CheckBox, "Red sea fans"),
-            (Item::StartOver, Role::Button, "Start over"),
+            (Item::StartOver, Role::Button, "Restart scene"),
             (Item::Done, Role::Button, "Done"),
         ];
         assert_eq!(items(SceneKind::Reef).collect::<Vec<_>>(), controls.map(|c| c.0));
@@ -3983,7 +4227,7 @@ mod tests {
             assert_eq!((n.numeric_value_step(), n.numeric_value_jump()), (Some(small), Some(page)), "{item:?}");
         }
         // without the crab, its options are grayed out
-        assert_eq!(reads(&tree, Item::CrabSize), (Some(0.0), Some(-95.0), Some(200.0), Some("0%"), true));
+        assert_eq!(reads(&tree, Item::CrabSize), (Some(0.0), Some(-95.0), Some(200.0), Some("Usual"), true));
         assert!(node(&tree, item_id(Item::Legs)).is_disabled());
         assert!(node(&tree, segment_id(Item::Legs, 1)).is_disabled());
         assert_eq!(toggles(&tree, Item::Rate), picked(1, 2));

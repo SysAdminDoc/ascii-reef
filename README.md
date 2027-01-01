@@ -34,7 +34,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 ## Options
 
-**Settings...** in that window has these options. Rest the mouse on one, or Tab to it, and a short tip says what it does. The ones down the left go for the whole saver:
+**Settings...** in that window has these options. Rest the mouse on one, or Tab to it, and a short tip says what it does. On a grayed-out row the tip also says what turns it on. The ones down the left go for the whole saver:
 
 - **Play music in the screen saver.** On by default. It stops once the displays go to sleep, so it won't keep the PC awake. The small preview box never plays it.
 - **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
@@ -62,7 +62,7 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
 
 - **Show the fish** starts on for the reef. **How many** lets you keep one to nine clownfish.
 - **Fish's lowest** sets how far down the fish swim. At 0% they swim among the anemone's arms and over the sand. At 100% they stay near the top of their range. This slider and **Lowest spread** are active only on the reef.
-- **Fish size** goes from -95% to +200% in steps of 5% with the mouse. The mark under the slider shows the usual size. **Size spread** makes some fish bigger and others smaller.
+- **Fish size** goes from -95% to +200% in steps of 5% with the mouse. The mark under the slider shows the usual size, and the slider reads **Usual** there. **Size spread** makes some fish bigger and others smaller.
 - **Show the crab** starts on for the reef and the aquarium. Crabs need a floor to walk on, so their controls appear only in those two scenes. **Crabs** sets the count from one to nine.
 - **Crab's legs** defaults to **Strokes**. Pick **Outlined** for legs drawn like the claws. **Crab size** and **Crab spread** work like the fish size controls.
 - **Show jellyfish** starts on for the reef and the kelp forest. **Jellyfish** sets the count from one to nine. The reef starts with one and the forest with three. Use **Jellyfish size** and **Jellyfish spread** to change their sizes.
@@ -70,7 +70,7 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
 - **Show manta rays** starts on at the Surface, where three glide overhead. **Manta rays** sets the count from one to five. Pick **Black** or **Chevron** under **Manta colors**. **Manta size** and **Manta spread** set their sizes.
 - **Pace** changes how fast the rays swim. **Somersaults** sets how often they loop while feeding. At -100% they never loop. **Pace spread** and **Somersault spread** let each ray swim and loop a little differently.
 
-**Sizes to 0%** sets every size and amount for that scene's animals back to the usual and every spread to 0. Their counts, the fish's lowest level and the scenery stay as you set them.
+**Usual sizes** sets every size and amount for that scene's animals back to the usual and every spread to 0. Their counts, the fish's lowest level and the scenery stay as you set them.
 
 **Scenery** comes last. Uncheck a piece to leave it out. The reef has the anemone and its mound, plus red sea fans. The aquarium has stones, sea grass and a clam. In the forest you can hide the kelp.
 
@@ -78,7 +78,7 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
   <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 0 percent, the status line, the time and pausing on battery off, OLED drift off, 30 fps, Reef colors, character size 100 percent, the Random scene and one reef across all monitors off. In the middle, a scrolling list of the reef's options: one fish at 0 percent lowest and usual size with both spreads grayed out, one crab with Strokes legs at usual size, and one jellyfish. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
 </p>
 
-The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It keeps moving while you drag the window around. **Start over** under it draws a new reef to try your settings on, and changes none of them. It stops drawing while the window is minimized or sits on another virtual desktop, and while other windows cover nearly all of it. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
+The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It keeps moving while you drag the window around. **Restart scene** under it draws a new reef to try your settings on, and changes none of them. It stops drawing while the window is minimized or sits on another virtual desktop, and while other windows cover nearly all of it. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
 
 The window follows **Text size** in Windows (Settings, Accessibility), up to 225%, even while it's open. When the larger controls no longer fit, the preview goes first. On a narrower screen the scene options move below the shared settings. If the window is taller than the screen, use the wheel or the bar at the far right to scroll it. Over the scene options, the wheel scrolls that list first. At either end it scrolls the window. Tab and the arrow keys keep the focused option in view.
 
