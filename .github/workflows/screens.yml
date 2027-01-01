@@ -1,0 +1,39 @@
+# Screenshots of the Settings window in every theme, layout and state, and of
+# the scenes, for the README and design reviews. Started by hand. Only PNGs
+# are uploaded; nothing built here is kept or published.
+name: Screens
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screens:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --release --locked --bins
+
+      - name: Capture
+        shell: powershell
+        run: .\tools\screens.ps1 -Exe target\release\AsciiReef.exe -Render target\release\reef-render.exe -Out screens
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screens
+          path: screens/*.png
+          if-no-files-found: warn
