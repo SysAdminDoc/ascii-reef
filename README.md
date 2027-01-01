@@ -10,7 +10,7 @@
 ![Windows 10/11, x64 and ARM64](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%2C%20ARM64)-0078D4)
 [![CI](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml/badge.svg)](https://github.com/SysAdminDoc/ascii-reef/actions/workflows/ci.yml)
 
-A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone and a crab picks its way over the sand, all of it drawn in text characters, while a slow underwater ambient loop plays. In the second scene, the aquarium, the crab has a small sea-water tank to itself, with sea grass, a giant clam, a few stones and air bubbling up. The fish, the anemone, the crab, the aquarium, the way characters are picked and the music are all a0s's design.
+A Windows port of [ASCII Reef](https://github.com/a0s/ascii-reef), the macOS screen saver created by [a0s](https://github.com/a0s). A clownfish lives in a sea anemone, a crab picks its way over the sand and a moon jellyfish pulses past, all of it drawn in text characters, while a slow underwater ambient loop plays. In the aquarium the crab has a small sea-water tank to itself, with sea grass, a giant clam, a few stones and air bubbling up. The kelp forest has tall giant kelp, slanted sunbeams and drifting jellyfish, and the Surface looks up from the sea floor at the waves and the sun while manta rays glide overhead. The animals, the places, the way characters are picked and the music are all a0s's design.
 
 Nothing in it is a video. The fish, the crab and the anemone are simulated every frame, drawn into a grid of character cells and put on screen with Direct3D 11, so the fish never swims the same way twice. Now and then it comes right up to the glass, looks at you for a few seconds and swims back. With several monitors, each one gets its own fish.
 
@@ -43,23 +43,29 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Show the status line.** Off by default. That's the `tail 1.3 Hz   speed 0.46   chars 3995   30 fps` readout in the top left corner. The last number is the frame rate you're really getting, so it shows when a PC can't keep up.
 - **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). AM and PM marks in another script, such as Korean or Chinese, show as AM and PM. It keeps time on a paused wallpaper too. Like the status line, it's left out of the preview box and of windows too small for it.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
+- **OLED drift.** Off by default. Set it anywhere from 0.5 to 10 characters and the view glides slowly back and forth over the scene by up to that much either way, so the bright parts of the picture keep moving on an OLED screen. It comes on top of the one-character shift every two minutes described below.
 - **Frame rate.** 30 frames per second by default, or 60 for smoother motion at the cost of more power. The fish moves at the same speed either way. The preview box stays at 30.
 - **Colors.** The reef's own colors, or the whole picture in one phosphor color (green, amber or white) like an old terminal.
 - **Character size.** At 100% a landscape screen gets about 60 rows of text, whatever its resolution. Go up to 200% for fewer, bigger characters, or down to 50% for finer detail on a large monitor. The slider only stops at sizes that change the picture on the monitor Settings opens on, so every step gives you a different number of characters. That means fewer stops on a small screen, where characters never get narrower than 4 pixels.
-- **Scene.** What the screen saver and the wallpaper show: **Reef**, **Aquarium** or **Random**, the default. Random tosses a coin for each monitor every time the screen saver or the wallpaper starts, so one screen can have the reef while the next has the tank. Each monitor keeps its scene until the next start.
+- **Scene.** What the screen saver and the wallpaper show: **Reef**, **Aquarium**, **Forest**, **Surface** or **Random**, the default. Random picks one of the four for each monitor every time the screen saver or the wallpaper starts, so one screen can have the reef while the next has the kelp forest. Each monitor keeps its scene until the next start.
 
-Each scene keeps its own fish and crab options, down the middle column. **Options for** at the top of it picks the scene you're setting up, and the live scene beside the options switches with it. Picking Reef or Aquarium under **Scene** turns to that scene's options too.
+Each scene keeps its own animal options, down the middle column. **Options for** at the top of it picks the scene you're setting up, and the live scene beside the options switches with it. Picking a scene under **Scene** turns to its options too.
 
-- **Show the fish.** On by default on the reef. Turn it off for a reef with just the crab. The aquarium starts without one, and turning it on there puts a small clownfish in the tank.
-- **How many.** One fish by default, or up to five. They share the anemone and keep out of each other's way.
+- **Show the fish.** On by default on the reef. Turn it off for a reef without it. The other scenes start without one, and turning it on there puts a small clownfish in.
+- **How many.** One fish by default, or up to nine. They share the anemone and keep out of each other's way.
 - **Fish's lowest.** How far down the fish swim. At 0%, the default, they go all the way down among the anemone's arms and over the sand, then come back up. At 100% they keep near the top of their range, the way the fish swam in earlier versions. Anything between sets the bottom of the range part of the way up. It's for the reef only and stays grayed out on the aquarium's options, where the fish swim the whole tank.
 - **Fish size.** Smaller or bigger than usual, from -95% to +200%. The mark under the slider is the usual size, and the mouse moves it in steps of 5%.
 - **Size spread.** With two fish or more, how far apart their sizes are, up to 50% either way. The first fish keeps the size above, the next two are that much bigger and smaller, and the last two half as much.
-- **Show the crab.** On by default in both scenes. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close.
+- **Show the crab.** On by default on the reef and in the aquarium. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close. The kelp forest and the Surface have no crab, so its rows stay grayed out there.
+- **Crabs.** One by default, or up to nine.
 - **Crab's legs.** **Strokes**, the default, draws them as lines that run along each leg. **Outlined** draws them with an outline and a filling, like its claws.
 - **Crab size.** Smaller or bigger than usual, from -95% to +200%, like the fish.
+- **Show jellyfish.** On by default on the reef, with one moon jellyfish, and in the kelp forest, where three drift. It beats its bell to swim, sinks slowly between beats and trails its tentacles and frilled arms.
+- **Jellyfish.** How many, up to nine.
+- **Jellyfish size.** Smaller or bigger than usual, from -95% to +200%.
+- **Show manta rays.** On by default at the Surface, where three of them glide overhead.
 
-What's only for the fish is grayed out while they're hidden, and the same goes for the crab. The spread is grayed out with one fish.
+What's only for one animal is grayed out while it's hidden. The spread is grayed out with one fish. A few finer options, such as the number of manta rays and the Surface's look, are kept under `HKEY_CURRENT_USER\Software\AsciiReef` without a row of their own yet.
 
 <p align="center">
   <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 60 percent, the status line on, the time off, 30 fps, Reef colors, character size 100 percent and the Random scene. In the middle, the options for the reef: one fish at 0 percent lowest and usual size, size spread grayed out, the crab shown with Strokes legs. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
@@ -159,7 +165,7 @@ ASCII Reef writes problems to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. Set the 
 
 ## Credits
 
-ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows, the reef and the aquarium both. The look follows the ASCII aquarium clips posted by @ascii.lab.
+ASCII Reef was created by [a0s](https://github.com/a0s) as a macOS screen saver ([a0s/ascii-reef](https://github.com/a0s/ascii-reef), MIT licensed). This project ports it to Windows, all four scenes. [Ahmet Görkem Yavuz](https://github.com/ahmtgrkem) ported a0s's 1.5.0 to 1.9.0 (the jellyfish, the kelp forest, the manta rays, the Surface and the options that came with them). The look follows the ASCII aquarium clips posted by @ascii.lab.
 
 The live wallpaper gets behind the desktop icons the way Gerald Degeneve described in [Draw Behind Desktop Icons in Windows 8+](https://www.codeproject.com/Articles/856020/Draw-Behind-Desktop-Icons-in-Windows-plus) and the way [Lively Wallpaper](https://github.com/rocksdanister/lively) does it on Windows 11 24H2. Its dark tray menu uses the uxtheme calls written up in [ysc3839/win32-darkmode](https://github.com/ysc3839/win32-darkmode). Screen readers reach the Settings window through [AccessKit](https://github.com/AccessKit/accesskit).
 

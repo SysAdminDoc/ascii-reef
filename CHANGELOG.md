@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Two new scenes. The kelp forest has tall giant kelp, slanted sunbeams and three moon jellyfish drifting through it. The Surface looks up from the sea floor at the waves and the sun while manta rays glide overhead. **Scene** in Settings now offers Reef, Aquarium, Forest, Surface and Random, and Random picks one of the four for each monitor. This follows ASCII Reef 1.5.0 to 1.9.0 for macOS by a0s, ported by Ahmet Görkem Yavuz.
+- A moon jellyfish lives on the reef now too. It beats its bell to swim and sinks slowly between beats, trailing its tentacles and frilled arms. **Show jellyfish**, **Jellyfish** (how many) and **Jellyfish size** in Settings set it up for each scene, and turning it off gives you the reef as it was.
+- Up to nine fish, nine crabs and nine jellyfish in a scene, picked in Settings for each one. The Surface has three manta rays by default, up to five.
+- **OLED drift**, a new option, keeps the view gliding slowly back and forth over the scene by up to 10 characters either way, on top of the one-character shift every two minutes. It's off by default.
+- Sand the animals stir up hangs in the water for a while and veils what's behind it, and a jellyfish resting on the sand swims back up off it.
 - The status line is off by default now, so a fresh install shows only the reef. Turn on **Show the status line** in Settings to get the readout back. If you've saved your settings before, you keep whatever you had. This follows ASCII Reef 1.6.0 for macOS by a0s.
 - The live wallpaper holds a still picture while you're connected to the PC over Remote Desktop, the clock included, so the connection doesn't have to carry a moving desktop. It starts drawing again when you're back at the PC itself.
 - On Windows 11 24H2 and later, the live wallpaper keeps its windows when Explorer replaces the window that holds the desktop picture, which a slideshow can do with each new picture. It used to take all of them down and set itself up again, and now it only moves the new window back behind the reef.

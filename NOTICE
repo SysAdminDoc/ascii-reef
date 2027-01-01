@@ -8,8 +8,15 @@ ASCII Reef for macOS, by a0s
   The fish, the anemone, the crab, the sea floor, the way characters are
   picked and the music are a0s's design, and so are the school of up to five
   fish, the size options, the aquarium scene with its sea grass and giant
-  clam, and the choice between scenes (their 1.2.0). The simulation here is a
-  Rust port of their Swift code.
+  clam, and the choice between scenes (their 1.2.0), and the moon jellyfish,
+  the kelp forest, several crabs, hideable scenery, the manta rays, the
+  Surface scene, up to nine animals of a kind and OLED drift (their 1.5.0 to
+  1.9.0). The simulation here is a Rust port of their Swift code.
+
+Port of ASCII Reef 1.5.0 to 1.9.0, by Ahmet Görkem Yavuz (ahmtgrkem)
+  https://github.com/SysAdminDoc/ascii-reef/pull/1
+  The Rust port of those versions' jellyfish, kelp forest, manta rays and
+  Surface scene, and the Settings rows and options that came with them.
 
 The look follows the ASCII aquarium clips posted by @ascii.lab.
 
