@@ -2316,7 +2316,7 @@ impl Ui {
                 fill(b, 4.0, if hot { p.accent_hot } else { p.accent });
                 if hot && p.contrast {
                     // a contrast theme has no lighter shade to hover with
-                    stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 6.0, p.edge_hot, 1.5);
+                    stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 6.0, p.edge_hot, 2.0);
                 }
             }
             if on {
@@ -2450,8 +2450,8 @@ impl Ui {
                     // just outside the fill: inside it there's no room below the
                     // descenders in "fps". The chosen one's ring is in the text
                     // color, which shows against its highlight fill.
-                    let ring = rect(inner.left - 0.75, inner.top - 0.75, inner.right + 0.75, inner.bottom + 0.75);
-                    stroke(ring, 6.75, if i == chosen { p.outline } else { p.edge_hot }, 1.5);
+                    let ring = rect(inner.left - 1.0, inner.top - 1.0, inner.right + 1.0, inner.bottom + 1.0);
+                    stroke(ring, 7.0, if i == chosen { p.outline } else { p.edge_hot }, 2.0);
                 }
                 let color = if i == chosen {
                     p.on_accent
@@ -2557,7 +2557,7 @@ impl Ui {
                 // the fill can't change shade, so a ring inside it shows
                 // hover, thicker while pressed
                 let ring = rect(r.left + 3.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0);
-                stroke(ring, 6.0, p.on_accent, if down { 2.5 } else { 1.5 });
+                stroke(ring, 6.0, p.on_accent, if down { 3.0 } else { 2.0 });
             }
             text(label(Item::Done), &f.button, r, p.on_accent);
         }
