@@ -132,7 +132,7 @@ pub struct SceneOptions {
     /// the crab's legs drawn outlined and filled like its claws, or as
     /// strokes along them (the default)
     pub outlined_legs: bool,
-    /// how many fish, crabs, jellyfish, and mantas appear, COUNTS (1..=9)
+    /// how many appear, FISH_COUNTS or MANTA_COUNTS
     pub fish_count: u32,
     pub crab_count: u32,
     pub jelly_count: u32,
@@ -170,7 +170,7 @@ pub const FISH_COUNTS: std::ops::RangeInclusive<u32> = 1..=9;
 /// How many manta rays can appear (upstream Manta.species.most = 5).
 pub const MANTA_COUNTS: std::ops::RangeInclusive<u32> = 1..=5;
 
-/// The size range for fish, crabs, and jellyfish, in percent next to the usual.
+/// The size range for all four animals, in percent next to the usual.
 pub const SIZES: std::ops::RangeInclusive<i32> = -95..=200;
 
 /// Tentacle length range, in percent next to the usual.
@@ -181,6 +181,19 @@ pub const ARMS: std::ops::RangeInclusive<i32> = -90..=200;
 
 /// Jellyfish weight range, in percent next to the usual.
 pub const WEIGHTS: std::ops::RangeInclusive<i32> = -80..=100;
+
+/// Manta movement, in percent next to the usual.
+pub const PACE: std::ops::RangeInclusive<i32> = -50..=100;
+pub const LOOPS: std::ops::RangeInclusive<i32> = -100..=200;
+
+/// Slider and registry units. Tilt and hue are degrees, the two sun angles
+/// are tenths of a degree, and the other changes are percentages.
+pub const TILT: std::ops::RangeInclusive<i32> = 0..=55;
+pub const SUN_ANGLE: std::ops::RangeInclusive<i32> = -950..=950;
+pub const WAVES: std::ops::RangeInclusive<i32> = -100..=200;
+pub const HUE: std::ops::RangeInclusive<i32> = -70..=50;
+pub const VIVIDNESS: std::ops::RangeInclusive<i32> = -100..=50;
+pub const BRIGHTNESS: std::ops::RangeInclusive<i32> = -80..=30;
 
 /// The range of a spread, in percent either way.
 pub const SPREADS: std::ops::RangeInclusive<u32> = 0..=50;
@@ -277,8 +290,8 @@ impl SceneOptions {
             tentacles: get("Tentacles").map_or(d.tentacles, |v| clamp_i32(v as i32, TENTACLES)),
             arms: get("Arms").map_or(d.arms, |v| clamp_i32(v as i32, ARMS)),
             weight: get("Weight").map_or(d.weight, |v| clamp_i32(v as i32, WEIGHTS)),
-            manta_pace: get("MantaPace").map_or(d.manta_pace, |v| clamp_i32(v as i32, -50..=100)),
-            manta_loops: get("MantaLoops").map_or(d.manta_loops, |v| clamp_i32(v as i32, -100..=200)),
+            manta_pace: get("MantaPace").map_or(d.manta_pace, |v| clamp_i32(v as i32, PACE)),
+            manta_loops: get("MantaLoops").map_or(d.manta_loops, |v| clamp_i32(v as i32, LOOPS)),
             manta_black: get("MantaBlack").map_or(d.manta_black, |v| v != 0),
             fish_spread: get("FishSpread").map_or(d.fish_spread, clamp_spread),
             lowest_spread: get("LowestSpread").map_or(d.lowest_spread, clamp_spread),
@@ -314,8 +327,8 @@ impl SceneOptions {
             ("Tentacles", clamp_i32(self.tentacles, TENTACLES) as u32),
             ("Arms", clamp_i32(self.arms, ARMS) as u32),
             ("Weight", clamp_i32(self.weight, WEIGHTS) as u32),
-            ("MantaPace", clamp_i32(self.manta_pace, -50..=100) as u32),
-            ("MantaLoops", clamp_i32(self.manta_loops, -100..=200) as u32),
+            ("MantaPace", clamp_i32(self.manta_pace, PACE) as u32),
+            ("MantaLoops", clamp_i32(self.manta_loops, LOOPS) as u32),
             ("MantaBlack", self.manta_black as u32),
             ("FishSpread", clamp_spread(self.fish_spread)),
             ("LowestSpread", clamp_spread(self.lowest_spread)),
@@ -345,8 +358,8 @@ impl SceneOptions {
         scene.set_jelly_count(self.jelly_count as usize);
         scene.set_show_manta(self.manta);
         scene.set_manta_count(self.manta_count as usize);
-        scene.set_manta_pace(1.0 + clamp_i32(self.manta_pace, -50..=100) as f32 / 100.0);
-        scene.set_manta_loops(1.0 + clamp_i32(self.manta_loops, -100..=200) as f32 / 100.0);
+        scene.set_manta_pace(1.0 + clamp_i32(self.manta_pace, PACE) as f32 / 100.0);
+        scene.set_manta_loops(1.0 + clamp_i32(self.manta_loops, LOOPS) as f32 / 100.0);
         scene.set_manta_black(self.manta_black);
 
         // these rebuild what they size
@@ -498,16 +511,17 @@ impl Settings {
             SceneOptions::load_scenes(|name| read_dword(PCWSTR(named("", name).as_ptr())), &d);
         let so = d.surface_opts;
         let surface_opts = SurfaceOptions {
-            tilt_deg: read_dword(w!("SurfaceTilt")).map_or(so.tilt_deg, |v| (v.min(55)) as f32),
+            tilt_deg: read_dword(w!("SurfaceTilt")).map_or(so.tilt_deg, |v| v.min(*TILT.end() as u32) as f32),
             sunside_deg: read_dword(w!("SurfaceSunSide"))
-                .map_or(so.sunside_deg, |v| (v as i32).clamp(-950, 950) as f32 / 10.0),
+                .map_or(so.sunside_deg, |v| clamp_i32(v as i32, SUN_ANGLE) as f32 / 10.0),
             sunahead_deg: read_dword(w!("SurfaceSunAhead"))
-                .map_or(so.sunahead_deg, |v| (v as i32).clamp(-950, 950) as f32 / 10.0),
-            waves_pct: read_dword(w!("SurfaceWaves")).map_or(so.waves_pct, |v| (v as i32).clamp(-100, 200) as f32),
+                .map_or(so.sunahead_deg, |v| clamp_i32(v as i32, SUN_ANGLE) as f32 / 10.0),
+            waves_pct: read_dword(w!("SurfaceWaves")).map_or(so.waves_pct, |v| clamp_i32(v as i32, WAVES) as f32),
             style: read_dword(w!("SurfaceStyle")).map_or(so.style, SurfaceStyle::from_u32),
-            hue_deg: read_dword(w!("SurfaceHue")).map_or(so.hue_deg, |v| (v as i32).clamp(-70, 50) as f32),
-            vivid_pct: read_dword(w!("SurfaceVivid")).map_or(so.vivid_pct, |v| (v as i32).clamp(-100, 50) as f32),
-            bright_pct: read_dword(w!("SurfaceBright")).map_or(so.bright_pct, |v| (v as i32).clamp(-80, 30) as f32),
+            hue_deg: read_dword(w!("SurfaceHue")).map_or(so.hue_deg, |v| clamp_i32(v as i32, HUE) as f32),
+            vivid_pct: read_dword(w!("SurfaceVivid")).map_or(so.vivid_pct, |v| clamp_i32(v as i32, VIVIDNESS) as f32),
+            bright_pct: read_dword(w!("SurfaceBright"))
+                .map_or(so.bright_pct, |v| clamp_i32(v as i32, BRIGHTNESS) as f32),
         };
         Settings {
             music: read_dword(w!("Music")).map_or(d.music, |v| v != 0),
@@ -563,6 +577,30 @@ impl Settings {
         self.volume.min(100) as f64 / 100.0
     }
 
+    /// The scene controls' DWORDs, including the Surface's own appearance.
+    pub(crate) fn scene_values(&self) -> Vec<(Vec<u16>, u32)> {
+        let o = self.surface_opts;
+        let number = |v: f32, range| clamp_i32(v.round() as i32, range) as u32;
+        let mut values = self.reef.values("");
+        values.extend(self.tank.values("Tank"));
+        values.extend(self.forest.values("Forest"));
+        values.extend(self.surface.values("Surface"));
+        values.extend(
+            [
+                ("Tilt", number(o.tilt_deg, TILT)),
+                ("SunSide", number(o.sunside_deg * 10.0, SUN_ANGLE)),
+                ("SunAhead", number(o.sunahead_deg * 10.0, SUN_ANGLE)),
+                ("Waves", number(o.waves_pct, WAVES)),
+                ("Style", o.style as u32),
+                ("Hue", number(o.hue_deg, HUE)),
+                ("Vivid", number(o.vivid_pct, VIVIDNESS)),
+                ("Bright", number(o.bright_pct, BRIGHTNESS)),
+            ]
+            .map(|(name, v)| (named("Surface", name), v)),
+        );
+        values
+    }
+
     pub fn save(&self) -> windows::core::Result<()> {
         let mut key = HKEY::default();
         unsafe {
@@ -593,19 +631,8 @@ impl Settings {
             (w!("OledDrift"), self.oled_drift.min(100)),
             (w!("Scene"), self.scene.index()),
             (w!("Span"), self.span as u32),
-            (w!("SurfaceTilt"), (self.surface_opts.tilt_deg.round() as i32).clamp(0, 55) as u32),
-            (w!("SurfaceSunSide"), ((self.surface_opts.sunside_deg * 10.0).round() as i32).clamp(-950, 950) as u32),
-            (w!("SurfaceSunAhead"), ((self.surface_opts.sunahead_deg * 10.0).round() as i32).clamp(-950, 950) as u32),
-            (w!("SurfaceWaves"), (self.surface_opts.waves_pct.round() as i32).clamp(-100, 200) as u32),
-            (w!("SurfaceStyle"), self.surface_opts.style as u32),
-            (w!("SurfaceHue"), (self.surface_opts.hue_deg.round() as i32).clamp(-70, 50) as u32),
-            (w!("SurfaceVivid"), (self.surface_opts.vivid_pct.round() as i32).clamp(-100, 50) as u32),
-            (w!("SurfaceBright"), (self.surface_opts.bright_pct.round() as i32).clamp(-80, 30) as u32),
         ];
-        let mut scene = self.reef.values("");
-        scene.extend(self.tank.values("Tank"));
-        scene.extend(self.forest.values("Forest"));
-        scene.extend(self.surface.values("Surface"));
+        let scene = self.scene_values();
         let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
         let mut result = Ok(());
         for (name, v) in values {

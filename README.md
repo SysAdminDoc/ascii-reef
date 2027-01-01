@@ -50,23 +50,27 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Scene.** What the screen saver and the wallpaper show: **Reef**, **Aquarium**, **Forest**, **Surface** or **Random**, the default. Random picks one of the four for each monitor every time the screen saver or the wallpaper starts, so one screen can have the reef while the next has the kelp forest. Each monitor keeps its scene until the next start.
 - **One reef across all monitors.** Off by default. With two or more monitors, the screen saver and the wallpaper draw one scene as wide as all of them together instead of one on each, so a fish that swims off one screen comes in on the next at the same height. Characters are the same size on every monitor, the size the main monitor gets, even when the others use another display scale. Random picks one scene for the lot. Gaps in the layout, like a smaller monitor beside a bigger one, are part of the water too, so a fish can swim out of sight there for a moment.
 
-Each scene keeps its own animal options, down the middle column. **Options for** at the top of it picks the scene you're setting up, and the live scene beside the options switches with it. Picking a scene under **Scene** turns to its options too.
+Each scene keeps its own settings. **Options for** picks the scene you're editing and shows it in the live preview. Picking a specific scene under **Scene** also opens its options. Scroll the list below the tabs with the wheel or drag the thin bar on its right.
 
-- **Show the fish.** On by default on the reef. Turn it off for a reef without it. The other scenes start without one, and turning it on there puts a small clownfish in.
-- **How many.** One fish by default, or up to nine. They share the anemone and keep out of each other's way.
-- **Fish's lowest.** How far down the fish swim. At 0%, the default, they go all the way down among the anemone's arms and over the sand, then come back up. At 100% they keep near the top of their range, the way the fish swam in earlier versions. Anything between sets the bottom of the range part of the way up. It's for the reef only and stays grayed out on the aquarium's options, where the fish swim the whole tank.
-- **Fish size.** Smaller or bigger than usual, from -95% to +200%. The mark under the slider is the usual size, and the mouse moves it in steps of 5%.
-- **Size spread.** With two fish or more, how far apart their sizes are, up to 50% either way. The first fish keeps the size above, the next two are that much bigger and smaller, and the last two half as much.
-- **Show the crab.** On by default on the reef and in the aquarium. The crab walks the sea floor on its own errands, picks at the sand and eats, climbs in among the anemone's arms and rears up with its claws open when a fish comes too close. The kelp forest and the Surface have no crab, so its rows stay grayed out there.
-- **Crabs.** One by default, or up to nine.
-- **Crab's legs.** **Strokes**, the default, draws them as lines that run along each leg. **Outlined** draws them with an outline and a filling, like its claws.
-- **Crab size.** Smaller or bigger than usual, from -95% to +200%, like the fish.
-- **Show jellyfish.** On by default on the reef, with one moon jellyfish, and in the kelp forest, where three drift. It beats its bell to swim, sinks slowly between beats and trails its tentacles and frilled arms.
-- **Jellyfish.** How many, up to nine.
-- **Jellyfish size.** Smaller or bigger than usual, from -95% to +200%.
-- **Show manta rays.** On by default at the Surface, where three of them glide overhead.
+**Surface view** comes first when you pick the Surface.
 
-What's only for one animal is grayed out while it's hidden. The spread is grayed out with one fish. A few finer options, such as the number of manta rays and the Surface's look, are kept under `HKEY_CURRENT_USER\Software\AsciiReef` without a row of their own yet.
+- **Tilt** sets the camera angle. At 0° you look straight up. **Sun side** moves the sun left or right, and **Sun height** moves it ahead of or behind the camera. Both sun angles move in tenths of a degree.
+- **Waves** sets how rough the water is. **Style** draws the waves as **Outlines**, **Crests**, **Halftones** or **Whitecaps**.
+- **Hue** shifts the water from turquoise toward violet. **Vividness** changes how strong the colors are. **Brightness** adjusts the light on the water and the sun.
+
+The animal controls follow. Hide an animal and its settings gray out. With two or more of the same kind, you can use the spread below each slider to vary that setting by up to 50% either way. At 0% they all share the same setting.
+
+- **Show the fish** starts on for the reef. **How many** lets you keep one to nine clownfish.
+- **Fish's lowest** sets how far down the fish swim. At 0% they swim among the anemone's arms and over the sand. At 100% they stay near the top of their range. This slider and **Lowest spread** are active only on the reef.
+- **Fish size** goes from -95% to +200% in steps of 5% with the mouse. The mark under the slider shows the usual size. **Size spread** makes some fish bigger and others smaller.
+- **Show the crab** starts on for the reef and the aquarium. Crabs need a floor to walk on, so their controls appear only in those two scenes. **Crabs** sets the count from one to nine.
+- **Crab's legs** defaults to **Strokes**. Pick **Outlined** for legs drawn like the claws. **Crab size** and **Crab spread** work like the fish size controls.
+- **Show jellyfish** starts on for the reef and the kelp forest. **Jellyfish** sets the count from one to nine. The reef starts with one and the forest with three. Use **Jellyfish size** and **Jellyfish spread** to change their sizes.
+- **Tentacles** sets the length of the tentacles around the bell. **Mouth arms** sets the size of the four frilled arms underneath. Turn up **Weight** and the jellyfish sinks sooner between beats. Use **Tentacle spread**, **Arm spread** or **Weight spread** to vary each setting across the group.
+- **Show manta rays** starts on at the Surface, where three glide overhead. **Manta rays** sets the count from one to five. Pick **Black** or **Chevron** under **Manta colors**. **Manta size** and **Manta spread** set their sizes.
+- **Pace** changes how fast the rays swim. **Loops** sets how often they somersault while feeding. At -100% they never loop.
+
+**Scenery** comes last. Uncheck a piece to leave it out. The reef has the anemone and its mound, plus red sea fans. The aquarium has stones, sea grass and a clam. In the forest you can hide the kelp.
 
 <p align="center">
   <img src="docs/settings.png" width="820" alt="ASCII Reef settings in three columns. On the left, music in the screen saver on and on the wallpaper off, Quiet while other apps play sound grayed out, volume at 60 percent, the status line on, the time off, 30 fps, Reef colors, character size 100 percent and the Random scene. In the middle, the options for the reef: one fish at 0 percent lowest and usual size, size spread grayed out, the crab shown with Strokes legs. On the right, the live reef scene, 287 by 60 characters on this monitor, and a Done button">
@@ -74,7 +78,7 @@ What's only for one animal is grayed out while it's hidden. The spread is grayed
 
 The scene runs live beside the options, shaped like the monitor the window is on and with the same number of characters it gets there. Every option shows in it as you change it, apart from the music. It keeps moving while you drag the window around. It stops drawing while the window is minimized or sits on another virtual desktop, and while other windows cover nearly all of it. On a small screen the whole window is drawn smaller. A screen too narrow for both (under 80% of the size) gets just the options, as long as that draws them at least a tenth bigger. A short one keeps the scene, since leaving it out wouldn't make the options any bigger.
 
-The window follows **Text size** in Windows (Settings, Accessibility), up to 225%, and changes with it while it's open. Everything in it gets that much bigger. When that no longer fits the screen, the scene goes first and then the second column, so the options stack in one column under their scene's tab. A window taller than the screen scrolls, with the mouse wheel or the bar on its right edge, and moving through it with Tab or the arrow keys keeps the focused option in view. While it scrolls, the wheel moves the window rather than a slider under the pointer.
+The window follows **Text size** in Windows (Settings, Accessibility), up to 225%, even while it's open. When the larger controls no longer fit, the preview goes first. On a narrower screen the scene options move below the shared settings. If the window is taller than the screen, use the wheel or the bar at the far right to scroll it. Over the scene options, the wheel scrolls that list first. At either end it scrolls the window. Tab and the arrow keys keep the focused option in view.
 
 They're saved for your user account under `HKEY_CURRENT_USER\Software\AsciiReef` and apply the next time the screen saver starts. The live wallpaper picks them up right away. The window works from the keyboard as well (Tab, the arrow keys, Space, Enter and Escape). Screen readers such as Narrator get every option too, with its name and setting, and can change it. With a Windows contrast theme on, the window uses that theme's colors.
 
