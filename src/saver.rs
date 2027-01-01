@@ -42,7 +42,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use ascii_reef::gpu::{burn_in_shift, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
+use ascii_reef::gpu::{burn_in_shift, cell_width, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
 use ascii_reef::{ReefScene, SceneKind};
 
 use crate::clock::TimeFormat;
@@ -508,6 +508,29 @@ pub(crate) fn random_seed(salt: u64) -> u64 {
     (random_u64(salt) >> 1).max(1)
 }
 
+/// The reef that spans `screens` (monitors in physical pixels on the
+/// virtual desktop) with cells `cw` pixels wide: the box around them all,
+/// and its size in cells. Cells are twice as tall as wide.
+fn span_grid(screens: &[RECT], cw: u32) -> (RECT, usize, usize) {
+    let mut b = screens.first().copied().unwrap_or_default();
+    for r in screens {
+        b.left = b.left.min(r.left);
+        b.top = b.top.min(r.top);
+        b.right = b.right.max(r.right);
+        b.bottom = b.bottom.max(r.bottom);
+    }
+    let (w, h) = ((b.right - b.left).max(0) as u32, (b.bottom - b.top).max(0) as u32);
+    let cw = cw.max(1);
+    (b, w.div_ceil(cw) as usize, h.div_ceil(cw * 2) as usize)
+}
+
+/// Where the reef's top left corner lies on the monitor `screen`, in that
+/// monitor's pixels: (0, 0) on the one holding the corner, negative on the
+/// others.
+fn slice_at(reef: RECT, screen: RECT) -> (i32, i32) {
+    (reef.left - screen.left, reef.top - screen.top)
+}
+
 struct View {
     hwnd: HWND,
     target: Option<WindowTarget>,
@@ -588,6 +611,8 @@ struct App {
     shift_start: u64,
     /// where the picture sits now, in whole cells (None before the first frame)
     shift: Option<(i32, i32)>,
+    /// the one reef across every monitor, while Settings ask for it
+    span: Option<ReefScene>,
 }
 
 /// Seconds between the picture's one-cell moves. `ASCIIREEF_SHIFT_EVERY`
@@ -657,6 +682,7 @@ impl App {
                     };
                     let mut v = View::new(hwnd);
                     v.drawn = toss_for(&mut self.coins, *r, hwnd.0 as u64);
+                    v.screen = *r;
                     self.views.push(v);
                 }
                 if let Some(first) = self.views.first() {
@@ -944,6 +970,10 @@ impl App {
             self.shift = Some(shift);
         }
         let clock = self.clock_text();
+        if self.spans() {
+            return self.frame_span(step, steps, shift, clock);
+        }
+        self.span = None;
         let mut drew = false;
         for v in &mut self.views {
             if v.covered {
@@ -959,20 +989,8 @@ impl App {
                 v.clock_shown = Some(clock.clone());
                 continue;
             }
-            match &mut v.target {
-                None => match WindowTarget::new(&self.gpu, v.hwnd, w, h) {
-                    Ok(t) => v.target = Some(t),
-                    Err(e) => {
-                        log::error(format!("cannot make a swap chain: {e}"));
-                        return false;
-                    }
-                },
-                Some(t) => {
-                    if let Err(e) = t.resize(&self.gpu, w, h) {
-                        log::error(format!("resize to {w}x{h} failed: {e}"));
-                        return false;
-                    }
-                }
+            if !swap_chain(&self.gpu, v, w, h) {
+                return false;
             }
             let dpi = if v.dpi != 0 { v.dpi } else { unsafe { GetDpiForWindow(v.hwnd) } };
             let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
@@ -1053,6 +1071,109 @@ impl App {
         true
     }
 
+    /// Whether one reef spans every monitor: Settings ask for it, and the
+    /// screen saver or the wallpaper has more than one monitor.
+    fn spans(&self) -> bool {
+        self.settings.span && matches!(self.mode, Mode::Full | Mode::Wallpaper) && self.views.len() > 1
+    }
+
+    /// `frame` with one reef across every monitor: a scene as big as the box
+    /// around them all, moved and drawn once a frame, with each monitor
+    /// showing its part. Cells are one size everywhere in physical pixels,
+    /// the size the main monitor would get, so a fish crossing from one
+    /// monitor to the next keeps its row.
+    fn frame_span(&mut self, step: f32, steps: u32, shift: (i32, i32), clock: Option<String>) -> bool {
+        let screens: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
+        let main = self.views.iter().find(|v| v.screen.left == 0 && v.screen.top == 0).unwrap_or(&self.views[0]);
+        let dpi = if main.dpi != 0 { main.dpi } else { unsafe { GetDpiForWindow(main.hwnd) } };
+        let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+        let (mw, mh) = (
+            (main.screen.right - main.screen.left).max(16) as u32,
+            (main.screen.bottom - main.screen.top).max(16) as u32,
+        );
+        let cw = cell_width(mw, mh, scale, (self.settings.char_size as f64 / 100.0).clamp(0.5, 2.0));
+        let (reef, cols, rows) = span_grid(&screens, cw);
+        // one scene for them all, so Random picks one for them all
+        let kind = self.settings.scene.kind(self.views[0].drawn);
+        let hidden = self.settings.options(kind).hidden;
+        let stale = self.span.as_ref().is_none_or(|s| {
+            s.cols != cols || s.rows != rows || s.kind != kind || s.hidden != hidden || s.time > SCENE_HOURS * 3600.0
+        });
+        if stale {
+            self.seeds += 1;
+            let seed = random_seed(self.seeds);
+            let settings = &self.settings;
+            let scene = ReefScene::scattered_with_hidden(kind, cols, rows, 2.0, seed, hidden, |s| settings.apply(s));
+            let at = scene.fish().pos;
+            log::info(format!(
+                "one reef across {} monitors: {kind:?} {cols}x{rows} cells of {cw}x{} px over {}x{} px from ({}, {}), \
+                 seed {seed}, fish at ({:.2}, {:.2}, {:.2})",
+                screens.len(),
+                cw * 2,
+                reef.right - reef.left,
+                reef.bottom - reef.top,
+                reef.left,
+                reef.top,
+                at.x,
+                at.y,
+                at.z
+            ));
+            self.span = Some(scene);
+        }
+        let size = ((reef.right - reef.left) as u32, (reef.bottom - reef.top) as u32);
+        let mut ready = Vec::new();
+        for (i, v) in self.views.iter_mut().enumerate() {
+            if v.covered {
+                continue;
+            }
+            let mut rc = RECT::default();
+            let sized = unsafe { GetClientRect(v.hwnd, &mut rc) }.is_ok();
+            let (w, h) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+            if !sized || w < 16 || h < 16 {
+                v.clock_shown = Some(clock.clone());
+                continue;
+            }
+            if !swap_chain(&self.gpu, v, w, h) {
+                return false;
+            }
+            let at = slice_at(reef, v.screen);
+            if let Err(e) = v.grid.layout_slice(&self.gpu, (w, h), (cols, rows, cw), at, size) {
+                log::error(format!("layout for {w}x{h} of the reef failed: {e}"));
+                return false;
+            }
+            // the monitors' own scenes aren't needed while the reef spans them
+            v.scene = None;
+            ready.push(i);
+        }
+        let (Some(scene), Some(&first)) = (&mut self.span, ready.first()) else { return true };
+        scene.show_hud = self.settings.status_line;
+        scene.clock = clock.clone();
+        scene.fps = self.views[first].fps.fps;
+        self.settings.apply(scene);
+        move_scene(scene, step, steps);
+        scene.render();
+        for i in ready {
+            let v = &mut self.views[i];
+            let Some(target) = &v.target else { continue };
+            match target.rtv() {
+                Some(rtv) => {
+                    v.grid.shift = shift;
+                    v.grid.draw(&self.gpu, scene, self.settings.theme, rtv);
+                }
+                None => target.clear(&self.gpu),
+            }
+            if !target.present() {
+                log::warn("the GPU was removed or reset");
+                return false;
+            }
+            v.frames += 1;
+            v.fps.shown(Instant::now());
+            v.clock_shown = Some(clock.clone());
+        }
+        self.drawn += step as f64 * steps as f64;
+        true
+    }
+
     /// The music, every time round the loop: on while Settings say so and
     /// nothing asks for quiet, faded out when something does, tried again
     /// later when it fails. The screen saver and the wallpaper each have
@@ -1127,6 +1248,27 @@ impl App {
             }
         }
     }
+}
+
+/// A swap chain of `w` by `h` pixels for view `v`, made or resized. False
+/// when that fails (the GPU went away).
+fn swap_chain(gpu: &Gpu, v: &mut View, w: u32, h: u32) -> bool {
+    match &mut v.target {
+        None => match WindowTarget::new(gpu, v.hwnd, w, h) {
+            Ok(t) => v.target = Some(t),
+            Err(e) => {
+                log::error(format!("cannot make a swap chain: {e}"));
+                return false;
+            }
+        },
+        Some(t) => {
+            if let Err(e) = t.resize(gpu, w, h) {
+                log::error(format!("resize to {w}x{h} failed: {e}"));
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn register_class() -> Result<()> {
@@ -1248,6 +1390,7 @@ pub fn run(mode: Mode) -> i32 {
         shift_every: shift_every(),
         shift_start: random_u64(SHIFT_PLACES) % SHIFT_PLACES,
         shift: None,
+        span: None,
     };
     if wallpaper {
         match Wallpaper::start() {
@@ -1457,6 +1600,30 @@ mod tests {
                 && runs.contains(&SceneKind::Forest)
                 && runs.contains(&SceneKind::Surface)
         );
+    }
+
+    #[test]
+    fn one_reef_covers_every_monitor_in_cells_of_one_size() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // side by side at the same height: one row of cells runs across both
+        let (main, right) = (r(0, 0, 1920, 1080), r(1920, 0, 3840, 1080));
+        let (reef, cols, rows) = span_grid(&[main, right], 17);
+        assert_eq!((reef, cols, rows), (r(0, 0, 3840, 1080), 226, 32));
+        assert_eq!((slice_at(reef, main), slice_at(reef, right)), ((0, 0), (-1920, 0)));
+        // the last pixel on the left monitor and the first on the right are
+        // neighbors in the reef, in the same row
+        let cell = |(x, y): (i32, i32), at: (i32, i32)| ((x - at.0).div_euclid(17), (y - at.1).div_euclid(34));
+        assert_eq!(cell((1919, 500), slice_at(reef, main)), (112, 14));
+        assert_eq!(cell((0, 500), slice_at(reef, right)), (112, 14));
+        assert_eq!(cell((4, 500), slice_at(reef, right)), (113, 14));
+        // a smaller monitor to the left and lower down, at another scale:
+        // the reef's box starts at its left edge and the main monitor's top
+        let left = r(-1280, 200, 0, 920);
+        let (reef, cols, rows) = span_grid(&[main, left], 17);
+        assert_eq!((reef, cols, rows), (r(-1280, 0, 1920, 1080), 189, 32));
+        assert_eq!((slice_at(reef, main), slice_at(reef, left)), ((-1280, 0), (0, -200)));
+        // a fish at desktop height 500 is in row 14 on either monitor
+        assert_eq!(cell((1279, 300), slice_at(reef, left)).1, cell((0, 500), slice_at(reef, main)).1);
     }
 
     #[test]

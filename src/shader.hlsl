@@ -13,6 +13,8 @@ cbuffer Uniforms : register(b0) {
     float4 tint;       // rgb and 1 for one phosphor color, all 0 for the reef's own
     float4 waterTop;   // the scene's water at the top of the picture, and at its bottom
     float4 waterDeep;
+    float4 frame;      // the water's own rectangle on this target, pixels: the
+                       // whole target, or the whole reef when it spans monitors
 };
 
 Texture2D<float4> cells : register(t0);
@@ -27,7 +29,7 @@ float4 vs_main(uint vid : SV_VertexID) : SV_Position {
 
 float4 ps_main(float4 pos : SV_Position) : SV_Target {
     float2 frag = pos.xy;
-    float2 uv = frag / float2(rw, rh);
+    float2 uv = (frag - frame.xy) / frame.zw;
 
     // deep water: a little lighter where the light comes in
     float3 col = lerp(waterTop.rgb, waterDeep.rgb, smoothstep(0.0, 0.9, uv.y));

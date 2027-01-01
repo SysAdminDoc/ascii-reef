@@ -46,6 +46,8 @@ pub struct Settings {
     pub oled_drift: u32,
     /// which scene the saver and the wallpaper show
     pub scene: SceneChoice,
+    /// one reef across all the monitors instead of one on each; off by default
+    pub span: bool,
     /// what's in the water in each scene
     pub reef: SceneOptions,
     pub tank: SceneOptions,
@@ -462,6 +464,7 @@ impl Default for Settings {
             pause_on_battery: false,
             oled_drift: 0,
             scene: SceneChoice::Random,
+            span: false,
             reef: SceneOptions::REEF,
             tank: SceneOptions::TANK,
             forest: SceneOptions::FOREST,
@@ -520,6 +523,7 @@ impl Settings {
             pause_on_battery: read_dword(w!("PauseOnBattery")).map_or(d.pause_on_battery, |v| v != 0),
             oled_drift: read_dword(w!("OledDrift")).map_or(d.oled_drift, |v| if v < 3 { 0 } else { v.clamp(5, 100) }),
             scene: read_dword(w!("Scene")).map_or(d.scene, SceneChoice::from_index),
+            span: read_dword(w!("Span")).map_or(d.span, |v| v != 0),
             reef,
             tank,
             forest,
@@ -588,6 +592,7 @@ impl Settings {
             (w!("PauseOnBattery"), self.pause_on_battery as u32),
             (w!("OledDrift"), self.oled_drift.min(100)),
             (w!("Scene"), self.scene.index()),
+            (w!("Span"), self.span as u32),
             (w!("SurfaceTilt"), (self.surface_opts.tilt_deg.round() as i32).clamp(0, 55) as u32),
             (w!("SurfaceSunSide"), ((self.surface_opts.sunside_deg * 10.0).round() as i32).clamp(-950, 950) as u32),
             (w!("SurfaceSunAhead"), ((self.surface_opts.sunahead_deg * 10.0).round() as i32).clamp(-950, 950) as u32),

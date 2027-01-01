@@ -67,7 +67,7 @@ const ROW_TOP: f32 = 66.0;
 const ROW_H: f32 = 36.0;
 /// The option rows, top to bottom: the first LEFT down the left, the
 /// scene's own down the middle (under the tab, Item::Shown).
-const ROWS: [Item; 25] = [
+const ROWS: [Item; 26] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -80,6 +80,7 @@ const ROWS: [Item; 25] = [
     Item::Colors,
     Item::Size,
     Item::Scene,
+    Item::Span,
     Item::Fish,
     Item::Count,
     Item::Lowest,
@@ -94,7 +95,7 @@ const ROWS: [Item; 25] = [
     Item::JellySize,
     Item::Manta,
 ];
-const LEFT: usize = 12;
+const LEFT: usize = 13;
 const RIGHT: usize = ROWS.len() - LEFT;
 const TALL: usize = if LEFT > RIGHT { LEFT } else { RIGHT };
 const H: f32 = ROW_TOP + ROW_H * TALL as f32 + 72.0;
@@ -301,6 +302,8 @@ enum Item {
     Size,
     /// which scene the screen saver and the wallpaper draw
     Scene,
+    /// one reef across all the monitors
+    Span,
     /// the tab over the middle column: whose options it shows, and which
     /// scene draws beside them
     Shown,
@@ -320,7 +323,7 @@ enum Item {
     Done,
 }
 
-const ORDER: [Item; 27] = [
+const ORDER: [Item; 28] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
@@ -333,6 +336,7 @@ const ORDER: [Item; 27] = [
     Item::Colors,
     Item::Size,
     Item::Scene,
+    Item::Span,
     Item::Shown,
     Item::Fish,
     Item::Count,
@@ -350,13 +354,14 @@ const ORDER: [Item; 27] = [
     Item::Done,
 ];
 
-const CHECKBOXES: [Item; 10] = [
+const CHECKBOXES: [Item; 11] = [
     Item::Music,
     Item::WallMusic,
     Item::GiveWay,
     Item::Status,
     Item::Clock,
     Item::Battery,
+    Item::Span,
     Item::Fish,
     Item::Crab,
     Item::Jelly,
@@ -602,6 +607,7 @@ fn label(item: Item) -> &'static str {
         Item::Colors => "Colors",
         Item::Size => "Character size",
         Item::Scene => "Scene",
+        Item::Span => "One reef across all monitors",
         Item::Shown => "Options for",
         Item::Fish => "Show the fish",
         Item::Count => "How many",
@@ -631,6 +637,7 @@ fn checked(s: &Settings, shown: SceneKind, item: Item) -> Option<bool> {
         Item::Status => Some(s.status_line),
         Item::Clock => Some(s.clock),
         Item::Battery => Some(s.pause_on_battery),
+        Item::Span => Some(s.span),
         Item::Fish => Some(o.fish),
         Item::Crab => Some(o.crab),
         Item::Jelly => Some(o.jelly),
@@ -1446,6 +1453,10 @@ impl Ui {
             }
             Item::Battery => {
                 self.s.pause_on_battery = !self.s.pause_on_battery;
+                self.save();
+            }
+            Item::Span => {
+                self.s.span = !self.s.span;
                 self.save();
             }
             Item::Fish => {
@@ -2866,7 +2877,8 @@ mod tests {
     #[test]
     fn one_column_holds_every_row_in_the_tab_order() {
         // the rows go down in the order Tab takes them, the tab between the
-        // scene and its options, all inside the column and above Done
+        // left column's last row and the scene's options, all inside the
+        // column and above Done
         let done = row(Item::Done, ONE);
         assert_eq!(done.right, ONE - PAD);
         assert_eq!(done.bottom, H1 - 22.0);
@@ -2878,7 +2890,7 @@ mod tests {
                 assert_eq!(r.top, rows[n - 1].bottom, "{:?}", ORDER[n]);
             }
         }
-        assert_eq!(row(Item::Shown, ONE).top, row(Item::Scene, ONE).bottom);
+        assert_eq!(row(Item::Shown, ONE).top, row(Item::Span, ONE).bottom);
         assert_eq!(row(Item::Fish, ONE).top, row(Item::Shown, ONE).bottom);
         assert!(ORDER[..ORDER.len() - 1].iter().all(|&i| column(i, ONE) == 0.0));
     }
@@ -2942,7 +2954,8 @@ mod tests {
         let d = Settings::default();
         // from the left column to the tab, into the middle and on
         assert_eq!(next_focus(&d, Reef, Item::Size, 1), Item::Scene);
-        assert_eq!(next_focus(&d, Reef, Item::Scene, 1), Item::Shown);
+        assert_eq!(next_focus(&d, Reef, Item::Scene, 1), Item::Span);
+        assert_eq!(next_focus(&d, Reef, Item::Span, 1), Item::Shown);
         assert_eq!(next_focus(&d, Reef, Item::Shown, 1), Item::Fish);
         assert_eq!(next_focus(&d, Reef, Item::Fish, -1), Item::Shown);
         // one fish: the spread is skipped
@@ -3046,6 +3059,7 @@ mod tests {
             (Item::Colors, Role::RadioGroup, "Colors"),
             (Item::Size, Role::Slider, "Character size"),
             (Item::Scene, Role::RadioGroup, "Scene"),
+            (Item::Span, Role::CheckBox, "One reef across all monitors"),
             (Item::Shown, Role::RadioGroup, "Options for"),
             (Item::Fish, Role::CheckBox, "Show the fish"),
             (Item::Count, Role::RadioGroup, "How many"),
@@ -3114,6 +3128,7 @@ mod tests {
             status_line: false,
             clock: true,
             pause_on_battery: true,
+            span: true,
             frame_rate: 60,
             theme: Theme::ALL[2],
             char_size: 150,
@@ -3129,13 +3144,14 @@ mod tests {
             Item::Status,
             Item::Clock,
             Item::Battery,
+            Item::Span,
             Item::Fish,
             Item::Crab,
             Item::Jelly,
             Item::Manta,
         ];
         let on: Vec<Option<Toggled>> = boxes.iter().map(|&i| node(&tree, item_id(i)).toggled()).collect();
-        let want = [false, true, true, false, true, true, true, false, true, false];
+        let want = [false, true, true, false, true, true, true, true, false, true, false];
         assert_eq!(on, want.map(|b| Some(if b { Toggled::True } else { Toggled::False })));
         assert_eq!(reads(&tree, Item::Volume), (Some(35.0), Some(0.0), Some(100.0), Some("35%"), false));
         // the size where 150% draws on this monitor

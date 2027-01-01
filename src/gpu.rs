@@ -205,7 +205,7 @@ impl Gpu {
         unsafe { device.CreateRasterizerState(&rd, Some(&mut raster))? };
 
         let bd = D3D11_BUFFER_DESC {
-            ByteWidth: 96,
+            ByteWidth: 112,
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
             ..Default::default()
@@ -380,6 +380,9 @@ pub struct Grid {
     size: f64,
     origin_x: f32,
     origin_y: f32,
+    /// where the water's gradient and vignette lie on the target, in
+    /// pixels: the target itself, or the whole reef across the monitors
+    frame: [f32; 4],
     atlas: Option<ID3D11ShaderResourceView>,
     cells: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     glow: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
@@ -405,6 +408,7 @@ impl Grid {
             size: 1.0,
             origin_x: 0.0,
             origin_y: 0.0,
+            frame: [0.0; 4],
             atlas: None,
             cells: None,
             glow: None,
@@ -440,6 +444,43 @@ impl Grid {
         self.rows = rows;
         self.origin_x = ((wf - (cols as f64 * cw as f64)) / 2.0).round() as f32;
         self.origin_y = ((hf - (rows as f64 * (cw * 2) as f64)) / 2.0).round() as f32;
+        self.frame = [0.0, 0.0, wf as f32, hf as f32];
+        self.make(gpu, cw)?;
+        Ok(true)
+    }
+
+    /// One monitor's part of a reef that spans them all: the whole reef's
+    /// `cols` by `rows` cells of `cw` pixels, with its top left corner at
+    /// `at` on this `w` by `h` target (negative on every monitor but the
+    /// one holding that corner), and the water `reef` pixels across.
+    /// Returns false if nothing changed.
+    pub fn layout_slice(
+        &mut self,
+        gpu: &Gpu,
+        (w, h): (u32, u32),
+        (cols, rows, cw): (usize, usize, u32),
+        at: (i32, i32),
+        reef: (u32, u32),
+    ) -> Result<bool> {
+        let cw = cw.max(1);
+        let frame = [at.0 as f32, at.1 as f32, reef.0.max(1) as f32, reef.1.max(1) as f32];
+        if w == self.target_w
+            && h == self.target_h
+            && (cols, rows, cw) == (self.cols, self.rows, self.cell_w)
+            && frame == self.frame
+            && self.atlas.is_some()
+        {
+            return Ok(false);
+        }
+        self.target_w = w;
+        self.target_h = h;
+        // no character size for `layout` to find unchanged
+        self.size = f64::NAN;
+        self.cols = cols;
+        self.rows = rows;
+        self.origin_x = frame[0];
+        self.origin_y = frame[1];
+        self.frame = frame;
         self.make(gpu, cw)?;
         Ok(true)
     }
@@ -461,6 +502,7 @@ impl Grid {
         self.rows = rows;
         self.origin_x = 0.0;
         self.origin_y = 0.0;
+        self.frame = [0.0, 0.0, w as f32, h as f32];
         self.make(gpu, cw)?;
         Ok(true)
     }
@@ -496,7 +538,7 @@ impl Grid {
         let tint = theme.tint();
         // the water behind everything: each scene has its own
         let (top, deep) = scene.water();
-        let u: [f32; 24] = [
+        let u: [f32; 28] = [
             self.origin_x + (self.shift.0 * self.cell_w as i32) as f32,
             self.origin_y + (self.shift.1 * self.cell_h as i32) as f32,
             self.cell_w as f32,
@@ -521,6 +563,10 @@ impl Grid {
             deep.y,
             deep.z,
             0.0,
+            self.frame[0],
+            self.frame[1],
+            self.frame[2],
+            self.frame[3],
         ];
         let ctx = &gpu.ctx;
         unsafe {
