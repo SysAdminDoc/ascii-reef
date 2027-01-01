@@ -1153,7 +1153,7 @@ impl Ui {
 
     /// Scrolls so that `item` shows, with a little room round it: the
     /// first rows bring the title with them, Done the bottom.
-    fn into_view(&mut self, item: Item) {
+    fn scroll_into_view(&mut self, item: Item) {
         let (r, view) = (row(item, self.width), self.view());
         if item == Item::Done {
             self.scroll_to(self.most());
@@ -1168,7 +1168,7 @@ impl Ui {
     /// the focus in view.
     fn settle(&mut self) {
         self.scroll = self.scroll.clamp(0.0, self.most());
-        self.into_view(self.focus);
+        self.scroll_into_view(self.focus);
         self.redraw();
     }
 
@@ -1505,7 +1505,7 @@ impl Ui {
 
     fn move_focus(&mut self, step: isize) {
         self.focus = next_focus(&self.s, self.shown, self.focus, step);
-        self.into_view(self.focus);
+        self.scroll_into_view(self.focus);
         self.keys = true;
         self.redraw();
     }
@@ -1570,7 +1570,7 @@ impl Ui {
     fn access_action(&mut self, request: &ActionRequest) -> After {
         let Some((item, segment)) = access_target(request.target_node) else { return After::Nothing };
         if request.action == Action::ScrollIntoView {
-            self.into_view(item);
+            self.scroll_into_view(item);
             return After::Nothing;
         }
         // the tray may have changed a setting while another window was active
@@ -1579,7 +1579,7 @@ impl Ui {
             return After::Nothing;
         }
         self.focus = item;
-        self.into_view(item);
+        self.scroll_into_view(item);
         self.keys = true;
         self.redraw();
         let value = self.slider(item).map(|(v, _, _)| v);
