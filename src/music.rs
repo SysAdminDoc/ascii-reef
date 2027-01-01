@@ -126,7 +126,7 @@ impl Music {
             log::warn("Media Foundation is not available (Windows N without the Media Feature Pack?); no music");
             return None;
         };
-        if let Err(e) = unsafe { startup(MF_VERSION, MFSTARTUP_FULL) }.ok() {
+        if let Err(e) = unsafe { startup(MF_VERSION, MFSTARTUP_NOSOCKET) }.ok() {
             log::warn(format!("MFStartup failed: {e}; no music"));
             return None;
         }
