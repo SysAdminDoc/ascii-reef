@@ -17,20 +17,30 @@ path = "src/lib.rs"
 [[bin]]
 name = "AsciiReef"
 path = "src/main.rs"
+required-features = ["app"]
 
 # Off-screen renderer: PNG frames, raw video for ffmpeg, plain text.
 [[bin]]
 name = "reef-render"
 path = "src/bin/reef-render.rs"
+required-features = ["app"]
+
+# `app` is everything that draws on Windows. The simulation needs none of it,
+# and the windows crate with AccessKit's features takes more than 3 GB to
+# compile, so the parity test builds examples/dump with --no-default-features.
+[features]
+default = ["app"]
+app = ["dep:windows", "dep:windows-core", "dep:windows-numerics", "dep:accesskit", "dep:accesskit_windows"]
 
 [dependencies]
 png = "0.18"
 # the Settings window for screen readers (UI Automation)
-accesskit = "0.25.2"
-accesskit_windows = "0.35.2"
+accesskit = { version = "0.25.2", optional = true }
+accesskit_windows = { version = "0.35.2", optional = true }
 
 [dependencies.windows]
 version = "0.62"
+optional = true
 features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -70,10 +80,12 @@ features = [
 
 [dependencies.windows-core]
 version = "0.62"
+optional = true
 
 # Vector2 for Direct2D's DrawGlyphRun
 [dependencies.windows-numerics]
 version = "0.3"
+optional = true
 
 [build-dependencies]
 embed-resource = "3"

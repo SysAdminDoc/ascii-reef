@@ -39,6 +39,10 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+      # parity\run.ps1 builds the simulation on its own, without the app feature
+      - name: Simulation without the app feature
+        run: cargo build --locked --no-default-features --example dump
+
   # Builds on the oldest Rust that Cargo.toml's rust-version promises, so an
   # API from a newer release can't slip in unnoticed.
   msrv:
