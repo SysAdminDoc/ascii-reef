@@ -2368,8 +2368,12 @@ impl Ui {
             // thinner than the fill to keep the two apart
             let t = if p.contrast { 1.0 } else { 2.0 };
             fill(rect(left, y - t, right, y + t), t, if on { p.track } else { p.track_off });
-            // relative amounts fill from zero, either way
-            let from = if item.relative() { at(0) } else { left };
+            // relative amounts and the angles either side of 0 fill from 0, either way
+            let from = if item.relative() || matches!(item, Item::Hue | Item::SunSide | Item::SunHeight) {
+                at(0)
+            } else {
+                left
+            };
             let (a, b) = (from.min(x), from.max(x));
             fill(rect(a, y - 2.0, b.max(a + 0.1), y + 2.0), 2.0, if on { p.accent } else { p.off });
             // a mark at the usual amount
