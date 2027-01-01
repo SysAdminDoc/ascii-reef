@@ -1178,6 +1178,11 @@ fn access_tree(a: &Access) -> TreeUpdate {
 
     let mut window = Node::new(Role::Window);
     window.set_label("ASCII Reef Settings");
+    // accesskit_windows 0.35 gives Role::Window the ARIA role "region", which
+    // Narrator reads as the control type; UIA takes the localized control type
+    // only from the role description (AccessKit #938). Drop this once a
+    // release maps Window itself.
+    window.set_role_description("window");
     window.set_children(children);
     // no bounds: UI Automation takes the window's own rectangle, title bar
     // included, for a provider's root
@@ -3478,6 +3483,8 @@ mod tests {
         }
         let window = node(&tree, WINDOW_ID);
         assert_eq!((window.role(), window.label()), (Role::Window, Some("ASCII Reef Settings")));
+        // UIA's localized control type, so Narrator doesn't say "region"
+        assert_eq!(window.role_description(), Some("window"));
         assert_eq!(tree.tree.as_ref().map(|t| t.root), Some(WINDOW_ID));
         // the left column and the tab, the middle column in a group, the line
         // under the scene, the footer and Done

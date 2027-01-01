@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Screen readers call the Settings window a window. Narrator used to read it as a "region", which is what it calls part of a web page.
+
 ## v1.3.0 - 2027-01-01
 
 - Settings has a row for every scene option now. The Surface gets its view settings up top (tilt, where the sun sits, how rough the waves are and how they're drawn, plus the water's hue, vividness and brightness). Jellyfish get tentacle length, mouth arms and weight, and manta rays get their count, colors, size, pace and loops. With two or more of an animal, a spread under each size and shape (and under the fish's lowest level) makes them differ by up to 50% either way. **Scenery** at the bottom leaves out the anemone, the sea fans, the kelp or the aquarium's stones, sea grass and clam. Most of these used to be registry values only. The list scrolls with the wheel or the thin bar beside it, so the wheel over it no longer moves the slider under the pointer.
