@@ -96,10 +96,9 @@ const SCENE_TOP: f32 = ROW_TOP + 6.0;
 const SCENE_BOTTOM: f32 = H - 72.0 - 28.0;
 const WIDE: f32 = SCENE_L + SCENE_W + PAD;
 /// One column, where Windows' text size leaves no room for two: the
-/// scene's options go under the rest, after their tab, and the window
-/// scrolls.
+/// scene's options go under the rest, after their tab, all of them, and
+/// only the window scrolls.
 const ONE: f32 = W;
-const H1: f32 = H + ROW_H + COLUMN_H;
 /// The most Windows' Text size setting goes up to.
 const MOST_TEXT: f32 = 2.25;
 /// On a screen too small for the window, everything is drawn smaller, down
@@ -495,13 +494,20 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// How tall the options are in a window `width` wide.
-fn height(width: f32) -> f32 {
+/// How tall the options are in a window `width` wide with scene `shown`'s
+/// options: in one column that's all its rows, and the footer under them.
+fn height(width: f32, shown: SceneKind) -> f32 {
     if width < NARROW {
-        H1
+        Rows { width, shown, offset: 0.0 }.viewport().bottom + H - ROW_TOP - COLUMN_H
     } else {
         H
     }
+}
+
+/// The tallest the options get in a window `width` wide, whichever scene's
+/// tab is picked, so the window keeps its size when the tab changes.
+fn tallest(width: f32) -> f32 {
+    SceneKind::ALL.into_iter().map(|shown| height(width, shown)).fold(H, f32::max)
 }
 
 /// Row positions include the scene column's scroll. The window's own
@@ -514,24 +520,35 @@ struct Rows {
 }
 
 impl Rows {
+    /// Where the scene's rows show. In one column that's all of them, since
+    /// a list that scrolls inside a window that scrolls is hard to use.
     fn viewport(self) -> D2D_RECT_F {
-        let (x, y) = if self.width < NARROW { (0.0, ROW_TOP + COLUMN_H + ROW_H) } else { (W, ROW_TOP) };
-        rect(x, y, x + W, y + COLUMN_H)
+        if self.width < NARROW {
+            let y = ROW_TOP + COLUMN_H + ROW_H;
+            rect(0.0, y, W, y + self.all())
+        } else {
+            rect(W, ROW_TOP, 2.0 * W, ROW_TOP + COLUMN_H)
+        }
+    }
+
+    /// How tall the scene's rows are together.
+    fn all(self) -> f32 {
+        items(self.shown).filter(|i| i.middle()).count() as f32 * ROW_H
     }
 
     fn most(self) -> f32 {
-        let count = items(self.shown).filter(|i| i.middle()).count();
-        (count as f32 * ROW_H - COLUMN_H).max(0.0)
+        let view = self.viewport();
+        (self.all() - (view.bottom - view.top)).max(0.0)
     }
 
     fn iter(self) -> impl Iterator<Item = (Item, D2D_RECT_F)> {
         let view = self.viewport();
         items(self.shown).enumerate().map(move |(i, item)| {
             let r = if item == Item::Done {
-                let h = height(self.width);
+                let h = height(self.width, self.shown);
                 rect(self.width - PAD - 92.0, h - 22.0 - 34.0, self.width - PAD, h - 22.0)
             } else if item == Item::StartOver {
-                let (h, right) = (height(self.width), self.width - PAD - 92.0 - 12.0);
+                let (h, right) = (height(self.width, self.shown), self.width - PAD - 92.0 - 12.0);
                 rect(right - 112.0, h - 22.0 - 34.0, right, h - 22.0)
             } else if item == Item::Shown {
                 let top = if self.width < NARROW { view.top - ROW_H } else { 17.0 };
@@ -1748,14 +1765,14 @@ impl Ui {
         let mut rc = RECT::default();
         let _ = unsafe { GetClientRect(self.hwnd, &mut rc) };
         if rc.bottom <= 0 {
-            return height(self.width);
+            return height(self.width, self.shown);
         }
         rc.bottom as f32 * 96.0 / self.dpi
     }
 
     fn most(&self, which: Scroll) -> f32 {
         match which {
-            Scroll::Window => (height(self.width) - self.view()).max(0.0),
+            Scroll::Window => (height(self.width, self.shown) - self.view()).max(0.0),
             Scroll::Options => self.rows().most(),
         }
     }
@@ -1852,7 +1869,13 @@ impl Ui {
             Scroll::Window => Bar::new(self.width - 11.0, 0.0, self.view(), self.most(which), self.scroll),
             Scroll::Options => {
                 let view = self.rows().viewport();
-                Bar::new(view.right - 23.0, view.top - self.scroll, COLUMN_H, self.most(which), self.options_scroll)
+                Bar::new(
+                    view.right - 23.0,
+                    view.top - self.scroll,
+                    view.bottom - view.top,
+                    self.most(which),
+                    self.options_scroll,
+                )
             }
         }
     }
@@ -2004,6 +2027,7 @@ impl Ui {
             // another list under a pointer that hasn't moved
             self.shown = shown;
             self.options_scroll = 0.0;
+            self.scroll = self.scroll.min(self.most(Scroll::Window));
             self.hover = None;
             self.hover_segment = None;
             self.redraw();
@@ -3009,7 +3033,7 @@ fn sized(mon: HMONITOR, owner: Option<HWND>, text: f32) -> ((i32, i32), f32, f32
         let frame = (frame.right - frame.left, frame.bottom - frame.top);
         let (width, zoom) = layout((area.right - area.left, area.bottom - area.top), frame, dpi, text);
         let k = dpi as f32 / 96.0 * zoom;
-        let tall = ((height(width) * k).round() as i32).min(area.bottom - area.top - frame.1);
+        let tall = ((tallest(width) * k).round() as i32).min(area.bottom - area.top - frame.1);
         let mut r = RECT { left: 0, top: 0, right: (width * k).round() as i32, bottom: tall };
         let _ = AdjustWindowRectExForDpi(&mut r, style(owner), false, WINDOW_EX_STYLE(0), dpi);
         ((r.right - r.left, r.bottom - r.top), width, zoom, area)
@@ -3621,12 +3645,18 @@ mod tests {
     fn one_column_holds_every_row_in_the_tab_order() {
         // the rows go down in the order Tab takes them, the tab between the
         // left column's last row and the scene's scrolling area.
-        let done = row(Item::Done, ONE);
-        assert_eq!(H1, 1110.0);
-        assert_eq!(done.right, ONE - PAD);
-        assert_eq!(done.bottom, H1 - 22.0);
+        // the left column, the tab, every one of the reef's rows and the
+        // footer: nothing scrolls but the window
+        let reef = items(SceneKind::Reef).filter(|i| i.middle()).count() as f32;
+        assert!(reef > 30.0);
+        assert_eq!(height(ONE, SceneKind::Reef), ROW_TOP + COLUMN_H + ROW_H + reef * ROW_H + 72.0);
         for shown in SceneKind::ALL {
             let rows = Rows { width: ONE, shown, offset: 0.0 };
+            let done = rows.row(Item::Done);
+            assert_eq!(done.right, ONE - PAD);
+            assert_eq!(done.bottom, height(ONE, shown) - 22.0);
+            assert_eq!(rows.most(), 0.0, "{shown:?}");
+            assert!(height(ONE, shown) <= tallest(ONE));
             let mut top = ROW_TOP;
             // the footer's buttons sit beside each other, under the rows
             for (item, r) in rows.iter().take_while(|(i, _)| !matches!(i, Item::StartOver | Item::Done)) {
@@ -3635,7 +3665,7 @@ mod tests {
                 assert!(r.left >= 0.0 && r.right <= ONE - 16.0 && rows.clip(item, r).bottom <= done.top, "{item:?}");
                 top = r.bottom;
             }
-            assert_eq!(top, rows.viewport().bottom + rows.most());
+            assert_eq!(top, rows.viewport().bottom);
         }
         assert_eq!(row(Item::Shown, ONE).top, row(Item::Span, ONE).bottom);
         assert_eq!(row(Item::Fish, ONE).top, row(Item::Shown, ONE).bottom);
@@ -3644,7 +3674,8 @@ mod tests {
     #[test]
     fn the_scene_column_scrolls_without_moving_its_tab_or_neighbors() {
         let s = Settings::default();
-        for width in [WIDE, NARROW, ONE] {
+        // (one column doesn't scroll on its own)
+        for width in [WIDE, NARROW] {
             let mut rows = Rows { width, shown: SceneKind::Reef, offset: 0.0 };
             let view = rows.viewport();
             let x = view.left + PAD;
@@ -3663,7 +3694,7 @@ mod tests {
             assert_eq!(rows.row(last).bottom, view.bottom);
             assert_eq!(rows.hit(&s, x, view.bottom - 1.0), Some(last));
             assert_eq!(fixed.map(|i| rows.row(i)), before);
-            let bar = Bar::new(view.right - 23.0, view.top, COLUMN_H, rows.most(), rows.offset).unwrap();
+            let bar = Bar::new(view.right - 23.0, view.top, view.bottom - view.top, rows.most(), rows.offset).unwrap();
             assert!((bar.thumb.bottom - bar.track.bottom).abs() < 0.01);
             assert!(bar.track.left > rows.row(last).right && bar.track.right < width - 16.0);
 
@@ -3696,7 +3727,7 @@ mod tests {
             assert_eq!((w, zoom), (width, text), "{text}");
             let k = dpi as f32 / 96.0 * zoom;
             assert!(w * k + frame.0 as f32 <= area.0 as f32, "{text}");
-            assert!(height(w) * k + frame.1 as f32 > area.1 as f32, "{text} scrolls");
+            assert!(height(w, SceneKind::Reef) * k + frame.1 as f32 > area.1 as f32, "{text} scrolls");
         }
         // plenty of room keeps the scene at a bigger text size
         assert_eq!(layout((3840, 2112), (16, 39), 96, 1.5), (WIDE, 1.5));
