@@ -22,7 +22,8 @@ use accesskit::{
     Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_windows::SubclassingAdapter;
-use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::core::{w, IInspectable, Ref, Result, BOOL, PCWSTR};
+use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::*;
@@ -34,7 +35,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
     ScreenToClient, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, HDC,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SYS_COLOR_INDEX,
+    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -44,7 +45,8 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_numerics::Vector2;
+use windows::UI::ViewManagement::UISettings;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use ascii_reef::gpu::{grid_size, SizeStops, Theme};
 use ascii_reef::SceneKind;
@@ -106,6 +108,13 @@ const SCENE_TOP: f32 = ROW_TOP + 6.0;
 /// with room under it for the line about its characters
 const SCENE_BOTTOM: f32 = H - 72.0 - 28.0;
 const WIDE: f32 = SCENE_L + SCENE_W + PAD;
+/// One column, where Windows' text size leaves no room for two: the
+/// scene's options go under the rest, after their tab, and the window
+/// scrolls.
+const ONE: f32 = W;
+const H1: f32 = ROW_TOP + ROW_H * (ROWS.len() + 1) as f32 + 72.0;
+/// The most Windows' Text size setting goes up to.
+const MOST_TEXT: f32 = 2.25;
 /// On a screen too small for the window, everything is drawn smaller, down
 /// to this with the scene; below it, the scene is left out instead when
 /// that lets the options be drawn bigger (on a narrow screen, not a short one).
@@ -394,25 +403,45 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// Where `item` is in a window `width` wide (NARROW, or WIDE with the
-/// scene): the options every scene shares down the left, the scene's own
-/// down the middle under their tab, Done in the bottom right corner.
+/// How tall the options are in a window `width` wide.
+fn height(width: f32) -> f32 {
+    if width < NARROW {
+        H1
+    } else {
+        H
+    }
+}
+
+/// Where `item` is in a window `width` wide (NARROW, WIDE with the scene,
+/// or ONE column): the options every scene shares down the left, the
+/// scene's own down the middle under their tab (in one column, below the
+/// rest), Done in the bottom right corner.
 fn row(item: Item, width: f32) -> D2D_RECT_F {
     if item == Item::Done {
-        return rect(width - PAD - 92.0, H - 22.0 - 34.0, width - PAD, H - 22.0);
+        let h = height(width);
+        return rect(width - PAD - 92.0, h - 22.0 - 34.0, width - PAD, h - 22.0);
     }
-    if item == Item::Shown {
+    let i = ROWS.iter().position(|&i| i == item);
+    if width < NARROW {
+        let k = match i {
+            Some(i) if i < LEFT => i,
+            Some(i) => i + 1,
+            None => LEFT,
+        } as f32;
+        return rect(16.0, ROW_TOP + ROW_H * k, W - 16.0, ROW_TOP + ROW_H * (k + 1.0));
+    }
+    let Some(i) = i else {
         return rect(W + 16.0, 17.0, 2.0 * W - 16.0, 17.0 + ROW_H);
-    }
-    let i = ROWS.iter().position(|&i| i == item).unwrap_or(0);
+    };
     let (x, k) = if i < LEFT { (0.0, i) } else { (W, i - LEFT) };
     let k = k as f32;
     rect(x + 16.0, ROW_TOP + ROW_H * k, x + W - 16.0, ROW_TOP + ROW_H * (k + 1.0))
 }
 
-/// Where `item`'s column starts: 0 on the left, W in the middle.
-fn column(item: Item) -> f32 {
-    row(item, NARROW).left - 16.0
+/// Where `item`'s column starts in a window `width` wide: 0 on the left,
+/// W in the middle.
+fn column(item: Item, width: f32) -> f32 {
+    row(item, width).left - 16.0
 }
 
 /// Whether `item` can be changed with settings `s` while the middle column
@@ -502,11 +531,51 @@ fn fit(area: (i32, i32), frame: (i32, i32), dpi: u32) -> (bool, f32) {
     }
 }
 
-/// Segment `i` of `n` in a choice row; `segment(item, 0, 1)` is the whole control.
-fn segment(item: Item, i: usize, n: usize) -> D2D_RECT_F {
-    let (x, y) = (column(item), mid(&row(item, NARROW)));
-    let w = (W - PAD - TRACK_L) / n as f32;
-    let l = x + TRACK_L + w * i as f32;
+/// The window's layout for a work area of `area` pixels at `dpi`, with
+/// `frame` pixels round it, at Windows' text size `text` (1 to 2.25): how
+/// wide it is (WIDE, NARROW or ONE) and the zoom. At the usual text size
+/// that's `fit`'s. A bigger one draws everything that much bigger, so no
+/// label outgrows its row: the scene goes first, then the second column,
+/// and the window scrolls where it's taller than the screen. Only one
+/// column too wide for the screen is drawn smaller, down to half size.
+fn layout(area: (i32, i32), frame: (i32, i32), dpi: u32, text: f32) -> (f32, f32) {
+    if text <= 1.0 {
+        let (wide, zoom) = fit(area, frame, dpi);
+        return (if wide { WIDE } else { NARROW }, zoom);
+    }
+    let k = dpi.max(96) as f32 / 96.0 * text;
+    let across = |w: f32| (area.0 - frame.0) as f32 / (w * k);
+    if across(WIDE) >= 1.0 && (area.1 - frame.1) as f32 >= H * k {
+        (WIDE, text)
+    } else if across(NARROW) >= 1.0 {
+        (NARROW, text)
+    } else {
+        (ONE, (text * across(ONE)).clamp(0.5, text))
+    }
+}
+
+/// Where the scene row's segments start: right after its short label, since
+/// its five names don't fit from TRACK_L.
+const SCENE_LEFT: f32 = 104.0;
+/// Their shares of the row, each about its name's width and some room:
+/// Reef, Aquarium, Forest, Surface, Random.
+const SCENE_SHARES: [f32; 5] = [45.0, 72.0, 56.0, 62.0, 68.0];
+
+/// Segment `i` of `n` in a choice row of a window `width` wide;
+/// `segment(item, width, 0, 1)` is the whole control. They share the row
+/// evenly from TRACK_L, but for the scene's (SCENE_SHARES).
+fn segment(item: Item, width: f32, i: usize, n: usize) -> D2D_RECT_F {
+    let (x, y) = (column(item, width), mid(&row(item, width)));
+    let scene = item == Item::Scene;
+    let left = x + if scene { SCENE_LEFT } else { TRACK_L };
+    let all = x + W - PAD - left;
+    let (l, w) = if scene && n == SCENE_SHARES.len() {
+        let k = all / SCENE_SHARES.iter().sum::<f32>();
+        (left + k * SCENE_SHARES[..i].iter().sum::<f32>(), k * SCENE_SHARES[i])
+    } else {
+        let w = all / n as f32;
+        (left + w * i as f32, w)
+    };
     rect(l, y - 13.0, l + w, y + 13.0)
 }
 
@@ -707,9 +776,11 @@ struct Access {
     shown: SceneKind,
     focus: Item,
     error: bool,
-    /// NARROW, or WIDE with the scene
+    /// NARROW, WIDE with the scene, or ONE column
     width: f32,
     dpi: f32,
+    /// how far down the options are scrolled, in DIPs
+    scroll: f32,
     monitor: Monitor,
 }
 
@@ -759,10 +830,11 @@ fn access_tree(a: &Access) -> TreeUpdate {
                 let mut b = Node::new(Role::RadioButton);
                 b.set_label(name);
                 b.set_toggled(Toggled::from(i == chosen));
-                b.set_bounds(bounds(segment(item, i, count)));
+                b.set_bounds(bounds(segment(item, a.width, i, count)));
                 b.set_position_in_set(i);
                 b.add_action(Action::Click);
                 b.add_action(Action::Focus);
+                b.add_action(Action::ScrollIntoView);
                 if !live {
                     b.set_disabled();
                 }
@@ -773,6 +845,7 @@ fn access_tree(a: &Access) -> TreeUpdate {
         };
         node.set_label(label(item));
         node.set_bounds(bounds(row(item, a.width)));
+        node.add_action(Action::ScrollIntoView);
         // a choice row's focus is on its chosen segment, as in a radio group
         if choice_names(item).is_empty() {
             node.add_action(Action::Focus);
@@ -820,7 +893,8 @@ fn access_tree(a: &Access) -> TreeUpdate {
     window.set_children(children);
     // no bounds: UI Automation takes the window's own rectangle, title bar
     // included, for a provider's root
-    window.set_transform(Affine::scale(f64::from(a.dpi) / 96.0));
+    let scale = Affine::scale(f64::from(a.dpi) / 96.0);
+    window.set_transform(if a.scroll > 0.0 { scale * Affine::translate((0.0, -f64::from(a.scroll))) } else { scale });
     nodes.push((WINDOW_ID, window));
     let focus = if choice_names(a.focus).is_empty() {
         item_id(a.focus)
@@ -832,6 +906,41 @@ fn access_tree(a: &Access) -> TreeUpdate {
 
 /// Posted to the window when a screen reader asks for something.
 const WM_ACCESS: u32 = WM_APP + 1;
+
+/// Posted to the window when Windows' text size changes, with the new one
+/// times 1000 in wParam.
+const WM_TEXT_SCALE: u32 = WM_APP + 2;
+
+/// Windows' text size (Settings, Accessibility, Text size), 1 to 2.25.
+fn text_scale(ui: &UISettings) -> f32 {
+    ui.TextScaleFactor().map_or(1.0, |v| (v as f32).clamp(1.0, MOST_TEXT))
+}
+
+/// Tells window `hwnd` (as a number, so it can cross threads) that
+/// Windows' text size is `text`.
+fn post_text_scale(hwnd: isize, text: f32) {
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            WM_TEXT_SCALE,
+            WPARAM((text * 1000.0).round() as usize),
+            LPARAM(0),
+        );
+    }
+}
+
+/// The log line about the window's layout.
+fn layout_line(width: f32, zoom: f32, text: f32) -> String {
+    let how = if width > NARROW {
+        "with the scene beside the options"
+    } else if width > ONE {
+        "without the scene, the screen is too small"
+    } else {
+        "in one column, the screen is too small for two"
+    };
+    let text = if text > 1.0 { format!(", text at {:.0}%", text * 100.0) } else { String::new() };
+    format!("settings window: {how} at {:.0}% of its size{text}", zoom * 100.0)
+}
 
 /// Screen reader requests, handled on the window's own thread: AccessKit may
 /// call in on another one.
@@ -930,6 +1039,9 @@ enum After {
     Nothing,
     Close,
     Move(RECT),
+    /// the window's new rectangle for a new text size, and whether the
+    /// scene goes beside the options
+    Relayout(RECT, bool),
 }
 
 struct Ui {
@@ -955,10 +1067,22 @@ struct Ui {
     tracking: bool,
     /// pixels per inch to draw at: the monitor's, times `zoom`
     dpi: f32,
-    /// under 1 on a screen too small for the window
+    /// under 1 on a screen too small for the window, Windows' text size
+    /// above it
     zoom: f32,
-    /// NARROW, or WIDE with the scene beside the options
+    /// NARROW, WIDE with the scene beside the options, or ONE column
     width: f32,
+    /// Windows' text size the layout is for
+    text: f32,
+    /// how far down the options are scrolled, in DIPs, where they're
+    /// taller than the window
+    scroll: f32,
+    /// the scroll bar's thumb following the mouse: where it was taken, in
+    /// the window's DIPs, and the scroll then
+    grab: Option<(f32, f32)>,
+    /// Windows' text size, and the handler for its changes
+    text_settings: Option<UISettings>,
+    text_token: Option<i64>,
     /// the monitor the window was last on: the scene's outline, its line
     /// about characters and the size stops are drawn for it
     monitor: Monitor,
@@ -986,11 +1110,100 @@ impl Ui {
         live(&self.s, self.shown, item)
     }
 
+    /// Where a mouse message's point is in the options, scrolled.
     fn to_dip(&self, lp: LPARAM) -> (f32, f32) {
         let x = (lp.0 & 0xffff) as i16 as f32;
         let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
         let k = 96.0 / self.dpi;
-        (x * k, y * k)
+        (x * k, y * k + self.scroll)
+    }
+
+    /// How tall the window's inside is, in DIPs; the whole options while
+    /// it's minimized.
+    fn view(&self) -> f32 {
+        let mut rc = RECT::default();
+        let _ = unsafe { GetClientRect(self.hwnd, &mut rc) };
+        if rc.bottom <= 0 {
+            return height(self.width);
+        }
+        rc.bottom as f32 * 96.0 / self.dpi
+    }
+
+    /// How far the options scroll: 0 when they fit.
+    fn most(&self) -> f32 {
+        (height(self.width) - self.view()).max(0.0)
+    }
+
+    fn scroll_to(&mut self, y: f32) {
+        let y = y.clamp(0.0, self.most());
+        if (y - self.scroll).abs() > 0.01 {
+            self.scroll = y;
+            self.hover = None;
+            self.hover_segment = None;
+            self.redraw();
+        }
+    }
+
+    /// Scrolls so that `item` shows, with a little room round it: the
+    /// first rows bring the title with them, Done the bottom.
+    fn into_view(&mut self, item: Item) {
+        let (r, view) = (row(item, self.width), self.view());
+        if item == Item::Done {
+            self.scroll_to(self.most());
+        } else if r.top < self.scroll + 8.0 {
+            self.scroll_to(if r.top <= ROW_TOP { 0.0 } else { r.top - 8.0 });
+        } else if r.bottom > self.scroll + view - 8.0 {
+            self.scroll_to(r.bottom + 8.0 - view);
+        }
+    }
+
+    /// After the window's size changed: the scroll within its new reach,
+    /// the focus in view.
+    fn settle(&mut self) {
+        self.scroll = self.scroll.clamp(0.0, self.most());
+        self.into_view(self.focus);
+        self.redraw();
+    }
+
+    /// The scroll bar's track and thumb, in the window's DIPs (not
+    /// scrolled), when the options are taller than the window.
+    fn bar(&self) -> Option<(D2D_RECT_F, D2D_RECT_F)> {
+        let (all, view) = (height(self.width), self.view());
+        if all <= view + 0.5 {
+            return None;
+        }
+        let x = self.width - 11.0;
+        let track = rect(x, 4.0, x + 6.0, view - 4.0);
+        let len = ((track.bottom - track.top) * view / all).max(24.0);
+        let top = track.top + (track.bottom - track.top - len) * self.scroll / (all - view);
+        Some((track, rect(x, top, x + 6.0, top + len)))
+    }
+
+    /// Lays the window out again for Windows' text size `text`, when it
+    /// changed: the size and layout it would open with, where it is.
+    fn rescale(&mut self, text: f32) -> After {
+        if (text - self.text).abs() < 0.005 {
+            return After::Nothing;
+        }
+        self.text = text;
+        let mon = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let ((ww, wh), width, zoom, area) = sized(mon, self.owner, text);
+        let mut now = RECT::default();
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut now) };
+        let x = now.left.clamp(area.left, (area.right - ww).max(area.left));
+        let y = now.top.clamp(area.top, (area.bottom - wh).max(area.top));
+        self.width = width;
+        self.zoom = zoom;
+        self.dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 * zoom;
+        if let Some((rt, _)) = &self.rt {
+            unsafe { rt.SetDpi(self.dpi, self.dpi) };
+        }
+        self.scroll = 0.0;
+        self.hover = None;
+        self.hover_segment = None;
+        log::info(layout_line(width, zoom, text));
+        self.redraw();
+        After::Relayout(RECT { left: x, top: y, right: x + ww, bottom: y + wh }, width > NARROW)
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Item> {
@@ -1120,7 +1333,7 @@ impl Ui {
     /// nearest to it.
     fn slider_at(&mut self, item: Item, x: f32) {
         if let Some((_, lo, hi)) = self.slider(item) {
-            let k = ((x - column(item) - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+            let k = ((x - column(item, self.width) - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
             let v = lo as f32 + k * (hi - lo) as f32;
             if item == Item::Size {
                 let stops = size_stops(self.hwnd).stops;
@@ -1202,7 +1415,7 @@ impl Ui {
 
     fn segment_at(&self, item: Item, x: f32, y: f32) -> Option<usize> {
         let (_, n) = self.choice(item);
-        (0..n).find(|&i| inside(&segment(item, i, n), x, y))
+        (0..n).find(|&i| inside(&segment(item, self.width, i, n), x, y))
     }
 
     fn activate(&mut self, item: Item) -> After {
@@ -1281,6 +1494,7 @@ impl Ui {
 
     fn move_focus(&mut self, step: isize) {
         self.focus = next_focus(&self.s, self.shown, self.focus, step);
+        self.into_view(self.focus);
         self.keys = true;
         self.redraw();
     }
@@ -1335,6 +1549,7 @@ impl Ui {
             error: self.error,
             width: self.width,
             dpi: self.dpi,
+            scroll: self.scroll,
             monitor: self.monitor,
         }
     }
@@ -1343,12 +1558,17 @@ impl Ui {
     /// or Done, or move a slider. A grayed out row takes none.
     fn access_action(&mut self, request: &ActionRequest) -> After {
         let Some((item, segment)) = access_target(request.target_node) else { return After::Nothing };
+        if request.action == Action::ScrollIntoView {
+            self.into_view(item);
+            return After::Nothing;
+        }
         // the tray may have changed a setting while another window was active
         self.reload();
         if !self.enabled(item) {
             return After::Nothing;
         }
         self.focus = item;
+        self.into_view(item);
         self.keys = true;
         self.redraw();
         let value = self.slider(item).map(|(v, _, _)| v);
@@ -1465,6 +1685,7 @@ impl Ui {
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&p.back));
+            rt.SetTransform(&Matrix3x2::translation(0.0, -self.scroll));
         }
 
         text("ASCII Reef", &f.title, rect(PAD, 16.0, 260.0, 54.0), p.text);
@@ -1482,7 +1703,7 @@ impl Ui {
             let on = checked(&self.s, self.shown, item).unwrap_or(false);
             let r = row(item, self.width);
             let y = mid(&r);
-            let pad = column(item) + PAD;
+            let pad = column(item, self.width) + PAD;
             let live = self.enabled(item);
             let hot = live && self.hover == Some(item);
             let b = rect(pad, y - 9.0, pad + 18.0, y + 9.0);
@@ -1530,7 +1751,7 @@ impl Ui {
                     1.5,
                 );
             }
-            let right = column(item) + TRACK_R;
+            let right = column(item, self.width) + TRACK_R;
             text(label(item), &f.body, rect(pad + 30.0, r.top, right, r.bottom), if live { p.text } else { p.dim });
         }
 
@@ -1539,7 +1760,7 @@ impl Ui {
             let Some((v, lo, hi)) = self.slider(item) else { continue };
             let r = row(item, self.width);
             let y = mid(&r);
-            let x0 = column(item);
+            let x0 = column(item, self.width);
             let (left, right) = (x0 + TRACK_L, x0 + TRACK_R);
             let on = self.enabled(item);
             let at = |v: i32| left + (v - lo) as f32 / (hi - lo) as f32 * (right - left);
@@ -1589,7 +1810,7 @@ impl Ui {
             let names = choice_names(item);
             let r = row(item, self.width);
             let live = self.enabled(item);
-            let x0 = column(item);
+            let x0 = column(item, self.width);
             text(
                 label(item),
                 &f.body,
@@ -1597,12 +1818,12 @@ impl Ui {
                 if live { p.text } else { p.dim },
             );
             let (chosen, n) = self.choice(item);
-            fill(segment(item, 0, 1), 7.0, p.field);
+            fill(segment(item, self.width, 0, 1), 7.0, p.field);
             if p.contrast {
-                stroke(segment(item, 0, 1), 7.0, if live { p.outline } else { p.off }, 1.0);
+                stroke(segment(item, self.width, 0, 1), 7.0, if live { p.outline } else { p.off }, 1.0);
             }
             for (i, name) in names.iter().enumerate() {
-                let s = segment(item, i, n);
+                let s = segment(item, self.width, i, n);
                 let inner = rect(s.left + 3.0, s.top + 3.0, s.right - 3.0, s.bottom - 3.0);
                 let hot = live && self.hover == Some(item) && self.hover_segment == Some(i);
                 if !live {
@@ -1680,6 +1901,12 @@ impl Ui {
             }
         }
 
+        unsafe { rt.SetTransform(&Matrix3x2::identity()) };
+        if let Some((track, thumb)) = self.bar() {
+            fill(track, 3.0, p.track_off);
+            fill(thumb, 3.0, if self.grab.is_some() { p.quiet } else { p.dim });
+        }
+
         unsafe { rt.EndDraw(None, None) }
     }
 
@@ -1704,6 +1931,10 @@ impl Ui {
             WM_ERASEBKGND => Some((LRESULT(1), After::Nothing)),
             // a contrast theme turned on or off, or its colors changed
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                // the text size too, where Windows' own word of it doesn't come
+                if let Some(u) = &self.text_settings {
+                    post_text_scale(self.hwnd.0 as isize, text_scale(u));
+                }
                 let palette = Palette::current();
                 if palette != self.palette {
                     log::info(format!(
@@ -1715,6 +1946,10 @@ impl Ui {
                     self.redraw();
                 }
                 None
+            }
+            WM_TEXT_SCALE => {
+                let text = (wp.0 as f32 / 1000.0).clamp(1.0, MOST_TEXT);
+                Some((LRESULT(0), self.rescale(text)))
             }
             WM_DPICHANGED => {
                 // Windows' new rectangle keeps the window's size in DIPs, so
@@ -1739,6 +1974,11 @@ impl Ui {
             }
             WM_MOUSEMOVE => {
                 let (x, y) = self.to_dip(lp);
+                if let (Some((y0, s0)), Some((track, thumb))) = (self.grab, self.bar()) {
+                    let room = (track.bottom - track.top) - (thumb.bottom - thumb.top);
+                    self.scroll_to(s0 + (y - self.scroll - y0) * self.most() / room.max(1.0));
+                    return zero;
+                }
                 if !self.tracking {
                     let mut t = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1772,13 +2012,27 @@ impl Ui {
             WM_LBUTTONDOWN => {
                 let (x, y) = self.to_dip(lp);
                 self.keys = false;
+                // on the scroll bar: the thumb follows the mouse, brought
+                // under it first by a press beside it
+                if let Some((track, thumb)) = self.bar().filter(|_| x >= self.width - 16.0) {
+                    let at = y - self.scroll;
+                    if at < thumb.top || at >= thumb.bottom {
+                        let (len, room) =
+                            (thumb.bottom - thumb.top, (track.bottom - track.top) - (thumb.bottom - thumb.top));
+                        self.scroll_to((at - len / 2.0 - track.top) / room.max(1.0) * self.most());
+                    }
+                    self.grab = Some((at, self.scroll));
+                    unsafe { SetCapture(self.hwnd) };
+                    self.redraw();
+                    return zero;
+                }
                 if let Some(item) = self.hit(x, y) {
                     self.focus = item;
                     self.pressed = Some(item);
                     unsafe { SetCapture(self.hwnd) };
                     // on the track or its knob; a click on the label or the
                     // value only focuses the row
-                    let x0 = column(item);
+                    let x0 = column(item, self.width);
                     if self.slider(item).is_some() && (x0 + TRACK_L - 12.0..=x0 + TRACK_R + 12.0).contains(&x) {
                         self.dragging = Some(item);
                         self.slider_at(item, x);
@@ -1789,6 +2043,13 @@ impl Ui {
             }
             WM_LBUTTONUP => {
                 let (x, y) = self.to_dip(lp);
+                if self.grab.take().is_some() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.redraw();
+                    return zero;
+                }
                 let pressed = self.pressed.take();
                 let was_dragging = self.dragging.take().is_some();
                 unsafe {
@@ -1811,6 +2072,7 @@ impl Ui {
             }
             WM_CAPTURECHANGED => {
                 self.dragging = None;
+                self.grab = None;
                 self.pressed = None;
                 self.redraw();
                 zero
@@ -1821,7 +2083,14 @@ impl Ui {
                     let _ = ScreenToClient(self.hwnd, &mut p);
                 }
                 let k = 96.0 / self.dpi;
-                let (x, y) = (p.x as f32 * k, p.y as f32 * k);
+                let (x, y) = (p.x as f32 * k, p.y as f32 * k + self.scroll);
+                // a window that scrolls takes the wheel for that, three rows
+                // a notch; the sliders still take the keys and the mouse
+                if self.most() > 0.0 {
+                    let notches = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+                    self.scroll_to(self.scroll - notches * 3.0 * ROW_H);
+                    return zero;
+                }
                 // the wheel reaches this window while another one is active,
                 // so the tray may have changed a setting since WM_ACTIVATE
                 // read them: take it in first, or the save below undoes it
@@ -1933,6 +2202,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         rc.bottom - rc.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+                    settle();
+                }
+                After::Relayout(rc, wide) => {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rc.left,
+                        rc.top,
+                        rc.right - rc.left,
+                        rc.bottom - rc.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    settle();
+                    scene_beside(hwnd, wide);
                 }
             }
             r
@@ -1943,6 +2226,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         push_access(hwnd);
     }
     result
+}
+
+/// The scroll within the window's new size (`Ui::settle`).
+fn settle() {
+    UI.with(|u| {
+        if let Some(ui) = u.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+            ui.settle();
+        }
+    });
+}
+
+/// Starts the scene beside the options, or drops it (`wide` false), after
+/// a new text size.
+fn scene_beside(hwnd: HWND, wide: bool) {
+    let place = UI.with(|u| u.try_borrow().ok()?.as_ref().map(|ui| ui.scene_place(monitor(hwnd))));
+    SCENE.with(|c| {
+        let Ok(mut scene) = c.try_borrow_mut() else { return };
+        if !wide {
+            *scene = None;
+        } else if scene.is_none() {
+            *scene = place.and_then(|p| {
+                Preview::new(hwnd, p).map_err(|e| log::error(format!("settings preview: cannot start: {e}"))).ok()
+            });
+        }
+    });
 }
 
 fn close(hwnd: HWND) {
@@ -1992,10 +2300,34 @@ fn style(owner: Option<HWND>) -> WINDOW_STYLE {
     }
 }
 
+/// The window's size in pixels, title bar and borders included, on monitor
+/// `mon` at Windows' text size `text`: its layout's width, the zoom
+/// (`layout`) and the monitor's work area. It's as tall as the options, or
+/// as the screen where they scroll.
+fn sized(mon: HMONITOR, owner: Option<HWND>, text: f32) -> ((i32, i32), f32, f32, RECT) {
+    unsafe {
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let dpi = dx.max(96);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let area = mi.rcWork;
+        let mut frame = RECT::default();
+        let _ = AdjustWindowRectExForDpi(&mut frame, style(owner), false, WINDOW_EX_STYLE(0), dpi);
+        let frame = (frame.right - frame.left, frame.bottom - frame.top);
+        let (width, zoom) = layout((area.right - area.left, area.bottom - area.top), frame, dpi, text);
+        let k = dpi as f32 / 96.0 * zoom;
+        let tall = ((height(width) * k).round() as i32).min(area.bottom - area.top - frame.1);
+        let mut r = RECT { left: 0, top: 0, right: (width * k).round() as i32, bottom: tall };
+        let _ = AdjustWindowRectExForDpi(&mut r, style(owner), false, WINDOW_EX_STYLE(0), dpi);
+        ((r.right - r.left, r.bottom - r.top), width, zoom, area)
+    }
+}
+
 /// Where to put the window: over its owner, or in the middle of the
-/// screen the pointer is on. Returns the rectangle, whether the scene goes
-/// beside the options and the zoom (`fit`).
-fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
+/// screen the pointer is on. Returns the rectangle, the layout's width and
+/// the zoom (`sized`).
+fn placement(owner: Option<HWND>, text: f32) -> (RECT, f32, f32) {
     unsafe {
         let mon = match owner {
             Some(o) => MonitorFromWindow(o, MONITOR_DEFAULTTONEAREST),
@@ -2005,28 +2337,7 @@ fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
                 MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
             }
         };
-        let (mut dx, mut dy) = (96u32, 96u32);
-        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        let dpi = dx.max(96);
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(mon, &mut mi);
-        let area = mi.rcWork;
-        let mut frame = RECT::default();
-        let _ = AdjustWindowRectExForDpi(&mut frame, style(owner), false, WINDOW_EX_STYLE(0), dpi);
-        let (wide, zoom) = fit(
-            (area.right - area.left, area.bottom - area.top),
-            (frame.right - frame.left, frame.bottom - frame.top),
-            dpi,
-        );
-        let k = dpi as f32 / 96.0 * zoom;
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: ((if wide { WIDE } else { NARROW }) * k).round() as i32,
-            bottom: (H * k).round() as i32,
-        };
-        let _ = AdjustWindowRectExForDpi(&mut r, style(owner), false, WINDOW_EX_STYLE(0), dpi);
-        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+        let ((ww, wh), width, zoom, area) = sized(mon, owner, text);
         let mut center = RECT::default();
         let around = match owner {
             Some(o) if GetWindowRect(o, &mut center).is_ok() => center,
@@ -2034,7 +2345,7 @@ fn placement(owner: Option<HWND>) -> (RECT, bool, f32) {
         };
         let x = ((around.left + around.right) / 2 - ww / 2).clamp(area.left, (area.right - ww).max(area.left));
         let y = ((around.top + around.bottom) / 2 - wh / 2).clamp(area.top, (area.bottom - wh).max(area.top));
-        (RECT { left: x, top: y, right: x + ww, bottom: y + wh }, wide, zoom)
+        (RECT { left: x, top: y, right: x + ww, bottom: y + wh }, width, zoom)
     }
 }
 
@@ -2094,7 +2405,11 @@ fn open(owner: Option<HWND>) -> Result<()> {
     };
     let round = unsafe { d2d.CreateStrokeStyle(&caps, None)? };
 
-    let (r, wide, zoom) = placement(owner);
+    // Windows' text size draws it all bigger
+    let text_settings = UISettings::new().ok();
+    let text = text_settings.as_ref().map_or(1.0, text_scale);
+    let (r, width, zoom) = placement(owner, text);
+    let wide = width > NARROW;
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -2118,12 +2433,20 @@ fn open(owner: Option<HWND>) -> Result<()> {
     }
     style_caption(hwnd, &palette);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * zoom;
-    let width = if wide { WIDE } else { NARROW };
-    log::info(format!(
-        "settings window: {} at {:.0}% of its size",
-        if wide { "with the scene beside the options" } else { "without the scene, the screen is too small" },
-        zoom * 100.0
-    ));
+    log::info(layout_line(width, zoom, text));
+    // word of a new text size comes on another thread
+    let text_token = text_settings.as_ref().and_then(|u| {
+        let h = hwnd.0 as isize;
+        let changed = TypedEventHandler::new(move |sender: Ref<UISettings>, _: Ref<IInspectable>| {
+            if let Ok(u) = sender.ok() {
+                post_text_scale(h, text_scale(u));
+            }
+            Ok(())
+        });
+        u.TextScaleFactorChanged(&changed)
+            .map_err(|e| log::warn(format!("settings window: no word of text size changes: {e}")))
+            .ok()
+    });
     let s = Settings::load();
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
@@ -2147,6 +2470,11 @@ fn open(owner: Option<HWND>) -> Result<()> {
             dpi,
             zoom,
             width,
+            text,
+            scroll: 0.0,
+            grab: None,
+            text_settings,
+            text_token,
             monitor: monitor(hwnd),
             error: false,
             painted: false,
@@ -2212,7 +2540,11 @@ fn open(owner: Option<HWND>) -> Result<()> {
             let _ = CloseHandle(t);
         }
     }
-    UI.with(|u| u.borrow_mut().take());
+    let ui = UI.with(|u| u.borrow_mut().take());
+    if let Some((u, t)) = ui.as_ref().and_then(|ui| Some((ui.text_settings.as_ref()?, ui.text_token?))) {
+        let _ = u.RemoveTextScaleFactorChanged(t);
+    }
+    drop(ui);
     Ok(())
 }
 
@@ -2488,9 +2820,10 @@ mod tests {
         assert_eq!(row(Item::Fish, NARROW).left, W + 16.0);
         assert_eq!(row(Item::Fish, NARROW).top, row(Item::Music, NARROW).top);
         assert_eq!(row(Item::CrabSize, NARROW).top, ROW_TOP + ROW_H * 8.0);
-        assert_eq!((column(Item::Size), column(Item::Count), column(Item::CrabSize)), (0.0, W, W));
+        let col = |item| column(item, NARROW);
+        assert_eq!((col(Item::Size), col(Item::Count), col(Item::CrabSize)), (0.0, W, W));
         // the tab heads the middle column, above its first row
-        assert_eq!((column(Item::Shown), column(Item::Scene)), (W, 0.0));
+        assert_eq!((col(Item::Shown), col(Item::Scene)), (W, 0.0));
         assert!(row(Item::Shown, NARROW).bottom <= row(Item::Fish, NARROW).top);
         // no two rows overlap, and none reaches Done or the scene
         let done = row(Item::Done, WIDE);
@@ -2504,17 +2837,71 @@ mod tests {
                 assert!(apart, "{a:?} and {b:?}");
             }
         }
-        // a choice's segments sit inside its own row, after the label
-        for (item, n) in
-            [(Item::Count, 9), (Item::CrabCount, 9), (Item::JellyCount, 9), (Item::Scene, 5), (Item::Shown, 4)]
-        {
-            let r = row(item, NARROW);
-            for i in 0..n {
-                let s = segment(item, i, n);
-                let inside = s.left >= column(item) + TRACK_L && s.right <= r.right;
-                assert!(inside && s.top >= r.top && s.bottom <= r.bottom, "{item:?} {s:?}");
+        // a choice's segments sit inside its own row, after the label, in
+        // two columns or one, side by side and filling the control
+        for width in [NARROW, ONE] {
+            for (item, n) in
+                [(Item::Count, 9), (Item::CrabCount, 9), (Item::JellyCount, 9), (Item::Scene, 5), (Item::Shown, 4)]
+            {
+                let (r, whole) = (row(item, width), segment(item, width, 0, 1));
+                let left = column(item, width) + if item == Item::Scene { SCENE_LEFT } else { TRACK_L };
+                assert!(whole.left == left && whole.right <= r.right, "{item:?} {whole:?}");
+                for i in 0..n {
+                    let s = segment(item, width, i, n);
+                    let inside = s.left >= left && s.right <= whole.right + 0.01;
+                    assert!(inside && s.top >= r.top && s.bottom <= r.bottom, "{item:?} {s:?}");
+                    let next = if i + 1 < n { segment(item, width, i + 1, n).left } else { whole.right };
+                    assert!((s.right - next).abs() < 0.01, "{item:?} {i}");
+                }
             }
         }
+        // the scene's names get room for their widths: the longest the most
+        let w = |i| {
+            let s = segment(Item::Scene, NARROW, i, 5);
+            s.right - s.left
+        };
+        assert!(w(1) > 70.0 && w(0) < w(2) && w(2) < w(3) && w(3) < w(4) && w(4) < w(1));
+    }
+
+    #[test]
+    fn one_column_holds_every_row_in_the_tab_order() {
+        // the rows go down in the order Tab takes them, the tab between the
+        // scene and its options, all inside the column and above Done
+        let done = row(Item::Done, ONE);
+        assert_eq!(done.right, ONE - PAD);
+        assert_eq!(done.bottom, H1 - 22.0);
+        let rows: Vec<D2D_RECT_F> = ORDER[..ORDER.len() - 1].iter().map(|&i| row(i, ONE)).collect();
+        assert_eq!(rows[0].top, ROW_TOP);
+        for (n, r) in rows.iter().enumerate() {
+            assert!(r.left >= 0.0 && r.right <= ONE - 16.0 && r.bottom <= done.top, "{:?}", ORDER[n]);
+            if n > 0 {
+                assert_eq!(r.top, rows[n - 1].bottom, "{:?}", ORDER[n]);
+            }
+        }
+        assert_eq!(row(Item::Shown, ONE).top, row(Item::Scene, ONE).bottom);
+        assert_eq!(row(Item::Fish, ONE).top, row(Item::Shown, ONE).bottom);
+        assert!(ORDER[..ORDER.len() - 1].iter().all(|&i| column(i, ONE) == 0.0));
+    }
+
+    #[test]
+    fn a_bigger_text_size_draws_it_all_bigger_and_scrolls() {
+        // 1920 by 1080 at 150%, a 1280 by 720 DIP screen with the taskbar
+        let (area, frame, dpi) = ((1920, 1032), (22, 53), 144);
+        assert_eq!(layout(area, frame, dpi, 1.0), (WIDE, fit(area, frame, dpi).1));
+        // the window stays on the screen at the whole text size: the
+        // scene goes, then the second column, then it scrolls
+        for (text, width) in [(1.25, NARROW), (1.5, ONE), (2.0, ONE), (MOST_TEXT, ONE)] {
+            let (w, zoom) = layout(area, frame, dpi, text);
+            assert_eq!((w, zoom), (width, text), "{text}");
+            let k = dpi as f32 / 96.0 * zoom;
+            assert!(w * k + frame.0 as f32 <= area.0 as f32, "{text}");
+            assert!(height(w) * k + frame.1 as f32 > area.1 as f32, "{text} scrolls");
+        }
+        // plenty of room keeps the scene at a bigger text size
+        assert_eq!(layout((3840, 2112), (16, 39), 96, 1.5), (WIDE, 1.5));
+        // one column too wide for the screen is drawn smaller, to fit
+        let (w, zoom) = layout((800, 600), (16, 39), 96, MOST_TEXT);
+        assert!(w == ONE && (ONE * zoom + 16.0 - 800.0).abs() < 0.5, "{zoom}");
     }
 
     #[test]
@@ -2621,7 +3008,7 @@ mod tests {
 
     fn access(s: Settings, shown: SceneKind, focus: Item) -> Access {
         let monitor = Monitor { w: 1920, h: 1080, scale: 1.0 };
-        Access { s, shown, focus, error: false, width: WIDE, dpi: 96.0, monitor }
+        Access { s, shown, focus, error: false, width: WIDE, dpi: 96.0, scroll: 0.0, monitor }
     }
 
     fn node(tree: &TreeUpdate, id: NodeId) -> &Node {
@@ -2830,12 +3217,23 @@ mod tests {
         assert_eq!(node(&tree, WINDOW_ID).bounds(), None);
         assert_eq!(node(&tree, item_id(Item::Volume)).bounds(), at(row(Item::Volume, WIDE)));
         assert_eq!(node(&tree, item_id(Item::CrabSize)).bounds(), at(row(Item::CrabSize, WIDE)));
-        assert_eq!(node(&tree, segment_id(Item::Count, 4)).bounds(), at(segment(Item::Count, 4, 9)));
+        assert_eq!(node(&tree, segment_id(Item::Count, 4)).bounds(), at(segment(Item::Count, WIDE, 4, 9)));
         // without the scene, Done moves in and the line about it goes
         let narrow = access_tree(&Access { width: NARROW, ..access(Settings::default(), SceneKind::Reef, Item::Done) });
         assert!(narrow.nodes.iter().all(|(id, _)| *id != CHARS_ID));
         assert!(!node(&narrow, WINDOW_ID).children().contains(&CHARS_ID));
         assert_eq!(node(&narrow, item_id(Item::Done)).bounds().map(|b| b.x1), Some(f64::from(NARROW - PAD)));
+        // in one column, scrolled: the rows keep their places in the
+        // options, and the window's transform moves them up
+        let one = Access {
+            width: ONE,
+            dpi: 144.0,
+            scroll: 300.0,
+            ..access(Settings::default(), SceneKind::Reef, Item::Done)
+        };
+        let tree = access_tree(&one);
+        assert_eq!(node(&tree, WINDOW_ID).transform(), Some(&(Affine::scale(1.5) * Affine::translate((0.0, -300.0)))));
+        assert_eq!(node(&tree, item_id(Item::Fish)).bounds(), at(row(Item::Fish, ONE)));
     }
 
     #[test]

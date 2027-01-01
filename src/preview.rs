@@ -258,7 +258,22 @@ impl Preview {
         self.grid = Grid::new();
         self.gpu = None;
     }
+}
 
+impl Drop for Preview {
+    /// The child window goes with the scene, when a bigger text size leaves
+    /// Settings no room for it. At the close it's gone with its parent.
+    fn drop(&mut self) {
+        self.drop_gpu();
+        unsafe {
+            if IsWindow(Some(self.hwnd)).as_bool() {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+impl Preview {
     /// The time for the clock, read once a second.
     fn clock_text(&mut self, s: &Settings, now: Instant) -> Option<String> {
         if !s.clock {

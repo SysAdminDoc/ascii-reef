@@ -42,6 +42,8 @@ accesskit_windows = { version = "0.35.2", optional = true }
 version = "0.62"
 optional = true
 features = [
+    # Windows' Text size, for the Settings window
+    "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
