@@ -331,6 +331,7 @@ enum Item {
     PaceSpread,
     Loops,
     LoopsSpread,
+    Reset,
     SceneryHeading,
     Piece(Scenery),
     Done,
@@ -377,6 +378,7 @@ fn all_items() -> impl Iterator<Item = Item> {
             Item::PaceSpread,
             Item::Loops,
             Item::LoopsSpread,
+            Item::Reset,
             Item::SceneryHeading,
         ])
         .chain(Scenery::ALL.map(Item::Piece))
@@ -782,6 +784,7 @@ fn label(item: Item) -> &'static str {
         Item::PaceSpread => "Pace spread",
         Item::Loops => "Somersaults",
         Item::LoopsSpread => "Somersault spread",
+        Item::Reset => "Sizes to 0%",
         Item::SceneryHeading => "Scenery",
         Item::Piece(piece) => piece.title(),
         Item::Done => "Done",
@@ -983,6 +986,26 @@ fn change_choice(s: &mut Settings, shown: SceneKind, item: Item, i: usize) -> bo
     true
 }
 
+/// Upstream's "Sizes to 0%" for scene `shown`: each animal's size and every
+/// amount back to the usual, and every spread to 0. Levels, counts, choices,
+/// the place's own knobs and the scenery stay, and so does an animal the
+/// scene can't have (the crab where there's no floor), which upstream leaves
+/// out of its panel. False when nothing changed.
+fn reset_sizes(s: &mut Settings, shown: SceneKind) -> bool {
+    let floor = shown.place().has_floor;
+    let o = s.options_mut(shown);
+    let was = *o;
+    (o.fish_size, o.fish_spread, o.lowest_spread) = (0, 0, 0);
+    if floor {
+        (o.crab_size, o.crab_spread) = (0, 0);
+    }
+    (o.jelly_size, o.jelly_spread) = (0, 0);
+    (o.tentacles, o.tentacles_spread, o.arms, o.arms_spread, o.weight, o.weight_spread) = (0, 0, 0, 0, 0, 0);
+    (o.manta_size, o.manta_spread) = (0, 0);
+    (o.manta_pace, o.manta_pace_spread, o.manta_loops, o.manta_loops_spread) = (0, 0, 0, 0);
+    *o != was
+}
+
 fn toggle(s: &mut Settings, shown: SceneKind, item: Item) -> bool {
     let Some(on) = checked(s, shown, item) else { return false };
     let o = s.options_mut(shown);
@@ -1116,7 +1139,7 @@ fn access_tree(a: &Access) -> TreeUpdate {
             n.add_action(Action::Decrement);
             n.add_action(Action::SetValue);
             n
-        } else if item == Item::Done {
+        } else if matches!(item, Item::Done | Item::Reset) {
             let mut n = Node::new(Role::Button);
             n.add_action(Action::Click);
             n
@@ -1690,6 +1713,12 @@ impl Ui {
         if item == Item::Done {
             return After::Close;
         }
+        if item == Item::Reset {
+            if reset_sizes(&mut self.s, self.shown) {
+                self.save();
+            }
+            return After::Nothing;
+        }
         if toggle(&mut self.s, self.shown, item) {
             self.save();
         } else {
@@ -2058,6 +2087,16 @@ impl Ui {
                 checkbox(item, r, on);
             } else if let Some(values) = self.slider(item) {
                 draw_slider(item, r, values);
+            } else if item == Item::Reset {
+                let x0 = column(item, self.width);
+                let b = rect(x0 + PAD + 30.0, r.top + 5.0, x0 + PAD + 170.0, r.bottom - 5.0);
+                let hot = self.hover == Some(item);
+                let down = hot && self.pressed == Some(item);
+                fill(b, 7.0, if hot { p.hot } else { p.field });
+                if p.contrast || down {
+                    stroke(b, 7.0, if hot { p.edge_hot } else { p.outline }, if down { 2.0 } else { 1.0 });
+                }
+                text(label(item), &f.choice, b, p.text);
             } else {
                 draw_choice(item, r);
             }
@@ -2833,6 +2872,7 @@ pub fn run(owner: Option<HWND>) -> i32 {
 mod tests {
     use super::*;
     use crate::settings::SceneOptions;
+    use ascii_reef::ScenerySet;
 
     fn row(item: Item, width: f32) -> D2D_RECT_F {
         Rows { width, shown: SceneKind::Reef, offset: 0.0 }.row(item)
@@ -3266,6 +3306,58 @@ mod tests {
     }
 
     #[test]
+    fn sizes_to_zero_resets_sizes_amounts_and_spreads_only() {
+        use SceneKind::{Reef, Surface};
+        let set = SceneOptions {
+            fish_count: 3,
+            lowest: 40,
+            outlined_legs: true,
+            manta: true,
+            manta_black: false,
+            fish_size: 50,
+            crab_size: -30,
+            jelly_size: 20,
+            manta_size: 10,
+            tentacles: 100,
+            arms: -20,
+            weight: 30,
+            manta_pace: 40,
+            manta_loops: -50,
+            fish_spread: 10,
+            lowest_spread: 20,
+            crab_spread: 30,
+            jelly_spread: 40,
+            manta_spread: 50,
+            manta_pace_spread: 15,
+            manta_loops_spread: 25,
+            tentacles_spread: 35,
+            arms_spread: 45,
+            weight_spread: 5,
+            hidden: ScenerySet::EMPTY.with(Scenery::Fans),
+            ..SceneOptions::REEF
+        };
+        let mut s = Settings { reef: set, surface: set, ..Settings::default() };
+        assert!(reset_sizes(&mut s, Reef));
+        // the level, the counts, the choices and the scenery stay
+        let kept = SceneOptions {
+            fish_count: 3,
+            lowest: 40,
+            outlined_legs: true,
+            manta: true,
+            manta_black: false,
+            hidden: set.hidden,
+            ..SceneOptions::REEF
+        };
+        assert_eq!(s.reef, kept);
+        // the other scenes' options stay too
+        assert_eq!(s.surface, set);
+        // no floor at the surface: the crab isn't in its panel, so it keeps its size
+        assert!(reset_sizes(&mut s, Surface));
+        assert_eq!(s.surface, SceneOptions { crab_size: -30, crab_spread: 30, ..kept });
+        assert!(!reset_sizes(&mut s, Surface));
+    }
+
+    #[test]
     fn tab_passes_over_what_is_grayed_out() {
         use SceneKind::{Aquarium, Reef};
         let d = Settings::default();
@@ -3283,12 +3375,14 @@ mod tests {
         assert_eq!(next_focus(&no_crab, Reef, Item::FishSize, 1), Item::Spread);
         assert_eq!(next_focus(&no_crab, Reef, Item::Crab, 1), Item::Jelly);
         assert_eq!(next_focus(&no_crab, Reef, Item::Jelly, 1), Item::Manta);
-        assert_eq!(next_focus(&no_crab, Reef, Item::Manta, 1), Item::Piece(Scenery::Anemone));
+        assert_eq!(next_focus(&no_crab, Reef, Item::Manta, 1), Item::Reset);
+        assert_eq!(next_focus(&no_crab, Reef, Item::Reset, 1), Item::Piece(Scenery::Anemone));
         assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Piece(Scenery::Fans));
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Shown, 1), Item::Tilt);
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Fish, 1), Item::Jelly);
-        // three manta rays, so the somersault spread is the last row
-        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::LoopsSpread);
+        // the button before Done, then three manta rays' last spread
+        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::Reset);
+        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Reset, -1), Item::LoopsSpread);
         assert_eq!(next_focus(&d, Reef, Item::Done, 1), Item::Music);
         // the aquarium's own options: no fish there by default, and the
         // lowest level is passed over once there are
@@ -3392,7 +3486,7 @@ mod tests {
                     slider(&d, shown, item, d.char_size).is_some(),
                     n > 0,
                     item.heading(),
-                    item == Item::Done,
+                    matches!(item, Item::Done | Item::Reset),
                 ];
                 assert_eq!(kinds.into_iter().filter(|&yes| yes).count(), 1, "{item:?}");
                 assert!(!drawn.contains(&item), "{item:?} appears twice");
@@ -3473,6 +3567,7 @@ mod tests {
             (Item::PaceSpread, Role::Slider, "Pace spread"),
             (Item::Loops, Role::Slider, "Somersaults"),
             (Item::LoopsSpread, Role::Slider, "Somersault spread"),
+            (Item::Reset, Role::Button, "Sizes to 0%"),
             (Item::SceneryHeading, Role::Heading, "Scenery"),
             (Item::Piece(Scenery::Anemone), Role::CheckBox, "Anemone and its mound"),
             (Item::Piece(Scenery::Fans), Role::CheckBox, "Red sea fans"),

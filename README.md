@@ -70,6 +70,8 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
 - **Show manta rays** starts on at the Surface, where three glide overhead. **Manta rays** sets the count from one to five. Pick **Black** or **Chevron** under **Manta colors**. **Manta size** and **Manta spread** set their sizes.
 - **Pace** changes how fast the rays swim. **Somersaults** sets how often they loop while feeding. At -100% they never loop. **Pace spread** and **Somersault spread** let each ray swim and loop a little differently.
 
+**Sizes to 0%** sets every size and amount for that scene's animals back to the usual and every spread to 0. Their counts, the fish's lowest level and the scenery stay as you set them.
+
 **Scenery** comes last. Uncheck a piece to leave it out. The reef has the anemone and its mound, plus red sea fans. The aquarium has stones, sea grass and a clam. In the forest you can hide the kelp.
 
 <p align="center">
