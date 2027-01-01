@@ -50,7 +50,7 @@ use crate::clock::TimeFormat;
 use crate::log;
 use crate::music::Music;
 use crate::othersound::OtherSound;
-use crate::settings::Settings;
+use crate::settings::{Settings, MOST_GAP};
 use crate::wallpaper::{self, Desktop, Retry, Wallpaper};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -546,6 +546,41 @@ fn span_inset(reef: RECT, monitors: &[(RECT, RECT)], cell: (u32, u32)) -> HudIns
     let inset = |x: i32| under(x).map(|(m, w)| taskbar_inset(m, w, cell)).unwrap_or_default();
     let margin = HUD_AT.0 as i32 * cw + cw / 2;
     HudInset { status: inset(reef.left + margin).status, clock: inset(reef.right - margin).clock }
+}
+
+/// The monitors as one reef lays them out with `gap` pixels for the bezels:
+/// each moves right by the gap for every seam between side by side monitors
+/// at or left of its left edge, and down by it for every seam between
+/// stacked monitors at or above its top. Space already between monitors
+/// that don't touch stays as it is.
+fn spread_out(screens: &[RECT], gap: i32) -> Vec<RECT> {
+    if gap <= 0 {
+        return screens.to_vec();
+    }
+    let meet = |a0: i32, a1: i32, b0: i32, b1: i32| a0 < b1 && b0 < a1;
+    let (mut across, mut down) = (Vec::new(), Vec::new());
+    for a in screens {
+        for b in screens {
+            if a.right == b.left && meet(a.top, a.bottom, b.top, b.bottom) {
+                across.push(b.left);
+            }
+            if a.bottom == b.top && meet(a.left, a.right, b.left, b.right) {
+                down.push(b.top);
+            }
+        }
+    }
+    across.sort_unstable();
+    across.dedup();
+    down.sort_unstable();
+    down.dedup();
+    screens
+        .iter()
+        .map(|r| {
+            let dx = gap * across.iter().filter(|&&x| x <= r.left).count() as i32;
+            let dy = gap * down.iter().filter(|&&y| y <= r.top).count() as i32;
+            RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy }
+        })
+        .collect()
 }
 
 /// Where the reef's top left corner lies on the monitor `screen`, in that
@@ -1113,7 +1148,9 @@ impl App {
     /// the size the main monitor would get, so a fish crossing from one
     /// monitor to the next keeps its row.
     fn frame_span(&mut self, step: f32, steps: u32, shift: (i32, i32), clock: Option<String>) -> bool {
-        let screens: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
+        let real: Vec<RECT> = self.views.iter().map(|v| v.screen).collect();
+        // room for the bezels, so the picture lines up across them
+        let screens = spread_out(&real, self.settings.span_gap.min(MOST_GAP) as i32);
         let main = self.views.iter().find(|v| v.screen.left == 0 && v.screen.top == 0).unwrap_or(&self.views[0]);
         let dpi = if main.dpi != 0 { main.dpi } else { unsafe { GetDpiForWindow(main.hwnd) } };
         let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
@@ -1166,7 +1203,7 @@ impl App {
             if !swap_chain(&self.gpu, v, w, h) {
                 return false;
             }
-            let at = slice_at(reef, v.screen);
+            let at = slice_at(reef, screens[i]);
             if let Err(e) = v.grid.layout_slice(&self.gpu, (w, h), (cols, rows, cw), at, size) {
                 log::error(format!("layout for {w}x{h} of the reef failed: {e}"));
                 return false;
@@ -1179,7 +1216,16 @@ impl App {
         scene.show_hud = self.settings.status_line;
         scene.clock = clock.clone();
         scene.hud_inset = if matches!(self.mode, Mode::Wallpaper) && (scene.show_hud || scene.clock.is_some()) {
-            let monitors: Vec<(RECT, RECT)> = screens.iter().map(|s| (*s, wallpaper::work_area(s))).collect();
+            // each work area moves with its monitor
+            let monitors: Vec<(RECT, RECT)> = real
+                .iter()
+                .zip(&screens)
+                .map(|(r, s)| {
+                    let w = wallpaper::work_area(r);
+                    let (dx, dy) = (s.left - r.left, s.top - r.top);
+                    (*s, RECT { left: w.left + dx, top: w.top + dy, right: w.right + dx, bottom: w.bottom + dy })
+                })
+                .collect();
             span_inset(reef, &monitors, (cw, cw * 2))
         } else {
             HudInset::default()
@@ -1616,6 +1662,33 @@ pub fn run(mode: Mode) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_for_the_bezels_goes_in_at_every_seam() {
+        let a = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let b = RECT { left: 1920, right: 3840, ..a };
+        let c = RECT { left: 3840, right: 5760, ..a };
+        assert_eq!(spread_out(&[a, b, c], 0), vec![a, b, c]);
+        // three in a row: every seam adds the gap, and the reef grows by both
+        let moved = spread_out(&[a, b, c], 40);
+        assert_eq!(moved, vec![a, RECT { left: 1960, right: 3880, ..a }, RECT { left: 3920, right: 5840, ..a }]);
+        let (reef, cols, _) = span_grid(&moved, 10);
+        assert_eq!((reef.right - reef.left, cols), (5840, 584));
+        // the second monitor shows the reef from past the gap on
+        assert_eq!(slice_at(reef, moved[1]), (-1960, 0));
+        // stacked, with a smaller one beside the lower: it moves over and
+        // down with it, and the upper one touches neither seam
+        let low = RECT { top: 1080, bottom: 2160, ..a };
+        let small = RECT { left: 1920, top: 1080, right: 3200, bottom: 1800 };
+        let moved = spread_out(&[a, low, small], 30);
+        assert_eq!(
+            moved,
+            vec![a, RECT { top: 1110, bottom: 2190, ..a }, RECT { left: 1950, top: 1110, right: 3230, bottom: 1830 }]
+        );
+        // monitors apart already keep their space and gain no seam
+        let far = RECT { left: 2000, right: 3920, ..a };
+        assert_eq!(spread_out(&[a, far], 30), vec![a, far]);
+    }
 
     #[test]
     fn the_status_line_and_clock_clear_a_taskbar_on_any_edge_but_the_bottom() {

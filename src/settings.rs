@@ -48,6 +48,9 @@ pub struct Settings {
     pub scene: SceneChoice,
     /// one reef across all the monitors instead of one on each; off by default
     pub span: bool,
+    /// pixels of reef left unseen at each seam between spanned monitors, for
+    /// their bezels; 0 by default, set in the registry
+    pub span_gap: u32,
     /// what's in the water in each scene
     pub reef: SceneOptions,
     pub tank: SceneOptions,
@@ -451,6 +454,9 @@ fn named(prefix: &str, name: &str) -> Vec<u16> {
     format!("{prefix}{name}").encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The widest bezel gap, in pixels.
+pub const MOST_GAP: u32 = 400;
+
 /// The character size range, in percent.
 pub const CHAR_SIZES: std::ops::RangeInclusive<u32> = 50..=200;
 
@@ -488,6 +494,7 @@ impl Default for Settings {
             oled_drift: 0,
             scene: SceneChoice::Random,
             span: false,
+            span_gap: 0,
             reef: SceneOptions::REEF,
             tank: SceneOptions::TANK,
             forest: SceneOptions::FOREST,
@@ -548,6 +555,7 @@ impl Settings {
             oled_drift: read_dword(w!("OledDrift")).map_or(d.oled_drift, |v| if v < 3 { 0 } else { v.clamp(5, 100) }),
             scene: read_dword(w!("Scene")).map_or(d.scene, SceneChoice::from_index),
             span: read_dword(w!("Span")).map_or(d.span, |v| v != 0),
+            span_gap: read_dword(w!("SpanGap")).map_or(d.span_gap, |v| v.min(MOST_GAP)),
             reef,
             tank,
             forest,
@@ -641,6 +649,7 @@ impl Settings {
             (w!("OledDrift"), self.oled_drift.min(100)),
             (w!("Scene"), self.scene.index()),
             (w!("Span"), self.span as u32),
+            (w!("SpanGap"), self.span_gap.min(MOST_GAP)),
         ];
         let scene = self.scene_values();
         let values = named.into_iter().chain(scene.iter().map(|(name, v)| (PCWSTR(name.as_ptr()), *v)));
