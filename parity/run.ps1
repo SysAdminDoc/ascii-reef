@@ -13,7 +13,10 @@
   and glow buffers.
 
   Needs the Swift toolchain for Windows (winget install Swift.Toolchain).
-  A change to the simulation on purpose shows up here as a mismatch.
+  A change to the simulation on purpose shows up here as a mismatch. A case
+  also fails when either side exits nonzero or prints nothing, so a flag
+  both sides refuse can't pass as a match. The Rust side is looked up in
+  CARGO_TARGET_DIR when that's set.
 
 .EXAMPLE
   pwsh -File parity\run.ps1
@@ -81,10 +84,16 @@ if ($LASTEXITCODE -ne 0) { Write-Error "swiftc failed ($LASTEXITCODE)"; exit 1 }
 
 Push-Location $crate
 try {
-    cargo build --release --example dump --quiet
+    # the simulation alone: no windows crate, so this builds in well under 1 GB
+    cargo build --release --example dump --no-default-features --quiet
     if ($LASTEXITCODE -ne 0) { Write-Error "cargo build failed ($LASTEXITCODE)"; exit 1 }
 } finally { Pop-Location }
-$rustExe = Join-Path $crate 'target\release\examples\dump.exe'
+# cargo reads a relative CARGO_TARGET_DIR from the crate folder it runs in
+$targetDir = Join-Path $crate 'target'
+if ($env:CARGO_TARGET_DIR) {
+    $targetDir = if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { Join-Path $crate $env:CARGO_TARGET_DIR }
+}
+$rustExe = Join-Path $targetDir 'release\examples\dump.exe'
 
 $failed = 0
 $i = 0
@@ -93,11 +102,18 @@ foreach ($case in $Cases) {
     $a = Join-Path $work "swift-$i.txt"
     $b = Join-Path $work "rust-$i.txt"
     & $swiftExe @argv > $a
+    $ca = $LASTEXITCODE
     & $rustExe @argv > $b
+    $cb = $LASTEXITCODE
     $sa = [IO.File]::ReadAllBytes($a)
     $sb = [IO.File]::ReadAllBytes($b)
-    $same = $sa.Length -eq $sb.Length -and [Linq.Enumerable]::SequenceEqual($sa, $sb)
-    if ($same) {
+    # two runs that both refuse a case print the same nothing
+    $ran = $ca -eq 0 -and $cb -eq 0 -and $sa.Length -gt 0 -and $sb.Length -gt 0
+    $same = $ran -and $sa.Length -eq $sb.Length -and [Linq.Enumerable]::SequenceEqual($sa, $sb)
+    if (-not $ran) {
+        $failed++
+        Write-Host "FAILED  $case  (swift exit $ca, $($sa.Length) bytes; rust exit $cb, $($sb.Length) bytes)"
+    } elseif ($same) {
         Write-Host "same    $case"
     } else {
         $failed++
@@ -112,5 +128,5 @@ foreach ($case in $Cases) {
     }
     $i++
 }
-if ($failed) { Write-Host "$failed of $($Cases.Count) cases differ; outputs are in $work"; exit 1 }
+if ($failed) { Write-Host "$failed of $($Cases.Count) cases failed or differ; outputs are in $work"; exit 1 }
 Write-Host "all $($Cases.Count) cases match"
