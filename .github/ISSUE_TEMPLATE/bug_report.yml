@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in ASCII Reef doesn't work the way it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. A screenshot or a short clip helps a lot.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - The screen saver
+        - The live wallpaper
+        - The Settings window
+        - The small preview in Screen Saver Settings
+        - The installer or uninstaller
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ASCII Reef version
+      description: It's at the bottom of the Settings window.
+      placeholder: "1.3.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Run `winver` and copy the line with the version and OS build.
+      placeholder: "Windows 11, version 25H2 (OS Build 26200.xxxx)"
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: PC type
+      description: Settings, System, About lists it under System type.
+      options:
+        - x64 (Intel or AMD)
+        - ARM64 (Snapdragon)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        ASCII Reef writes to `%LOCALAPPDATA%\AsciiReef\AsciiReef.log`. For a fuller one, set the user
+        environment variable `ASCIIREEF_DEBUG` to `1`, make it happen again, then paste the log here.
+      render: text

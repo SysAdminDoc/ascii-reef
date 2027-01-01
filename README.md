@@ -150,6 +150,8 @@ A frame of the simulation takes about 1.5 ms of CPU. At the 50% character size t
 
 ASCII Reef doesn't connect to the internet and sends no telemetry. There's no networking code in it, and `build.ps1` refuses a build where either `.scr` links to one of Windows' networking libraries. Crash reports are left to Windows Error Reporting and whatever it's set to on your PC. Your settings live in `HKEY_CURRENT_USER\Software\AsciiReef` and the log in `%LOCALAPPDATA%\AsciiReef`. Uninstalling removes both.
 
+Found a security problem? Use **Report a vulnerability** on the repo's Security tab, which keeps the report private until it's fixed.
+
 ## Build
 
 You need Rust with the MSVC toolchain (the default from [rustup](https://rustup.rs), which also asks for the Visual Studio C++ Build Tools). The ARM64 build needs `rustup target add aarch64-pc-windows-msvc` and the MSVC ARM64 build tools, which the Visual Studio Installer lists under Individual components. The installer needs [Inno Setup 7](https://jrsoftware.org/isinfo.php) as well (6 still works).
@@ -172,6 +174,8 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `parity\run.ps1` | compares animal motion, frame text and buffer hashes with the Swift 1.9.0 simulation across all four scenes (needs Swift for Windows) |
 
 Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub, and builds once more with the oldest Rust it supports (`rust-version` in `Cargo.toml`, 1.87 now). The parity check needs Swift, so it only runs locally.
+
+The scenes and the animals follow [upstream](https://github.com/a0s/ascii-reef) frame for frame. A new scene or a change to how things move lands there first and comes here as a port, with a case in `parity\run.ps1` showing it matches. Changes to the Windows side (Settings, the wallpaper, the installer) can come straight here. For a bug, the issue form asks for what helps most: the Windows build, x64 or ARM64, and the log.
 
 ## If something goes wrong
 
