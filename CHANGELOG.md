@@ -5,6 +5,7 @@
 - Screen readers call the Settings window a window. Narrator used to read it as a "region", which is what it calls part of a web page.
 - With two or more manta rays, **Pace spread** and **Somersault spread** in Settings let each ray swim and loop a little differently, as the macOS version does. **Loops** is now called **Somersaults**, its name there.
 - **Sizes to 0%**, a new button above **Scenery** in Settings, sets every size and amount for the scene's animals back to the usual and every spread to 0 in one click, so you don't have to drag each slider back. Counts, the fish's lowest level and the scenery stay. It's the same button the macOS version has.
+- Rest the mouse on a row in Settings, or Tab to it, and after half a second a tip says what it does, like the macOS version's tooltips. Escape puts the tip away, and the next Escape closes Settings as before. Screen readers get the same words as the row's description.
 
 ## v1.3.0 - 2027-01-01
 

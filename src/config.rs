@@ -47,6 +47,7 @@ use windows::UI::ViewManagement::UISettings;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use ascii_reef::gpu::{grid_size, SizeStops, Theme};
+use ascii_reef::troupe::CREATURES;
 use ascii_reef::{SceneKind, Scenery, SurfaceStyle};
 
 use crate::log;
@@ -728,6 +729,66 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// Upstream's tooltip on every spread.
+const SPREAD_TIP: &str = "With more than one, how far they differ from one another in this, either way. \
+    The first stays as set above, and no two differ the same way.";
+
+/// The sentence a species gives one of its knobs.
+fn knob_about(species: &str, key: &str) -> Option<&'static str> {
+    let kind = CREATURES.iter().find(|k| k.species.key == species)?;
+    kind.species.knobs.iter().find(|k| k.key == key).map(|k| k.about)
+}
+
+/// A row's tip, shown beside it and read to screen readers as its
+/// description. The rows upstream gives a tooltip get its words, taken from
+/// the species and places where they're kept, and the rest get none.
+fn tip(item: Item) -> Option<&'static str> {
+    let surface = |key: &str| SceneKind::Surface.place().knobs.iter().find(|k| k.key == key).map(|k| k.about);
+    match item {
+        _ if item.spread() => Some(SPREAD_TIP),
+        Item::OledDrift => Some(
+            "Against burn-in on OLED screens. The view drifts slowly over the scene, about this many characters \
+             either way in the middle of it, so nothing stays on the same pixels. At 0 it stays put.",
+        ),
+        Item::Rate => Some(
+            "How many times a second the picture is drawn. At 60 everything moves more smoothly, for twice the work.",
+        ),
+        Item::Size => Some(
+            "The size of the characters. Smaller characters draw the scene on a finer grid, with more columns and \
+             rows, and take more work. Larger ones draw a coarser grid.",
+        ),
+        Item::Scene => Some(
+            "The reef with its anemone, the aquarium, the kelp forest with its jellyfish, or the surface seen from \
+             the floor with manta rays passing over. Random picks one for each monitor every time it starts.",
+        ),
+        Item::Shown => Some(
+            "The scene whose options are below. When the window is wide enough, it's also the scene drawn beside them.",
+        ),
+        Item::Piece(_) => Some("Shown in the scene, or left out of it. The scene starts over when this changes."),
+        // the fish's own sentence counts from 0.00 to 1.00, where this row reads in percent
+        Item::Lowest => Some(
+            "How far down the fish swims, as a share of its highest level. 0% lets it go all the way down, \
+             100% keeps it at the top.",
+        ),
+        Item::Legs => knob_about("crab", "outline"),
+        Item::Tentacles => knob_about("jelly", "tentacles"),
+        Item::Arms => knob_about("jelly", "arms"),
+        Item::Weight => knob_about("jelly", "weight"),
+        Item::Pace => knob_about("manta", "pace"),
+        Item::Loops => knob_about("manta", "loops"),
+        Item::MantaColors => knob_about("manta", "colour"),
+        Item::Tilt => surface("tilt"),
+        Item::SunSide => surface("sunside"),
+        Item::SunHeight => surface("sunahead"),
+        Item::Waves => surface("waves"),
+        Item::Style => surface("style"),
+        Item::Hue => surface("hue"),
+        Item::Vividness => surface("vivid"),
+        Item::Brightness => surface("bright"),
+        _ => None,
+    }
+}
+
 /// What a row says, on screen and to screen readers.
 fn label(item: Item) -> &'static str {
     match item {
@@ -1167,6 +1228,10 @@ fn access_tree(a: &Access) -> TreeUpdate {
             n
         };
         node.set_label(label(item));
+        // set once for the row and never changed, so no event reports it
+        if let Some(t) = tip(item) {
+            node.set_description(t);
+        }
         node.set_bounds(bounds(rows.seen(item, r)));
         node.add_action(Action::ScrollIntoView);
         // a choice row's focus is on its chosen segment, as in a radio group
@@ -1320,6 +1385,7 @@ struct Formats {
     button: IDWriteTextFormat,
     choice: IDWriteTextFormat,
     mono: IDWriteTextFormat,
+    tip: IDWriteTextFormat,
 }
 
 fn format(
@@ -1349,6 +1415,12 @@ fn format(
 impl Formats {
     fn new(dw: &IDWriteFactory) -> Result<Formats> {
         let ui = w!("Segoe UI");
+        let tip = format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        // onto as many lines as it takes, from the top
+        unsafe {
+            tip.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            tip.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
         Ok(Formats {
             title: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 20.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             body: format(dw, ui, DWRITE_FONT_WEIGHT_NORMAL, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
@@ -1357,6 +1429,7 @@ impl Formats {
             button: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             choice: format(dw, ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             mono: format(dw, w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 15.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            tip,
         })
     }
 }
@@ -1450,6 +1523,12 @@ struct Ui {
     access: Option<SubclassingAdapter>,
     /// what the screen readers' tree was last built from
     access_from: Option<Access>,
+    /// measures a tip before it's drawn
+    dw: IDWriteFactory,
+    /// the row whose tip is up
+    tip: Option<Item>,
+    /// the row under the mouse or in focus, whose tip comes after TIP_DELAY
+    tip_target: Option<Item>,
 }
 
 thread_local! {
@@ -1461,6 +1540,11 @@ thread_local! {
 /// Ticks the scene while Windows runs its own message loop to move the
 /// window or show the window menu, where the loop in `open` can't.
 const SCENE_TIMER: usize = 1;
+/// Brings up a tip once the mouse has rested on its row, or the row took the focus.
+const TIP_TIMER: usize = 2;
+const TIP_DELAY: u32 = 500;
+/// how wide a tip is at most, in DIPs
+const TIP_W: f32 = 320.0;
 
 impl Ui {
     fn rows(&self) -> Rows {
@@ -1507,8 +1591,53 @@ impl Ui {
             *scroll = y;
             self.hover = None;
             self.hover_segment = None;
+            // the rows moved out from under the tip
+            self.tip_target = None;
+            self.hide_tip();
             self.redraw();
         }
+    }
+
+    /// Aims the tip at `item`'s row, where it comes up after TIP_DELAY.
+    fn want_tip(&mut self, item: Option<Item>) {
+        if item == self.tip_target {
+            return;
+        }
+        self.tip_target = item;
+        self.hide_tip();
+        if item.and_then(tip).is_some() {
+            unsafe { SetTimer(Some(self.hwnd), TIP_TIMER, TIP_DELAY, None) };
+        }
+    }
+
+    /// Puts the tip away, and the one coming. Its row keeps it away until
+    /// the mouse or the focus moves to another.
+    fn hide_tip(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIP_TIMER);
+        }
+        if self.tip.take().is_some() {
+            self.redraw();
+        }
+    }
+
+    /// The tip that's up and its box, in the options' DIPs: under its row,
+    /// or over it where the window has no room below.
+    fn tip_place(&self) -> Option<(&'static str, D2D_RECT_F)> {
+        let item = self.tip?;
+        let words = tip(item)?;
+        let rows = self.rows();
+        let (_, r) = rows.iter().find(|&(i, _)| i == item)?;
+        let r = rows.seen(item, r);
+        let width = TIP_W.min(self.width - 40.0);
+        let left = (column(item, self.width) + PAD + 30.0).min(self.width - 20.0 - width);
+        let layout = unsafe { self.dw.CreateTextLayout(&wide(words), &self.fonts.tip, width - 20.0, f32::MAX) }.ok()?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { layout.GetMetrics(&mut m) }.ok()?;
+        let h = m.height.ceil() + 14.0;
+        let (top, bottom) = (self.scroll + 4.0, self.scroll + self.view() - 4.0);
+        let y = if r.bottom + 2.0 + h <= bottom { r.bottom + 2.0 } else { (r.top - 2.0 - h).max(top) };
+        Some((words, rect(left, y, left + width, y + h)))
     }
 
     /// Scrolls so that `item` shows, with a little room round it: the
@@ -1733,6 +1862,7 @@ impl Ui {
     fn move_focus(&mut self, step: isize) {
         self.focus = next_focus(&self.s, self.shown, self.focus, step);
         self.scroll_into_view(self.focus);
+        self.want_tip(Some(self.focus));
         self.keys = true;
         self.redraw();
     }
@@ -1765,6 +1895,10 @@ impl Ui {
             VK_SPACE => {
                 self.keys = true;
                 return self.activate(self.focus);
+            }
+            VK_ESCAPE if self.tip.is_some() => {
+                self.hide_tip();
+                return After::Nothing;
             }
             VK_RETURN | VK_ESCAPE => return After::Close,
             _ => return After::Nothing,
@@ -2162,6 +2296,12 @@ impl Ui {
             stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 1.5);
         }
 
+        if let Some((words, b)) = self.tip_place() {
+            fill(b, 6.0, p.field);
+            stroke(b, 6.0, p.edge, 1.0);
+            text(words, &f.tip, rect(b.left + 10.0, b.top + 7.0, b.right - 10.0, b.bottom), p.text);
+        }
+
         unsafe { rt.SetTransform(&Matrix3x2::identity()) };
         for which in [Scroll::Options, Scroll::Window] {
             if let Some(bar) = self.bar(which) {
@@ -2256,6 +2396,10 @@ impl Ui {
                 if let Some(item) = self.dragging {
                     self.slider_at(item, x);
                 }
+                // the tip stays up while the mouse is on it
+                if self.tip_place().is_some_and(|(_, b)| inside(&b, x, y)) {
+                    return zero;
+                }
                 let h = self.hit(x, y);
                 let hs = h.and_then(|item| self.segment_at(item, x, y));
                 if h != self.hover || hs != self.hover_segment {
@@ -2263,10 +2407,14 @@ impl Ui {
                     self.hover_segment = hs;
                     self.redraw();
                 }
+                if self.dragging.is_none() {
+                    self.want_tip(h);
+                }
                 zero
             }
             WM_MOUSELEAVE => {
                 self.tracking = false;
+                self.want_tip(None);
                 if self.hover.is_some() {
                     self.hover = None;
                     self.hover_segment = None;
@@ -2276,6 +2424,12 @@ impl Ui {
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = self.to_dip(lp);
+                // a click on the tip only puts it away, and one anywhere else too
+                let on_tip = self.tip_place().is_some_and(|(_, b)| inside(&b, x, y));
+                self.hide_tip();
+                if on_tip {
+                    return zero;
+                }
                 self.keys = false;
                 // on the scroll bar: the thumb follows the mouse, brought
                 // under it first by a press beside it
@@ -2385,11 +2539,23 @@ impl Ui {
                 let a = self.key(VIRTUAL_KEY(wp.0 as u16));
                 Some((LRESULT(0), a))
             }
+            WM_TIMER if wp.0 == TIP_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIP_TIMER);
+                }
+                if self.tip_target.and_then(tip).is_some() && self.dragging.is_none() {
+                    self.tip = self.tip_target;
+                    self.redraw();
+                }
+                zero
+            }
             WM_ACTIVATE => {
                 // the wallpaper's tray menu may have changed a setting while
                 // this window was open; show it, and don't save over it
                 if (wp.0 & 0xffff) as u32 != WA_INACTIVE {
                     self.reload();
+                } else {
+                    self.hide_tip();
                 }
                 // the default handling still gives the window the focus
                 None
@@ -2760,6 +2926,9 @@ fn open(owner: Option<HWND>) -> Result<()> {
             painted: false,
             access: None,
             access_from: None,
+            dw: dwrite,
+            tip: None,
+            tip_target: None,
         })
     });
     // before the window is shown, as AccessKit requires: it subclasses the
@@ -3517,6 +3686,53 @@ mod tests {
     /// Segment `chosen` of `n` on, the rest off.
     fn picked(chosen: usize, n: usize) -> Vec<Option<Toggled>> {
         (0..n).map(|i| Some(if i == chosen { Toggled::True } else { Toggled::False })).collect()
+    }
+
+    #[test]
+    fn rows_carry_upstreams_tips_and_screen_readers_read_them() {
+        for item in all_items().filter(|i| i.spread()) {
+            assert_eq!(tip(item), Some(SPREAD_TIP), "{item:?}");
+        }
+        // knobs take the sentence their species or place keeps
+        assert_eq!(tip(Item::Pace), Some("How fast a manta ray flies. Its wings beat faster with it."));
+        let tilt = SceneKind::Surface.place().knobs.iter().find(|k| k.key == "tilt").map(|k| k.about);
+        assert_eq!(tip(Item::Tilt), tilt);
+        let tipped = [
+            Item::OledDrift,
+            Item::Rate,
+            Item::Size,
+            Item::Scene,
+            Item::Shown,
+            Item::Lowest,
+            Item::Legs,
+            Item::Tentacles,
+            Item::Arms,
+            Item::Weight,
+            Item::Loops,
+            Item::MantaColors,
+            Item::SunSide,
+            Item::SunHeight,
+            Item::Waves,
+            Item::Style,
+            Item::Hue,
+            Item::Vividness,
+            Item::Brightness,
+            Item::Piece(Scenery::Anemone),
+        ];
+        for item in tipped {
+            assert!(tip(item).is_some(), "{item:?}");
+        }
+        // upstream gives these none
+        for item in [Item::Music, Item::Volume, Item::Fish, Item::Count, Item::FishSize, Item::Reset, Item::Done] {
+            assert_eq!(tip(item), None, "{item:?}");
+        }
+        for t in all_items().filter_map(tip) {
+            assert!(!t.chars().any(|c| matches!(c as u32, 0x2013 | 0x2014) || c == ';'), "{t}");
+        }
+        let tree = access_tree(&access(Settings::default(), SceneKind::Reef, Item::Done));
+        assert_eq!(node(&tree, item_id(Item::Lowest)).description(), tip(Item::Lowest));
+        assert_eq!(node(&tree, item_id(Item::Spread)).description(), Some(SPREAD_TIP));
+        assert_eq!(node(&tree, item_id(Item::Done)).description(), None);
     }
 
     #[test]

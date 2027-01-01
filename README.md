@@ -34,7 +34,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 
 ## Options
 
-**Settings...** in that window has these options. The ones down the left go for the whole saver:
+**Settings...** in that window has these options. Rest the mouse on one, or Tab to it, and a short tip says what it does. The ones down the left go for the whole saver:
 
 - **Play music in the screen saver.** On by default. It stops once the displays go to sleep, so it won't keep the PC awake. The small preview box never plays it.
 - **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
