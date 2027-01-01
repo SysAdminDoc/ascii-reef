@@ -598,8 +598,12 @@ impl Rows {
         }
     }
 
+    /// The control under a point: a row that's on, and on the Usual sizes
+    /// row only its button.
     fn hit(self, s: &Settings, x: f32, y: f32) -> Option<Item> {
-        self.under(x, y).filter(|&item| live(s, self.shown, item))
+        self.under(x, y).filter(|&item| {
+            live(s, self.shown, item) && (item != Item::Reset || inside(&reset_button(self.row(item)), x, y))
+        })
     }
 
     /// The row under a point, grayed out or not: a grayed-out row still
@@ -1295,10 +1299,12 @@ fn chars_line(m: Monitor, char_size: u32) -> (String, D2D_RECT_F) {
 }
 
 /// The number a screen reader's SetValue asks for: a number, or text such as
-/// "40%", "+50%", "\u{2212}95%" or "\u{b1}20%" as the sliders read.
-fn asked_value(data: Option<&ActionData>) -> Option<f64> {
+/// "40%", "+50%", "\u{2212}95%" or "\u{b1}20%" as the sliders read, and
+/// "Usual" on `item` when it reads that at 0.
+fn asked_value(item: Item, data: Option<&ActionData>) -> Option<f64> {
     let x: f64 = match data? {
         ActionData::NumericValue(x) => *x,
+        ActionData::Value(s) if item.resets() && s.trim().eq_ignore_ascii_case("usual") => 0.0,
         ActionData::Value(s) => {
             let s = s.trim().trim_end_matches(['%', '°']).trim_start_matches(['+', '\u{b1}']).replace('\u{2212}', "-");
             s.trim().parse().ok()?
@@ -1425,6 +1431,7 @@ fn access_tree(a: &Access) -> TreeUpdate {
         if let Some(t) = tip_text(&a.s, a.shown, item) {
             node.set_description(t);
         }
+        let r = if item == Item::Reset { reset_button(r) } else { r };
         node.set_bounds(bounds(rows.seen(item, r)));
         node.add_action(Action::ScrollIntoView);
         // a choice row's focus is on its chosen segment, as in a radio group
@@ -1834,6 +1841,13 @@ impl Ui {
         unsafe { layout.GetMetrics(&mut m) }.ok()?;
         let h = m.height.ceil() + 14.0;
         let (top, bottom) = (self.scroll + 4.0, self.scroll + self.view() - 4.0);
+        if item == Item::StartOver {
+            // to its left, level with its bottom: above it would go under
+            // the scene, which is a window of its own
+            let x = (r.left - 8.0 - width).max(20.0);
+            let y = (r.bottom - h).max(top);
+            return Some((words, rect(x, y, x + width, y + h)));
+        }
         let y = if r.bottom + 2.0 + h <= bottom { r.bottom + 2.0 } else { (r.top - 2.0 - h).max(top) };
         Some((words, rect(left, y, left + width, y + h)))
     }
@@ -2114,7 +2128,7 @@ impl Ui {
                 self.keys = true;
                 return self.activate(self.focus);
             }
-            VK_ESCAPE if self.tip.is_some() => {
+            VK_ESCAPE if self.tip_place().is_some() => {
                 self.hide_tip();
                 return After::Nothing;
             }
@@ -2170,7 +2184,7 @@ impl Ui {
             (Action::Increment, _, Some(v)) => self.set_slider(item, self.step_from(item, v, small)),
             (Action::Decrement, _, Some(v)) => self.set_slider(item, self.step_from(item, v, -small)),
             (Action::SetValue, _, Some(v)) => {
-                if let Some(x) = asked_value(request.data.as_ref()) {
+                if let Some(x) = asked_value(item, request.data.as_ref()) {
                     let x = (x * item.units()).round() as i32;
                     self.set_slider(item, x);
                     // UI Automation steps a slider by setting its value a step
@@ -2756,8 +2770,7 @@ impl Ui {
                                 self.choose(item, i);
                                 return zero;
                             }
-                            let beside = item == Item::Reset && !inside(&reset_button(self.rows().row(item)), x, y);
-                            if beside || self.choice(item).1 > 0 {
+                            if self.choice(item).1 > 0 {
                                 return zero;
                             }
                             let a = self.activate(item);
@@ -4391,8 +4404,20 @@ mod tests {
     }
 
     #[test]
+    fn usual_sizes_takes_the_mouse_only_on_its_button() {
+        let s = Settings::default();
+        let rows = Rows { width: WIDE, shown: SceneKind::Reef, offset: 0.0 };
+        let rows = Rows { offset: rows.reveal(Item::Reset), ..rows };
+        let b = reset_button(rows.row(Item::Reset));
+        assert_eq!(rows.hit(&s, (b.left + b.right) / 2.0, mid(&b)), Some(Item::Reset));
+        assert_eq!(rows.hit(&s, b.right + 20.0, mid(&b)), None);
+        // beside it, the row still shows its tip
+        assert_eq!(rows.under(b.right + 20.0, mid(&b)), Some(Item::Reset));
+    }
+
+    #[test]
     fn a_screen_reader_can_type_a_slider_value_as_it_reads() {
-        let text = |s: &str| asked_value(Some(&ActionData::Value(s.into())));
+        let text = |s: &str| asked_value(Item::FishSize, Some(&ActionData::Value(s.into())));
         assert_eq!(text("40"), Some(40.0));
         assert_eq!(text(" 40 % "), Some(40.0));
         assert_eq!(text("+50%"), Some(50.0));
@@ -4401,9 +4426,12 @@ mod tests {
         assert_eq!(text("\u{b1}20%"), Some(20.0));
         assert_eq!(text("−44.4°"), Some(-44.4));
         assert_eq!(text("loud"), None);
+        // what a size reads at 0, and only there
+        assert_eq!(text(" usual "), Some(0.0));
+        assert_eq!(asked_value(Item::Waves, Some(&ActionData::Value("Usual".into()))), None);
         assert_eq!(text("NaN"), None);
-        assert_eq!(asked_value(Some(&ActionData::NumericValue(12.5))), Some(12.5));
-        assert_eq!(asked_value(Some(&ActionData::NumericValue(f64::INFINITY))), None);
-        assert_eq!(asked_value(None), None);
+        assert_eq!(asked_value(Item::Volume, Some(&ActionData::NumericValue(12.5))), Some(12.5));
+        assert_eq!(asked_value(Item::Volume, Some(&ActionData::NumericValue(f64::INFINITY))), None);
+        assert_eq!(asked_value(Item::Volume, None), None);
     }
 }

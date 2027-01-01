@@ -11,7 +11,7 @@
 //!               [--jellies 1..9] [--jelly-size -0.95..2] [--jelly-spread 0..0.5]
 //!               [--tentacles -0.9..3] [--arms -0.9..2] [--weight -0.8..1]
 //!               [--hide anemone,fans,stones,grass,clam,kelp]
-//!               [--mantas 1..9] [--scene reef|aquarium|forest|surface]
+//!               [--mantas 1..5] [--scene reef|aquarium|forest|surface]
 //!   reef-render --size 1920x1080 --scale 1 --video 2,30,30 | ffmpeg -f rawvideo -pix_fmt bgra ...
 //!
 //! The sizes are next to the scene's own, as in the saver's options: 0 is as
