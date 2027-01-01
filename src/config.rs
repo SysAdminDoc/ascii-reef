@@ -3407,7 +3407,8 @@ mod tests {
         for shown in SceneKind::ALL {
             let rows = Rows { width: ONE, shown, offset: 0.0 };
             let mut top = ROW_TOP;
-            for (item, r) in rows.iter().take_while(|(i, _)| *i != Item::Done) {
+            // the footer's buttons sit beside each other, under the rows
+            for (item, r) in rows.iter().take_while(|(i, _)| !matches!(i, Item::StartOver | Item::Done)) {
                 assert_eq!(column(item, ONE), 0.0);
                 assert_eq!(r.top, top, "{item:?}");
                 assert!(r.left >= 0.0 && r.right <= ONE - 16.0 && rows.clip(item, r).bottom <= done.top, "{item:?}");
