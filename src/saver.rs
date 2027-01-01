@@ -43,6 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use ascii_reef::gpu::{burn_in_shift, cell_width, Gpu, Grid, WindowTarget, SHIFT_EVERY, SHIFT_PLACES};
+use ascii_reef::scene::{HudInset, HUD_AT};
 use ascii_reef::{ReefScene, SceneKind};
 
 use crate::clock::TimeFormat;
@@ -522,6 +523,29 @@ fn span_grid(screens: &[RECT], cw: u32) -> (RECT, usize, usize) {
     let (w, h) = ((b.right - b.left).max(0) as u32, (b.bottom - b.top).max(0) as u32);
     let cw = cw.max(1);
     (b, w.div_ceil(cw) as usize, h.div_ceil(cw * 2) as usize)
+}
+
+/// How far a wallpaper's status line and clock move in from the top corners
+/// of monitor `mon` to clear a taskbar that leaves it the work area `work`,
+/// in cells `cell` pixels wide and tall, with a spare cell for the burn-in
+/// shift. A taskbar at the bottom, or one that hides, moves nothing.
+fn taskbar_inset(mon: RECT, work: RECT, cell: (u32, u32)) -> HudInset {
+    let cells = |px: i32, size: u32| if px > 0 { (px as u32).div_ceil(size.max(1)) as usize + 1 } else { 0 };
+    let top = cells(work.top - mon.top, cell.1);
+    HudInset { status: (cells(work.left - mon.left, cell.0), top), clock: (cells(mon.right - work.right, cell.0), top) }
+}
+
+/// The same for one reef across the monitors (each with its work area): the
+/// status line clears the taskbar of the monitor under its first cell, the
+/// clock that of the monitor under its last.
+fn span_inset(reef: RECT, monitors: &[(RECT, RECT)], cell: (u32, u32)) -> HudInset {
+    let (cw, ch) = (cell.0.max(1) as i32, cell.1.max(1) as i32);
+    let y = reef.top + HUD_AT.1 as i32 * ch + ch / 2;
+    let under =
+        |x: i32| monitors.iter().find(|(m, _)| x >= m.left && x < m.right && y >= m.top && y < m.bottom).copied();
+    let inset = |x: i32| under(x).map(|(m, w)| taskbar_inset(m, w, cell)).unwrap_or_default();
+    let margin = HUD_AT.0 as i32 * cw + cw / 2;
+    HudInset { status: inset(reef.left + margin).status, clock: inset(reef.right - margin).clock }
 }
 
 /// Where the reef's top left corner lies on the monitor `screen`, in that
@@ -1040,6 +1064,12 @@ impl App {
             let thumbnail = (w as f64) / scale < 520.0 || (h as f64) / scale < 340.0;
             scene.show_hud = self.settings.status_line && !thumbnail && !preview;
             scene.clock = if thumbnail || preview { None } else { clock.clone() };
+            // a wallpaper's view covers the taskbar, which can sit on any edge
+            scene.hud_inset = if matches!(self.mode, Mode::Wallpaper) && (scene.show_hud || scene.clock.is_some()) {
+                taskbar_inset(v.screen, wallpaper::work_area(&v.screen), (v.grid.cell_w, v.grid.cell_h))
+            } else {
+                HudInset::default()
+            };
             scene.fps = v.fps.fps;
             self.settings.apply(scene);
             if thumbnail || preview {
@@ -1148,6 +1178,12 @@ impl App {
         let (Some(scene), Some(&first)) = (&mut self.span, ready.first()) else { return true };
         scene.show_hud = self.settings.status_line;
         scene.clock = clock.clone();
+        scene.hud_inset = if matches!(self.mode, Mode::Wallpaper) && (scene.show_hud || scene.clock.is_some()) {
+            let monitors: Vec<(RECT, RECT)> = screens.iter().map(|s| (*s, wallpaper::work_area(s))).collect();
+            span_inset(reef, &monitors, (cw, cw * 2))
+        } else {
+            HudInset::default()
+        };
         scene.fps = self.views[first].fps.fps;
         self.settings.apply(scene);
         move_scene(scene, step, steps);
@@ -1580,6 +1616,30 @@ pub fn run(mode: Mode) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_line_and_clock_clear_a_taskbar_on_any_edge_but_the_bottom() {
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let cell = (10, 20);
+        let inset = |work: RECT| taskbar_inset(mon, work, cell);
+        // at the bottom, or hidden: nothing moves
+        assert_eq!(inset(RECT { bottom: 1032, ..mon }), HudInset::default());
+        assert_eq!(inset(mon), HudInset::default());
+        // 48 px at the top is 3 rows of 20 px, and a spare one; both move down
+        assert_eq!(inset(RECT { top: 48, ..mon }), HudInset { status: (0, 4), clock: (0, 4) });
+        // 48 px at the left is 5 columns of 10 px, and a spare one
+        assert_eq!(inset(RECT { left: 48, ..mon }), HudInset { status: (6, 0), clock: (0, 0) });
+        assert_eq!(inset(RECT { right: 1920 - 48, ..mon }), HudInset { status: (0, 0), clock: (6, 0) });
+        // one reef across two monitors: each clears the taskbar of the monitor it's on
+        let left = RECT { left: -1920, right: 0, ..mon };
+        let (reef, _, _) = span_grid(&[left, mon], 10);
+        let on_right = [(left, left), (mon, RECT { top: 48, ..mon })];
+        assert_eq!(span_inset(reef, &on_right, cell), HudInset { status: (0, 0), clock: (0, 4) });
+        let on_left = [(left, RECT { left: -1920 + 48, ..left }), (mon, mon)];
+        assert_eq!(span_inset(reef, &on_left, cell), HudInset { status: (6, 0), clock: (0, 0) });
+        // a status line over no monitor at all keeps its place
+        assert_eq!(span_inset(reef, &[(mon, RECT { left: 48, ..mon })], cell), HudInset::default());
+    }
 
     #[test]
     fn a_monitor_keeps_its_scene_for_the_run() {

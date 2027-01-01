@@ -501,7 +501,7 @@ fn is_covered(monitor: &RECT, work: &RECT, covers: &[Cover]) -> bool {
 
 /// The monitor without its taskbar, so snapped windows can fill it whatever
 /// the taskbar's height. The whole monitor if Windows doesn't say.
-fn work_area(monitor: &RECT) -> RECT {
+pub(crate) fn work_area(monitor: &RECT) -> RECT {
     let mon = unsafe { MonitorFromRect(monitor, MONITOR_DEFAULTTONULL) };
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if !mon.is_invalid() && unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() && mi.rcMonitor == *monitor {

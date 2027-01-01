@@ -40,7 +40,18 @@ const HAZE_LIFT: f32 = 1.4;
 /// how far two may be in one another and stay as they are
 const SKIN: f32 = 0.002;
 /// where the status line begins, in cells of the default size
-const HUD_AT: (usize, usize) = (4, 2);
+pub const HUD_AT: (usize, usize) = (4, 2);
+
+/// How far the status line and the clock move in from the picture's top
+/// corners, in cells: all 0 but where a wallpaper's taskbar sits at the top,
+/// left or right of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudInset {
+    /// the status line's, (columns from the left, rows from the top)
+    pub status: (usize, usize),
+    /// the clock's, (columns from the right, rows from the top)
+    pub clock: (usize, usize),
+}
 const HUD_TINT: V3 = v3(0.50, 0.55, 0.63);
 
 /// What a scene is made from.
@@ -101,6 +112,8 @@ pub struct ReefScene {
     pub fps: f32,
     /// the time to show top right, or None
     pub clock: Option<String>,
+    /// room kept clear for a taskbar by the status line and the clock
+    pub hud_inset: HudInset,
     /// The status line when it is not in the cells: on a grid that is not of
     /// the default size it is for whoever shows the scene to draw over the
     /// picture, in characters of the default size.
@@ -195,6 +208,7 @@ impl ReefScene {
             show_hud: true,
             fps: 0.0,
             clock: None,
+            hud_inset: HudInset::default(),
             hud_line: None,
             hud_override: None,
             char_count: 0,
@@ -718,7 +732,10 @@ impl ReefScene {
             return;
         }
         let text = self.hud_text();
-        let (col, row) = HUD_AT;
+        let (col, row) = (HUD_AT.0 + self.hud_inset.status.0, HUD_AT.1 + self.hud_inset.status.1);
+        if col >= self.cols || row >= self.rows {
+            return;
+        }
         let d = self.density;
         if d != 1.0 {
             // room for it among the characters
@@ -742,7 +759,11 @@ impl ReefScene {
     /// The most columns the status line can reach: every cell drawn and the
     /// frame rate shown with three digits.
     fn hud_widest(&self) -> usize {
-        HUD_AT.0 + "chars ".len() + (self.cols * self.rows).to_string().len() + "   999 fps".len()
+        HUD_AT.0
+            + self.hud_inset.status.0
+            + "chars ".len()
+            + (self.cols * self.rows).to_string().len()
+            + "   999 fps".len()
     }
 
     /// The clock, right-aligned on the status line's row with the same
@@ -754,9 +775,15 @@ impl ReefScene {
         if !self.hud_fits() {
             return;
         }
-        let end = self.cols - 4;
+        let Some(end) = self.cols.checked_sub(4 + self.hud_inset.clock.0) else { return };
         let Some(start) = end.checked_sub(text.len()).filter(|&s| s >= 4) else { return };
-        let row = if self.show_hud && self.hud_widest() + 6 > start { 3 } else { 2 };
+        let mut row = HUD_AT.1 + self.hud_inset.clock.1;
+        if self.show_hud && row == HUD_AT.1 + self.hud_inset.status.1 && self.hud_widest() + 6 > start {
+            row += 1;
+        }
+        if row >= self.rows {
+            return;
+        }
         // with a blank cell either side, so a light ray never runs into the time
         let padded = std::iter::once(32).chain(text.bytes()).chain(std::iter::once(32));
         for (col, b) in (start - 1..=end).zip(padded) {
@@ -1166,6 +1193,26 @@ mod tests {
         s.show_hud = false;
         s.render();
         assert!(!s.text().contains("chars "));
+    }
+
+    #[test]
+    fn a_taskbar_inset_moves_the_status_line_and_the_clock() {
+        let mut s = ReefScene::new(190, 62, 2.0, 1);
+        s.clock = Some("9:41 PM".into());
+        // a taskbar at the left for the status line, one at the top for the clock
+        s.hud_inset = HudInset { status: (6, 0), clock: (0, 4) };
+        s.render();
+        let rows: Vec<String> = s.text().lines().map(String::from).collect();
+        assert_eq!(rows[2].find("chars "), Some(10), "{:?}", rows[2]);
+        assert!(!rows[2].contains("9:41"), "{:?}", rows[2]);
+        // 4 columns in from the right on its own row, with the status line on another
+        assert_eq!(rows[6].rfind("9:41 PM"), Some(190 - 4 - 7), "{:?}", rows[6]);
+        // and at the right, it moves in
+        s.hud_inset = HudInset { status: (0, 0), clock: (6, 0) };
+        s.show_hud = false;
+        s.render();
+        let row = s.text().lines().nth(2).unwrap().to_string();
+        assert_eq!(row.rfind("9:41 PM"), Some(190 - 4 - 6 - 7), "{row:?}");
     }
 
     #[test]
