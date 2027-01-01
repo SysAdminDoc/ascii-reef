@@ -158,6 +158,20 @@ public static class Shot
         }
         return path + " " + cr.Right + "x" + cr.Bottom;
     }
+
+    /// The client area as it shows on screen, the live scene included (it's
+    /// a Direct3D child window, which PrintWindow leaves blank).
+    public static string SaveScreen(IntPtr h, string path)
+    {
+        RECT cr; GetClientRect(h, out cr);
+        var origin = new POINT(); ClientToScreen(h, ref origin);
+        using (var bmp = new Bitmap(cr.Right, cr.Bottom, PixelFormat.Format24bppRgb))
+        {
+            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(origin.X, origin.Y, 0, 0, new Size(cr.Right, cr.Bottom));
+            bmp.Save(path, ImageFormat.Png);
+        }
+        return path + " " + cr.Right + "x" + cr.Bottom + " from the screen";
+    }
 }
 '@
 
@@ -203,6 +217,11 @@ function Save-Shot($s, [string]$name) {
     Write-Host ([Shot]::Save($s.Hwnd, (Join-Path $Out ($name + '.png'))))
 }
 
+function Save-Screen($s, [string]$name) {
+    Start-Sleep -Milliseconds 300
+    Write-Host ([Shot]::SaveScreen($s.Hwnd, (Join-Path $Out ($name + '.png'))))
+}
+
 function Select-Choice($s, [string]$group, [string]$choice) {
     $win = $uiaRoot::FromHandle($s.Hwnd)
     $byName = New-Object System.Windows.Automation.PropertyCondition($uiaRoot::NameProperty, $group)
@@ -223,6 +242,8 @@ function Capture-Theme([string]$theme) {
     # the widest layout, with the live scene
     $s = Open-Settings
     Save-Shot $s ($theme + '-wide-reef')
+    # with the live scene, for the README
+    Save-Screen $s ($theme + '-wide-reef-screen')
     foreach ($kind in 'Aquarium', 'Forest', 'Surface') {
         Select-Choice $s 'Options for' $kind
         Save-Shot $s ($theme + '-wide-' + $kind.ToLower())
@@ -232,10 +253,15 @@ function Capture-Theme([string]$theme) {
     [Shot]::Away()
     Save-Shot $s ($theme + '-wide-surface-end')
     Select-Choice $s 'Options for' 'Reef'
-    # a row under the mouse, with its tip
-    [Shot]::Hover($s.Hwnd, 150, (Row-Y 4))
-    Start-Sleep -Milliseconds 900
-    Save-Shot $s ($theme + '-wide-hover-tip')
+    # a row under the mouse, with its tip: the status line, OLED drift,
+    # and two grayed-out rows whose tips say what turns them on
+    foreach ($tip in @(@('tip', 150, 4), @('tip-drift', 150, 7), @('tip-off', 150, 2), @('tip-spread', 600, 3))) {
+        [Shot]::Away()
+        Start-Sleep -Milliseconds 300
+        [Shot]::Hover($s.Hwnd, $tip[1], (Row-Y $tip[2]))
+        Start-Sleep -Milliseconds 900
+        Save-Shot $s ($theme + '-wide-hover-' + $tip[0])
+    }
     # a choice under the mouse
     [Shot]::Hover($s.Hwnd, 332, (Row-Y 9))
     Start-Sleep -Milliseconds 200
@@ -249,6 +275,8 @@ function Capture-Theme([string]$theme) {
     Start-Sleep -Milliseconds 200
     Save-Shot $s ($theme + '-wide-hover-done')
     [Shot]::Away()
+    # the mouse's leave message goes first, so it can't race the keys
+    Start-Sleep -Milliseconds 500
     # keyboard focus, with the tip Tab brings up
     foreach ($n in 1..3) { [Shot]::Key($s.Hwnd, 0x09) }
     Start-Sleep -Milliseconds 900
