@@ -770,7 +770,7 @@ fn tip(item: Item) -> Option<&'static str> {
         _ if item.spread() => Some(SPREAD_TIP),
         Item::OledDrift => Some(
             "Against burn-in on OLED screens. The view drifts slowly over the scene, about this many characters \
-             either way in the middle of it, so nothing stays on the same pixels. At 0 it stays put.",
+             either way in the middle of it, so nothing stays on the same pixels. Off keeps it where it is.",
         ),
         Item::Rate => Some(
             "How many times a second the picture is drawn. At 60 everything moves more smoothly, for twice the work.",
