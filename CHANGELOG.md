@@ -6,6 +6,7 @@
 - With two or more manta rays, **Pace spread** and **Somersault spread** in Settings let each ray swim and loop a little differently, as the macOS version does. **Loops** is now called **Somersaults**, its name there.
 - **Sizes to 0%**, a new button above **Scenery** in Settings, sets every size and amount for the scene's animals back to the usual and every spread to 0 in one click, so you don't have to drag each slider back. Counts, the fish's lowest level and the scenery stay. It's the same button the macOS version has.
 - Rest the mouse on a row in Settings, or Tab to it, and after half a second a tip says what it does, like the macOS version's tooltips. Escape puts the tip away, and the next Escape closes Settings as before. Screen readers get the same words as the row's description.
+- **Start over**, a new button beside **Done** in Settings, draws a new reef in the live scene so you can see how your settings look on another one. It changes no settings. It's the same button the macOS version has, and it shows whenever the window is wide enough for the scene.
 - The music starts Media Foundation without its sockets library. It plays a file built into the app, so it never needed network code.
 - The README now covers a Defender warning on the download, a saver that never starts on a work PC, and letting an OLED screen turn off.
 

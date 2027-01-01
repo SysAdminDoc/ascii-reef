@@ -335,6 +335,8 @@ enum Item {
     Reset,
     SceneryHeading,
     Piece(Scenery),
+    /// a new reef in the scene beside the options
+    StartOver,
     Done,
 }
 
@@ -383,7 +385,7 @@ fn all_items() -> impl Iterator<Item = Item> {
             Item::SceneryHeading,
         ])
         .chain(Scenery::ALL.map(Item::Piece))
-        .chain([Item::Done])
+        .chain([Item::StartOver, Item::Done])
 }
 
 fn items(shown: SceneKind) -> impl Iterator<Item = Item> {
@@ -398,7 +400,7 @@ fn items(shown: SceneKind) -> impl Iterator<Item = Item> {
 
 impl Item {
     fn middle(self) -> bool {
-        !matches!(self, Item::Shown | Item::Done) && !LEFT.contains(&self)
+        !matches!(self, Item::Shown | Item::StartOver | Item::Done) && !LEFT.contains(&self)
     }
 
     fn heading(self) -> bool {
@@ -512,6 +514,9 @@ impl Rows {
             let r = if item == Item::Done {
                 let h = height(self.width);
                 rect(self.width - PAD - 92.0, h - 22.0 - 34.0, self.width - PAD, h - 22.0)
+            } else if item == Item::StartOver {
+                let (h, right) = (height(self.width), self.width - PAD - 92.0 - 12.0);
+                rect(right - 112.0, h - 22.0 - 34.0, right, h - 22.0)
             } else if item == Item::Shown {
                 let top = if self.width < NARROW { view.top - ROW_H } else { 17.0 };
                 rect(view.left + 16.0, top, view.right - 16.0, top + ROW_H)
@@ -529,6 +534,12 @@ impl Rows {
 
     fn row(self, item: Item) -> D2D_RECT_F {
         self.iter().find(|&(i, _)| i == item).expect("row in the selected scene").1
+    }
+
+    /// Whether the layout shows `item` at all: Start over only beside a
+    /// scene, since without one it would have nothing to do.
+    fn has(self, item: Item) -> bool {
+        item != Item::StartOver || self.width > NARROW
     }
 
     /// The part that can be hit, also used for screen reader bounds.
@@ -555,8 +566,9 @@ impl Rows {
     }
 
     fn hit(self, s: &Settings, x: f32, y: f32) -> Option<Item> {
-        self.iter()
-            .find_map(|(item, r)| (inside(&self.clip(item, r), x, y) && live(s, self.shown, item)).then_some(item))
+        self.iter().find_map(|(item, r)| {
+            (inside(&self.clip(item, r), x, y) && self.has(item) && live(s, self.shown, item)).then_some(item)
+        })
     }
 
     /// Move just far enough to show the entire row within the column.
@@ -618,6 +630,16 @@ fn next_focus(s: &Settings, shown: SceneKind, from: Item, step: isize) -> Item {
         }
     }
     order[i as usize]
+}
+
+/// Where Tab goes from `from` in this layout, past a row it doesn't show.
+fn tab(s: &Settings, rows: Rows, from: Item, step: isize) -> Item {
+    let next = next_focus(s, rows.shown, from, step);
+    if rows.has(next) {
+        next
+    } else {
+        next_focus(s, rows.shown, next, step)
+    }
 }
 
 /// A slider's value as it reads, with changes from the usual amount
@@ -848,6 +870,7 @@ fn label(item: Item) -> &'static str {
         Item::Reset => "Sizes to 0%",
         Item::SceneryHeading => "Scenery",
         Item::Piece(piece) => piece.title(),
+        Item::StartOver => "Start over",
         Item::Done => "Done",
     }
 }
@@ -1089,6 +1112,14 @@ fn toggle(s: &mut Settings, shown: SceneKind, item: Item) -> bool {
 }
 
 /// The line left of Done: the version, or that the settings weren't saved.
+/// Where the footer's line goes: up to Start over, or Done where the
+/// layout has no scene.
+fn footer_place(rows: Rows) -> D2D_RECT_F {
+    let done = rows.row(Item::Done);
+    let end = if rows.has(Item::StartOver) { rows.row(Item::StartOver).left } else { done.left };
+    rect(PAD, done.top, end - 8.0, done.bottom)
+}
+
 fn footer(error: bool) -> String {
     if error {
         "Couldn't save the settings (see the log)".to_string()
@@ -1175,6 +1206,9 @@ fn access_tree(a: &Access) -> TreeUpdate {
     let (mut children, mut middle) = (Vec::new(), Vec::new());
     let rows = Rows { width: a.width, shown: a.shown, offset: a.options_scroll };
     for (item, r) in rows.iter() {
+        if !rows.has(item) {
+            continue;
+        }
         let live = live(&a.s, a.shown, item);
         let mut node = if item.heading() {
             Node::new(Role::Heading)
@@ -1200,7 +1234,7 @@ fn access_tree(a: &Access) -> TreeUpdate {
             n.add_action(Action::Decrement);
             n.add_action(Action::SetValue);
             n
-        } else if matches!(item, Item::Done | Item::Reset) {
+        } else if matches!(item, Item::Done | Item::Reset | Item::StartOver) {
             let mut n = Node::new(Role::Button);
             n.add_action(Action::Click);
             n
@@ -1244,7 +1278,7 @@ fn access_tree(a: &Access) -> TreeUpdate {
         nodes.push((item_id(item), node));
         if item.middle() {
             middle.push(item_id(item));
-        } else if item != Item::Done {
+        } else if !matches!(item, Item::StartOver | Item::Done) {
             children.push(item_id(item));
         }
     }
@@ -1266,14 +1300,16 @@ fn access_tree(a: &Access) -> TreeUpdate {
         children.push(CHARS_ID);
     }
 
-    let done = rows.row(Item::Done);
     let mut foot = Node::new(Role::Label);
     foot.set_value(footer(a.error));
-    foot.set_bounds(bounds(rect(PAD, done.top, done.left - 8.0, done.bottom)));
+    foot.set_bounds(bounds(footer_place(rows)));
     // read out when it turns to the error
     foot.set_live(Live::Polite);
     nodes.push((FOOTER_ID, foot));
     children.push(FOOTER_ID);
+    if rows.has(Item::StartOver) {
+        children.push(item_id(Item::StartOver));
+    }
     children.push(item_id(Item::Done));
 
     let mut window = Node::new(Role::Window);
@@ -1289,11 +1325,9 @@ fn access_tree(a: &Access) -> TreeUpdate {
     let scale = Affine::scale(f64::from(a.dpi) / 96.0);
     window.set_transform(if a.scroll > 0.0 { scale * Affine::translate((0.0, -f64::from(a.scroll))) } else { scale });
     nodes.push((WINDOW_ID, window));
-    let focus = if choice_names(a.focus).is_empty() {
-        item_id(a.focus)
-    } else {
-        segment_id(a.focus, choice(&a.s, a.shown, a.focus).0)
-    };
+    // the tree must hold the focus, so a row the layout leaves out hands it to Done
+    let at = if rows.has(a.focus) { a.focus } else { Item::Done };
+    let focus = if choice_names(at).is_empty() { item_id(at) } else { segment_id(at, choice(&a.s, a.shown, at).0) };
     TreeUpdate { nodes, tree: Some(TreeInfo::new(WINDOW_ID)), tree_id: TreeId::ROOT, focus }
 }
 
@@ -1552,7 +1586,7 @@ impl Ui {
     }
 
     fn enabled(&self, item: Item) -> bool {
-        live(&self.s, self.shown, item)
+        self.rows().has(item) && live(&self.s, self.shown, item)
     }
 
     /// Where a mouse message's point is in the options, scrolled.
@@ -1649,7 +1683,7 @@ impl Ui {
             self.scroll_to(Scroll::Options, self.rows().reveal(item));
         }
         let (r, view) = (self.rows().row(item), self.view());
-        if item == Item::Done {
+        if matches!(item, Item::StartOver | Item::Done) {
             self.scroll_to(Scroll::Window, self.most(Scroll::Window));
         } else if r.top < self.scroll + 8.0 {
             self.scroll_to(Scroll::Window, if r.top <= ROW_TOP { 0.0 } else { r.top - 8.0 });
@@ -1690,6 +1724,9 @@ impl Ui {
         let x = now.left.clamp(area.left, (area.right - ww).max(area.left));
         let y = now.top.clamp(area.top, (area.bottom - wh).max(area.top));
         self.width = width;
+        if !self.rows().has(self.focus) {
+            self.focus = Item::Done;
+        }
         self.zoom = zoom;
         self.dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 * zoom;
         if let Some((rt, _)) = &self.rt {
@@ -1848,6 +1885,10 @@ impl Ui {
             }
             return After::Nothing;
         }
+        if item == Item::StartOver {
+            start_over();
+            return After::Nothing;
+        }
         if toggle(&mut self.s, self.shown, item) {
             self.save();
         } else {
@@ -1860,7 +1901,7 @@ impl Ui {
     }
 
     fn move_focus(&mut self, step: isize) {
-        self.focus = next_focus(&self.s, self.shown, self.focus, step);
+        self.focus = tab(&self.s, self.rows(), self.focus, step);
         self.scroll_into_view(self.focus);
         self.want_tip(Some(self.focus));
         self.keys = true;
@@ -2244,12 +2285,26 @@ impl Ui {
             draw_row(item, r);
         }
         unsafe { rt.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_ALIASED) };
-        for (item, r) in controls.take_while(|(item, _)| *item != Item::Done) {
+        for (item, r) in controls.take_while(|(item, _)| !matches!(item, Item::StartOver | Item::Done)) {
             if r.bottom > view.top && r.top < view.bottom {
                 draw_row(item, r);
             }
         }
         unsafe { rt.PopAxisAlignedClip() };
+
+        if rows.has(Item::StartOver) {
+            let b = rows.row(Item::StartOver);
+            let hot = self.hover == Some(Item::StartOver);
+            let down = hot && self.pressed == Some(Item::StartOver);
+            fill(b, 8.0, if hot { p.hot } else { p.field });
+            if p.contrast || down {
+                stroke(b, 8.0, if hot { p.edge_hot } else { p.outline }, if down { 2.0 } else { 1.0 });
+            }
+            text(label(Item::StartOver), &f.button, b, p.text);
+            if self.keys && self.focus == Item::StartOver {
+                stroke(rect(b.left - 3.0, b.top - 3.0, b.right + 3.0, b.bottom + 3.0), 10.0, p.focus, 1.5);
+            }
+        }
 
         // Done
         let done = rows.row(Item::Done);
@@ -2290,7 +2345,7 @@ impl Ui {
         // footer
         let r = done;
         let color = if self.error { p.error } else { p.footer };
-        text(&footer(self.error), &f.small, rect(PAD, r.top, r.left - 8.0, r.bottom), color);
+        text(&footer(self.error), &f.small, footer_place(rows), color);
 
         if self.keys && self.focus == Item::Done {
             stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 10.0, p.focus, 1.5);
@@ -2804,6 +2859,18 @@ fn scene_tick(scene: &mut Preview, hwnd: HWND) -> Option<Instant> {
 }
 
 /// Whether Settings shows the scene (it doesn't on a screen too narrow).
+/// A new reef in the scene beside the options, from a new seed, with every
+/// setting as it is.
+fn start_over() {
+    SCENE.with(|c| {
+        let Ok(mut scene) = c.try_borrow_mut() else { return };
+        if let Some(p) = scene.as_mut() {
+            p.start_over();
+            log::info("settings preview: starting over");
+        }
+    });
+}
+
 fn has_scene() -> bool {
     SCENE.with(|c| c.try_borrow().map(|s| s.is_some()).unwrap_or(true))
 }
@@ -3158,8 +3225,8 @@ mod tests {
             let order: Vec<_> = items(shown).collect();
             assert_eq!(order[..LEFT.len()], LEFT);
             assert_eq!(order[LEFT.len()], Item::Shown);
-            assert!(order[LEFT.len() + 1..order.len() - 1].iter().all(|i| i.middle()));
-            assert_eq!(order.last(), Some(&Item::Done));
+            assert!(order[LEFT.len() + 1..order.len() - 2].iter().all(|i| i.middle()));
+            assert_eq!(order[order.len() - 2..], [Item::StartOver, Item::Done]);
             assert_eq!(order.contains(&Item::Crab), matches!(shown, SceneKind::Reef | SceneKind::Aquarium));
             assert_eq!(order.contains(&Item::Tilt), shown == SceneKind::Surface);
             for piece in Scenery::ALL {
@@ -3251,7 +3318,7 @@ mod tests {
             assert!(b.left >= NARROW && b.right <= WIDE - PAD + 0.01, "{b:?}");
             // its caption goes under it, above Done
             assert!(b.top >= SCENE_TOP && b.bottom + 28.0 <= done.top, "{b:?}");
-            for item in items(SceneKind::Reef).filter(|&i| i != Item::Done) {
+            for item in items(SceneKind::Reef).filter(|&i| !matches!(i, Item::StartOver | Item::Done)) {
                 assert!(row(item, WIDE).right <= b.left);
             }
         };
@@ -3527,6 +3594,30 @@ mod tests {
     }
 
     #[test]
+    fn start_over_is_only_there_beside_a_scene() {
+        let d = Settings::default();
+        let wide = Rows { width: WIDE, shown: SceneKind::Reef, offset: 0.0 };
+        let (b, done) = (wide.row(Item::StartOver), wide.row(Item::Done));
+        // beside Done, with the version line ending before it
+        assert!(b.right < done.left && b.top == done.top && b.bottom == done.bottom, "{b:?}");
+        assert!(footer_place(wide).right < b.left);
+        assert_eq!(wide.hit(&d, (b.left + b.right) / 2.0, mid(&b)), Some(Item::StartOver));
+        assert_eq!(tab(&d, wide, Item::Done, -1), Item::StartOver);
+        for width in [NARROW, ONE] {
+            let rows = Rows { width, ..wide };
+            let b = rows.row(Item::StartOver);
+            assert_eq!(rows.hit(&d, (b.left + b.right) / 2.0, mid(&b)), None);
+            assert_eq!(footer_place(rows).right, rows.row(Item::Done).left - 8.0);
+            assert_eq!(tab(&d, rows, Item::Done, -1), Item::Piece(Scenery::Fans));
+            assert_eq!(tab(&d, rows, Item::Piece(Scenery::Fans), 1), Item::Done);
+            // left out of the tree, and its focus handed to Done
+            let tree = access_tree(&Access { width, ..access(d, SceneKind::Reef, Item::StartOver) });
+            assert!(tree.nodes.iter().all(|(id, _)| *id != item_id(Item::StartOver)));
+            assert_eq!(tree.focus, item_id(Item::Done));
+        }
+    }
+
+    #[test]
     fn tab_passes_over_what_is_grayed_out() {
         use SceneKind::{Aquarium, Reef};
         let d = Settings::default();
@@ -3546,11 +3637,13 @@ mod tests {
         assert_eq!(next_focus(&no_crab, Reef, Item::Jelly, 1), Item::Manta);
         assert_eq!(next_focus(&no_crab, Reef, Item::Manta, 1), Item::Reset);
         assert_eq!(next_focus(&no_crab, Reef, Item::Reset, 1), Item::Piece(Scenery::Anemone));
-        assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::Piece(Scenery::Fans));
+        assert_eq!(next_focus(&no_crab, Reef, Item::Done, -1), Item::StartOver);
+        assert_eq!(next_focus(&no_crab, Reef, Item::StartOver, -1), Item::Piece(Scenery::Fans));
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Shown, 1), Item::Tilt);
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Fish, 1), Item::Jelly);
-        // the button before Done, then three manta rays' last spread
-        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::Reset);
+        // the two buttons before Done, then three manta rays' last spread
+        assert_eq!(next_focus(&d, SceneKind::Surface, Item::Done, -1), Item::StartOver);
+        assert_eq!(next_focus(&d, SceneKind::Surface, Item::StartOver, -1), Item::Reset);
         assert_eq!(next_focus(&d, SceneKind::Surface, Item::Reset, -1), Item::LoopsSpread);
         assert_eq!(next_focus(&d, Reef, Item::Done, 1), Item::Music);
         // the aquarium's own options: no fish there by default, and the
@@ -3655,7 +3748,7 @@ mod tests {
                     slider(&d, shown, item, d.char_size).is_some(),
                     n > 0,
                     item.heading(),
-                    matches!(item, Item::Done | Item::Reset),
+                    matches!(item, Item::Done | Item::Reset | Item::StartOver),
                 ];
                 assert_eq!(kinds.into_iter().filter(|&yes| yes).count(), 1, "{item:?}");
                 assert!(!drawn.contains(&item), "{item:?} appears twice");
@@ -3787,6 +3880,7 @@ mod tests {
             (Item::SceneryHeading, Role::Heading, "Scenery"),
             (Item::Piece(Scenery::Anemone), Role::CheckBox, "Anemone and its mound"),
             (Item::Piece(Scenery::Fans), Role::CheckBox, "Red sea fans"),
+            (Item::StartOver, Role::Button, "Start over"),
             (Item::Done, Role::Button, "Done"),
         ];
         assert_eq!(items(SceneKind::Reef).collect::<Vec<_>>(), controls.map(|c| c.0));
@@ -3823,9 +3917,9 @@ mod tests {
         assert_eq!(window.role_description(), Some("window"));
         assert_eq!(tree.tree.as_ref().map(|t| t.root), Some(WINDOW_ID));
         // the left column and the tab, the middle column in a group, the line
-        // under the scene, the footer and Done
+        // under the scene, the footer, Start over and Done
         let mut top: Vec<NodeId> = LEFT.into_iter().chain([Item::Shown]).map(item_id).collect();
-        top.extend([MIDDLE_ID, CHARS_ID, FOOTER_ID, item_id(Item::Done)]);
+        top.extend([MIDDLE_ID, CHARS_ID, FOOTER_ID, item_id(Item::StartOver), item_id(Item::Done)]);
         assert_eq!(window.children(), top.as_slice());
         let middle = node(&tree, MIDDLE_ID);
         assert_eq!((middle.role(), middle.label()), (Role::Group, Some("Reef options")));

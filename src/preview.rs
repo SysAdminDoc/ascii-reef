@@ -233,6 +233,11 @@ impl Preview {
         self.frames
     }
 
+    /// Drops the scene, so the next frame draws a new one from a new seed.
+    pub fn start_over(&mut self) {
+        self.scene = None;
+    }
+
     /// Whether the windows above Settings hide nearly all of the scene, as
     /// the wallpaper counts a covered monitor, or Settings is on another
     /// virtual desktop. Looked at once every `COVER_CHECK` at most.
