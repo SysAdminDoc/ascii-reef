@@ -2455,7 +2455,6 @@ impl Ui {
             } else if let Some(values) = self.slider(item) {
                 draw_slider(item, r, values);
             } else if item == Item::Reset {
-                let x0 = column(item, self.width);
                 let b = reset_button(r);
                 let hot = self.hover == Some(item);
                 let down = hot && self.pressed == Some(item);
