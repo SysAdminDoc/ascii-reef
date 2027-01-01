@@ -848,9 +848,11 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         let _ = AppendMenuW(menu, MF_STRING | check(s.wallpaper_music), ID_MUSIC as usize, w!("Music"));
         let battery = check(s.pause_on_battery);
         let _ = AppendMenuW(menu, MF_STRING | battery, ID_BATTERY as usize, w!("Pause on battery"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
         let grayed = if can { MF_ENABLED } else { MF_GRAYED };
         let _ = AppendMenuW(menu, MF_STRING | check(startup) | grayed, ID_STARTUP as usize, w!("Start with Windows"));
+        // the switches together, then the window, then Quit on its own
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_QUIT as usize, w!("Quit"));
         // the menu closes on a click elsewhere only if its window is in front
