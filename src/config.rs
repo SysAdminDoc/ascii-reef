@@ -1390,7 +1390,10 @@ fn access_tree(a: &Access) -> TreeUpdate {
                 b.set_bounds(bounds(rows.seen(item, segment(item, r, i, count))));
                 b.set_position_in_set(i);
                 b.add_action(Action::Click);
-                b.add_action(Action::Focus);
+                // focus on a radio group sits on its chosen button
+                if i == chosen {
+                    b.add_action(Action::Focus);
+                }
                 b.add_action(Action::ScrollIntoView);
                 if !live {
                     b.set_disabled();
@@ -2062,6 +2065,10 @@ impl Ui {
         let (small, page) = Ui::steps(item);
         let (chosen, choices) = self.choice(item);
         let on_choice = choices > 0 && self.enabled(item);
+        let adjusts = matches!(vk, VK_LEFT | VK_RIGHT | VK_NEXT | VK_PRIOR | VK_HOME | VK_END);
+        if (adjusts && (on_slider || on_choice)) || vk == VK_SPACE {
+            self.scroll_into_view(item);
+        }
         match vk {
             VK_TAB => {
                 let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -2724,6 +2731,10 @@ impl Ui {
                         if self.hit(x, y) == Some(item) {
                             if let Some(i) = self.segment_at(item, x, y) {
                                 self.choose(item, i);
+                                return zero;
+                            }
+                            let beside = item == Item::Reset && !inside(&reset_button(self.rows().row(item)), x, y);
+                            if beside || self.choice(item).1 > 0 {
                                 return zero;
                             }
                             let a = self.activate(item);
