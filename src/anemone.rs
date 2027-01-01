@@ -2,7 +2,7 @@
 
 use crate::cellbuffer::{mat, CellBuffer, Vtx};
 use crate::core::*;
-use crate::crab::Mover;
+use crate::creature::Mover;
 use crate::seabed::Seabed;
 
 pub const NODES: usize = 12;
@@ -81,8 +81,10 @@ impl Anemone {
         Anemone { arms, rx, rz }
     }
 
-    pub fn step(&mut self, dt: f32, t: f32, movers: &[&dyn Mover], sea: &Seabed) {
+    pub fn step(&mut self, dt: f32, t: f32, movers: &[Mover], sea: &Seabed) {
         let n = NODES;
+        // where each is and how it goes, asked once for all the arms
+        let drift: Vec<(V3, V3)> = movers.iter().map(|m| (m.pos(), m.vel())).collect();
         for arm in self.arms.iter_mut() {
             let root = arm.root;
             let link = arm.link;
@@ -105,9 +107,9 @@ impl Anemone {
                 let mut bend = arm.bend[k] * (-dt / lerp(0.7, 1.1, u)).exp();
                 let mut p = arm.pos[k];
                 // water dragged along by whoever is passing
-                for m in movers {
-                    let near = (-length_squared(p - m.pos()) / 0.2).exp();
-                    bend += m.vel() * (near * u * 0.8 * dt);
+                for &(at, vel) in &drift {
+                    let near = (-length_squared(p - at) / 0.2).exp();
+                    bend += vel * (near * u * 0.8 * dt);
                 }
                 let target = arm.rest[k] + surge + own + bend;
 
@@ -146,7 +148,8 @@ impl Anemone {
         }
     }
 
-    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera) {
+    /// `rest`: every arm where it rests, as the light the floor keeps sees it.
+    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, rest: bool) {
         let n = NODES;
         const K: usize = 8;
         let mut ring = [Vtx::default(); (NODES + 1) * K];
@@ -156,8 +159,9 @@ impl Anemone {
 
         for (a, arm) in self.arms.iter().enumerate() {
             let id = (100 + a) as u16;
+            let pos = if rest { &arm.rest } else { &arm.pos };
             for k in 0..n {
-                sc[k] = cam.project(arm.pos[k]);
+                sc[k] = cam.project(pos[k]);
             }
 
             let mut tip_dir = v3(0.0, 1.0, 0.0);
@@ -166,8 +170,8 @@ impl Anemone {
                 let u = k as f32 / (n - 1) as f32;
                 let ka = k.saturating_sub(1);
                 let kb = (k + 1).min(n - 1);
-                let t = norm_y(arm.pos[kb] - arm.pos[ka]);
-                let view = norm_y(cam.pos - arm.pos[k]);
+                let t = norm_y(pos[kb] - pos[ka]);
+                let view = norm_y(cam.pos - pos[k]);
                 let e1 = norm(cross(t, view), v3(1.0, 0.0, 0.0));
                 let e2 = cross(e1, t);
                 // which way the arm runs on the grid, for its outline
@@ -185,11 +189,8 @@ impl Anemone {
                     let ang = j as f32 / K as f32 * TAU;
                     let nrm = e1 * ang.cos() + e2 * ang.sin();
                     let shade = 0.5 + 0.62 * mx(0.0, dot(nrm, side));
-                    ring[k * K + j] = Vtx {
-                        s: cam.project(arm.pos[k] + nrm * r),
-                        lum: mn(along * shade * arm.bright * f, 1.0),
-                        p: axis,
-                    };
+                    ring[k * K + j] =
+                        Vtx { s: cam.project(pos[k] + nrm * r), lum: mn(along * shade * arm.bright * f, 1.0), p: axis };
                 }
                 if k == n - 1 {
                     tip_dir = t;
@@ -199,7 +200,7 @@ impl Anemone {
                         let ang = j as f32 / K as f32 * TAU;
                         let nrm = e1 * ang.cos() + e2 * ang.sin();
                         ring[n * K + j] = Vtx {
-                            s: cam.project(arm.pos[k] + t * (r * 0.7) + nrm * (r * 0.72)),
+                            s: cam.project(pos[k] + t * (r * 0.7) + nrm * (r * 0.72)),
                             lum: arm.bright * f * 0.9,
                             p: axis,
                         };
@@ -220,7 +221,7 @@ impl Anemone {
             }
             let last = n - 1;
             let r_tip = arm.rad * 0.92;
-            let apex_s = cam.project(arm.pos[last] + tip_dir * (r_tip * 1.15));
+            let apex_s = cam.project(pos[last] + tip_dir * (r_tip * 1.15));
             let apex = Vtx { s: apex_s, lum: arm.bright * arm_fog(apex_s.z), p: tip_axis };
             for j in 0..K {
                 buf.tri(&ring[n * K + j], &apex, &ring[n * K + (j + 1) % K], mat::ARM, id);

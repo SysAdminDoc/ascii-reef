@@ -40,7 +40,7 @@ Open **Settings → Personalization → Lock screen** and click **Screen saver**
 - **Play music on the wallpaper.** Off by default. See [Live wallpaper](#live-wallpaper).
 - **Quiet while other apps play sound.** On by default, and grayed out while **Play music on the wallpaper** is off. See [Live wallpaper](#live-wallpaper).
 - **Volume.** One level for both. At 0 the music doesn't start at all.
-- **Show the status line.** Off by default. That's the `tail 1.3 Hz   speed 0.46   chars 3995   30 fps` readout in the top left corner. The last number is the frame rate you're really getting, so it shows when a PC can't keep up.
+- **Show the status line.** Off by default. The top left corner shows how many characters are on screen and the frame rate you're getting, for example `chars 3995   30 fps`.
 - **Show the time.** Off by default. A clock in the top right corner of the screen saver and the wallpaper, in the time format set in Windows (12 or 24 hour, with or without a leading zero). AM and PM marks in another script, such as Korean or Chinese, show as AM and PM. It keeps time on a paused wallpaper too. Like the status line, it's left out of the preview box and of windows too small for it.
 - **Pause the wallpaper on battery.** Off by default. See [Live wallpaper](#live-wallpaper).
 - **OLED drift.** Off by default. Set it anywhere from 0.5 to 10 characters and the view glides slowly back and forth over the scene by up to that much either way, so the bright parts of the picture keep moving on an OLED screen. It comes on top of the one-character shift every two minutes described below.
@@ -112,11 +112,15 @@ Characters are picked the way you'd pick them by hand. A filled surface takes a 
 | File | What's in it |
 | --- | --- |
 | `src/cellbuffer.rs` | The rasterizer. It fills triangles, draws strokes and finds the rim of each shape. |
+| `src/creature.rs`, `src/troupe.rs` | Each animal gets its own random numbers. Each species shares settings for how many to show and how much their sizes vary. |
+| `src/room.rs`, `src/scene.rs` | Where the animals can go, how they push past each other and how stirred sand settles again. |
+| `src/pen.rs`, `src/light.rs` | How the animals draw each body part and cast shadows on the floor. |
 | `src/fish.rs` | The clownfish. Where it wants to go, how each tail beat pushes it, the bending body, the face and the fins, which are drawn as single rays. |
 | `src/crab.rs` | The crab. Its errands, the legs that step a few at a time and the claws that dig, pick and snap. |
+| `src/jellyfish.rs`, `src/manta.rs` | How the jellyfish pushes water with its bell and how each wingbeat moves the manta. |
 | `src/seabed.rs` | The sea floor: low dunes, the rise the anemone sits on and the dents the crab leaves, which fill in again. |
 | `src/anemone.rs` | The anemone. Each arm is a chain of points that sways in the surge, moves out of the way of the fish and the crab and slowly eases back. |
-| `src/scene.rs` | What every scene shares: the fish and the crab in it, the silt the crab stirs up, the status line and the step that turns shaded cells into characters. |
+| `src/forest.rs`, `src/kelp.rs`, `src/surface.rs` | The kelp forest and the view up through the waves. |
 | `src/reef.rs` | The reef. The anemone on its rise in the sand, the sea fans beside it, light shafts, drifting specks and bubbles. |
 | `src/aquarium.rs` | The aquarium, a small sea-water tank seen through its front glass. Sand banked up to the back, a few stones, a lamp over the water and air bubbling up from between the stones. |
 | `src/weed.rs`, `src/clam.rs` | The tank's sea grass, whose blades sway and give way to whoever pushes through, and its giant clam, which shuts when something comes close and lets out a few bubbles as it does. |
@@ -156,7 +160,8 @@ That leaves `AsciiReef.scr` (x64), `AsciiReef-arm64.scr` and `AsciiReef-Setup-1.
 | `target\release\AsciiReef.exe /wallpaper` | the live wallpaper |
 | `cargo run --release --bin reef-render -- --out frame.png` | one frame as a PNG. `--text` prints it as text, and `--video start,seconds,fps` streams raw frames for ffmpeg. `--theme green`, `--char-size 150`, `--lowest 0.5`, `--no-fish`, `--fish 3`, `--fish-size 0.5`, `--spread 0.3`, `--no-crab`, `--crab-size -0.4`, `--outlined` and `--scene aquarium` match the options, and `--shift` moves the picture as a screen saver run that started in the middle would have by then |
 | `cargo test` | the unit tests |
-| `parity\run.ps1` | checks the simulation against the original Swift code in `parity/swift`, frame by frame (needs Swift for Windows) |
+| `cargo run --release --no-default-features --example dump -- keys forest` | lists the forest's option names and defaults. Replace `keys forest` with `120x40 2 7 1,6 forest jellyCount=5` to print two frames |
+| `parity\run.ps1` | compares animal motion, frame text and buffer hashes with the Swift 1.9.0 simulation across all four scenes (needs Swift for Windows) |
 
 Every push runs `cargo fmt --check`, `cargo clippy` and `cargo test` on GitHub, and builds once more with the oldest Rust it supports (`rust-version` in `Cargo.toml`, 1.87 now). The parity check needs Swift, so it only runs locally.
 

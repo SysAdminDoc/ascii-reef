@@ -1,14 +1,19 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 typealias V3 = SIMD3<Float>
 
 let TAU: Float = 2 * .pi
 
-@inline(__always) func clamp01(_ x: Float) -> Float { min(max(x, 0), 1) }
-@inline(__always) func clampf(_ x: Float, _ a: Float, _ b: Float) -> Float { min(max(x, a), b) }
+// What is not a number comes out as the low end, where `max` would pass it on.
+@inline(__always) func clamp01(_ x: Float) -> Float { min(x > 0 ? x : 0, 1) }
+@inline(__always) func clampf(_ x: Float, _ a: Float, _ b: Float) -> Float { min(x > a ? x : a, b) }
 @inline(__always) func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
 @inline(__always) func lerp(_ a: V3, _ b: V3, _ t: Float) -> V3 { a + (b - a) * t }
+/// Division that rounds down for negative numbers too, as `>>` does.
+@inline(__always) func floorDiv(_ a: Int, _ b: Int) -> Int { a >= 0 ? a / b : -((-a + b - 1) / b) }
 
 @inline(__always) func smooth(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
     let t = clamp01((x - e0) / (e1 - e0))
@@ -71,6 +76,8 @@ struct RNG {
 
 /// Value noise in [0, 1].
 func vnoise(_ x: Float, _ y: Float) -> Float {
+    // far out, or not a number, it is the middle: Int() would stop the program
+    guard abs(x) < 1e9, abs(y) < 1e9 else { return 0.5 }
     let xi = x.rounded(.down), yi = y.rounded(.down)
     let fx = x - xi, fy = y - yi
     let ix = Int(xi), iy = Int(yi)
@@ -92,6 +99,8 @@ struct Camera {
     var aspect: Float = 2   // cell height / cell width
     var cx: Float = 0
     var cy: Float = 0
+    /// how far from the eye the water starts to dim things
+    var hazeFrom: Float = 4.7
 
     @inline(__always) func project(_ p: V3) -> V3 {
         let d = p - pos
@@ -99,13 +108,37 @@ struct Camera {
         let k = focal / z
         return V3(cx + simd_dot(d, right) * k * aspect, cy - simd_dot(d, up) * k, z)
     }
+
+    /// Things further from the eye sink into the dark water.
+    @inline(__always) func fog(_ z: Float) -> Float { clampf(1 - (z - hazeFrom) * 0.3, 0.3, 1) }
+
+    /// How far off the ray through the middle of a cell meets ground drawn in steps of `step`, the step that reached it
+    /// being at `p`, depth `d`: where the plane through `p` with that slope is, within that step.
+    @inline(__always) func depth(_ c: Int, _ r: Int, ground p: V3, slope: (x: Float, z: Float) = (0, 0), drawn d: Float,
+                                 step: Float) -> Float {
+        let a = (Float(c) + 0.5 - cx) / (focal * aspect), b = (cy - Float(r) - 0.5) / focal
+        let across = b - slope.x * a + slope.z
+        let off = p.y - pos.y + slope.x * (pos.x - p.x) + slope.z * (pos.z - p.z)
+        return across != 0 ? clampf(off / across, d - step, d) : d
+    }
+
+    /// How many cells across and down from where this eye shows what is at depth `d`, `first` saw it: `first` being this
+    /// eye before it moved across its view.
+    @inline(__always) func shift(depth d: Float, by first: Camera) -> SIMD2<Float> {
+        let moved = pos - first.pos
+        return SIMD2(first.cx - cx + simd_dot(moved, right) * focal * aspect / d, first.cy - cy - simd_dot(moved, up) * focal / d)
+    }
+
+    /// The cell `first` saw what this cell shows at depth `d` in.
+    @inline(__always) func laid(_ c: Int, _ r: Int, depth d: Float, by first: Camera) -> (c: Int, r: Int) {
+        Camera.laid(c, r, shift(depth: d, by: first))
+    }
+
+    @inline(__always) static func laid(_ c: Int, _ r: Int, _ shift: SIMD2<Float>) -> (c: Int, r: Int) {
+        (Int((Float(c) + 0.5 + shift.x).rounded(.down)), Int((Float(r) + 0.5 + shift.y).rounded(.down)))
+    }
 }
 
-/// How far from the eye the water starts to dim things; the scene that is being drawn sets it.
-var hazeFrom: Float = 4.7
-
-/// Things further from the eye sink into the dark water.
-@inline(__always) func fog(_ z: Float) -> Float { clampf(1 - (z - hazeFrom) * 0.3, 0.3, 1) }
 @inline(__always) func armFog(_ z: Float) -> Float { clampf(1.04 - (z - 4.9) * 0.36, 0.36, 1) }
 
 let lightDir: V3 = norm(V3(-0.3, 0.9, 0.35))

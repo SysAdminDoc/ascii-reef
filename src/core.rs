@@ -22,6 +22,16 @@ pub const fn v3(x: f32, y: f32, z: f32) -> V3 {
 
 impl V3 {
     pub const ZERO: V3 = v3(0.0, 0.0, 0.0);
+
+    /// Swift's `V3(repeating:)`.
+    #[inline(always)]
+    pub const fn splat(x: f32) -> V3 {
+        v3(x, x, x)
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
 }
 
 impl Add for V3 {
@@ -88,6 +98,15 @@ impl Mul for V3 {
     }
 }
 
+/// Element-wise quotient, as Swift's SIMD `/` of two vectors.
+impl Div for V3 {
+    type Output = V3;
+    #[inline(always)]
+    fn div(self, o: V3) -> V3 {
+        v3(self.x / o.x, self.y / o.y, self.z / o.z)
+    }
+}
+
 impl MulAssign<f32> for V3 {
     #[inline(always)]
     fn mul_assign(&mut self, s: f32) {
@@ -95,10 +114,23 @@ impl MulAssign<f32> for V3 {
     }
 }
 
-/// `simd_clamp(x, V3(repeating: lo), V3(repeating: hi))`, element by element.
+/// `simd_clamp(x, V3(repeating: lo), V3(repeating: hi))`, element by element:
+/// the standard library's own `min(max(x, lo), hi)`, not `clampf`.
 #[inline(always)]
 pub fn clamp3(x: V3, lo: f32, hi: f32) -> V3 {
-    v3(clampf(x.x, lo, hi), clampf(x.y, lo, hi), clampf(x.z, lo, hi))
+    v3(mn(mx(x.x, lo), hi), mn(mx(x.y, lo), hi), mn(mx(x.z, lo), hi))
+}
+
+/// Swift's `pointwiseMin`.
+#[inline(always)]
+pub fn mn3(a: V3, b: V3) -> V3 {
+    v3(mn(a.x, b.x), mn(a.y, b.y), mn(a.z, b.z))
+}
+
+/// Swift's `pointwiseMax`.
+#[inline(always)]
+pub fn mx3(a: V3, b: V3) -> V3 {
+    v3(mx(a.x, b.x), mx(a.y, b.y), mx(a.z, b.z))
 }
 
 #[inline(always)]
@@ -145,14 +177,26 @@ pub fn mx(x: f32, y: f32) -> f32 {
     }
 }
 
+/// What is not a number comes out as the low end, where `max` would pass it on.
 #[inline(always)]
 pub fn clamp01(x: f32) -> f32 {
-    mn(mx(x, 0.0), 1.0)
+    mn(if x > 0.0 { x } else { 0.0 }, 1.0)
 }
 
+/// The same for any range.
 #[inline(always)]
 pub fn clampf(x: f32, a: f32, b: f32) -> f32 {
-    mn(mx(x, a), b)
+    mn(if x > a { x } else { a }, b)
+}
+
+/// Division that rounds down for negative numbers too, as `>>` does.
+#[inline(always)]
+pub fn floor_div(a: i64, b: i64) -> i64 {
+    if a >= 0 {
+        a / b
+    } else {
+        -((-a + b - 1) / b)
+    }
 }
 
 #[inline(always)]
@@ -242,6 +286,13 @@ impl Rng {
     pub fn int(&mut self, n: i64) -> i64 {
         ((self.next() >> 33) as i64) % n.max(1)
     }
+
+    /// From a normal distribution, 0 in the middle.
+    pub fn normal(&mut self) -> f32 {
+        let u = mx(self.uni(), 1e-6);
+        let v = self.uni();
+        (-2.0 * u.ln()).sqrt() * (TAU * v).cos()
+    }
 }
 
 #[inline(always)]
@@ -258,6 +309,10 @@ pub fn hash01(x: i64, y: i64) -> f32 {
 
 /// Value noise in [0, 1].
 pub fn vnoise(x: f32, y: f32) -> f32 {
+    // far out, or not a number, it is the middle
+    if !(x.abs() < 1e9 && y.abs() < 1e9) {
+        return 0.5;
+    }
     let xi = x.floor();
     let yi = y.floor();
     let fx = x - xi;
@@ -285,6 +340,8 @@ pub struct Camera {
     pub aspect: f32,
     pub cx: f32,
     pub cy: f32,
+    /// how far from the eye the water starts to dim things
+    pub haze_from: f32,
 }
 
 impl Default for Camera {
@@ -298,6 +355,7 @@ impl Default for Camera {
             aspect: 2.0,
             cx: 0.0,
             cy: 0.0,
+            haze_from: 4.7,
         }
     }
 }
@@ -311,52 +369,51 @@ impl Camera {
         v3(self.cx + dot(d, self.right) * k * self.aspect, self.cy - dot(d, self.up) * k, z)
     }
 
-    /// How many cells across and down from where this eye shows what is at depth `d`,
-    /// `first` saw it.
+    /// Things further from the eye sink into the dark water.
     #[inline(always)]
-    pub fn shift(&self, depth: f32, first: &Camera) -> (f32, f32) {
+    pub fn fog(&self, z: f32) -> f32 {
+        clampf(1.0 - (z - self.haze_from) * 0.3, 0.3, 1.0)
+    }
+
+    /// How far off the ray through the middle of a cell meets ground drawn in
+    /// steps of `step`, the step that reached it being at `p`, depth `d`:
+    /// where the plane through `p` with that slope is, within that step.
+    #[inline(always)]
+    pub fn depth(&self, c: i64, r: i64, p: V3, slope: (f32, f32), d: f32, step: f32) -> f32 {
+        let a = (c as f32 + 0.5 - self.cx) / (self.focal * self.aspect);
+        let b = (self.cy - r as f32 - 0.5) / self.focal;
+        let across = b - slope.0 * a + slope.1;
+        let off = p.y - self.pos.y + slope.0 * (self.pos.x - p.x) + slope.1 * (self.pos.z - p.z);
+        if across != 0.0 {
+            clampf(off / across, d - step, d)
+        } else {
+            d
+        }
+    }
+
+    /// How many cells across and down from where this eye shows what is at
+    /// depth `d`, `first` saw it: `first` being this eye before it moved
+    /// across its view.
+    #[inline(always)]
+    pub fn shift(&self, d: f32, first: &Camera) -> (f32, f32) {
         let moved = self.pos - first.pos;
         (
-            first.cx - self.cx + dot(moved, self.right) * self.focal * self.aspect / depth,
-            first.cy - self.cy - dot(moved, self.up) * self.focal / depth,
+            first.cx - self.cx + dot(moved, self.right) * self.focal * self.aspect / d,
+            first.cy - self.cy - dot(moved, self.up) * self.focal / d,
         )
     }
 
+    /// The cell `first` saw what this cell shows at depth `d` in.
     #[inline(always)]
-    pub fn laid_shift(c: usize, r: usize, shift: (f32, f32)) -> (i64, i64) {
-        ((c as f32 + 0.5 + shift.0).floor() as i64, (r as f32 + 0.5 + shift.1).floor() as i64)
+    pub fn laid(&self, c: i64, r: i64, d: f32, first: &Camera) -> (i64, i64) {
+        laid(c, r, self.shift(d, first))
     }
 }
 
-thread_local! {
-    /// How far from the eye the water starts to dim things. Upstream keeps
-    /// this in a global the scene sets before it moves or draws anything;
-    /// here each thread has its own, so scenes on two threads can't mix.
-    static HAZE_FROM: std::cell::Cell<f32> = const { std::cell::Cell::new(4.7) };
-    /// Direction toward the light source (under the surface the sun can move).
-    static LIGHT_DIR: std::cell::Cell<V3> = const { std::cell::Cell::new(v3(-0.296_631_7, 0.889_895_1, 0.346_070_3)) };
-}
-
-/// Set by the scene that is about to move or be drawn (see `fog`).
-pub fn set_haze_from(z: f32) {
-    HAZE_FROM.with(|h| h.set(z));
-}
-
-/// Set the active light direction for shading creatures in the current scene.
-pub fn set_light_dir(dir: V3) {
-    LIGHT_DIR.with(|l| l.set(dir));
-}
-
-/// Default reef/aquarium/forest light direction.
+/// The cell a cell was in before the picture moved by `shift` cells.
 #[inline(always)]
-pub fn default_light_dir() -> V3 {
-    norm_y(v3(-0.3, 0.9, 0.35))
-}
-
-/// Things further from the eye sink into the dark water.
-#[inline(always)]
-pub fn fog(z: f32) -> f32 {
-    clampf(1.0 - (z - HAZE_FROM.with(|h| h.get())) * 0.3, 0.3, 1.0)
+pub fn laid(c: i64, r: i64, shift: (f32, f32)) -> (i64, i64) {
+    ((c as f32 + 0.5 + shift.0).floor() as i64, (r as f32 + 0.5 + shift.1).floor() as i64)
 }
 
 #[inline(always)]
@@ -364,9 +421,10 @@ pub fn arm_fog(z: f32) -> f32 {
     clampf(1.04 - (z - 4.9) * 0.36, 0.36, 1.0)
 }
 
+/// The way to the light of a place that says nothing else.
 #[inline(always)]
 pub fn light_dir() -> V3 {
-    LIGHT_DIR.with(|l| l.get())
+    norm_y(v3(-0.3, 0.9, 0.35))
 }
 
 /// The light the anemone's arms are shaded with comes more from the side,
@@ -395,6 +453,17 @@ mod tests {
         assert!(mn(f32::NAN, 1.0).is_nan());
         assert!(mn(1.0, f32::NAN) == 1.0);
         assert!(mx(f32::NAN, 1.0).is_nan());
+        // a clamp never passes one on
+        assert_eq!(clamp01(f32::NAN), 0.0);
+        assert_eq!(clampf(f32::NAN, 2.0, 3.0), 2.0);
+        assert_eq!(vnoise(f32::NAN, 0.0), 0.5);
+    }
+
+    #[test]
+    fn floor_div_rounds_down_on_both_sides() {
+        for a in -20..20 {
+            assert_eq!(floor_div(a, 4), a >> 2);
+        }
     }
 
     #[test]

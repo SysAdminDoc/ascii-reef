@@ -276,8 +276,8 @@ fn main() {
     let mut scene = ReefScene::of_kind_with_hidden(kind, grid.cols, grid.rows, grid.cell_aspect(), seed, hidden);
     scene.show_hud = hud;
     scene.set_lowest(lowest);
-    scene.show_fish = fish;
-    scene.show_crab = crab;
+    scene.show("fish", fish);
+    scene.show("crab", crab);
     scene.set_outlined_legs(outlined);
     scene.set_lively(lively);
     scene.set_fish_count(count);
@@ -381,7 +381,7 @@ fn main() {
                 c.rear
             );
             if scene.show_jelly() {
-                for (i, j) in scene.bloom[..scene.jelly_count()].iter().enumerate() {
+                for (i, j) in scene.jellyfish().enumerate() {
                     eprintln!(
                         "       jelly {i}=({:.2}, {:.2}, {:.2}) speed={:.3} up={:.2} in={:.2} {:.2} Hz {}",
                         j.pos.x,

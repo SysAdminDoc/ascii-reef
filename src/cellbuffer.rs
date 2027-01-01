@@ -6,14 +6,8 @@ pub mod mat {
     pub const EMPTY: u8 = 0;
     /// glyph and colour already final
     pub const DIRECT: u8 = 1;
-    /// fish skin, shaded later from local coordinates
-    pub const BODY: u8 = 2;
     /// anemone tentacle
     pub const ARM: u8 = 3;
-    /// crab shell and eyes, shaded later like the fish
-    pub const SHELL: u8 = 4;
-    /// crab legs and claws, outlined like the arms
-    pub const LIMB: u8 = 5;
     /// the seabed, shaded later from where on it the cell is
     pub const SAND: u8 = 6;
     /// the back of a tank
@@ -24,15 +18,21 @@ pub mod mat {
     pub const CLAM: u8 = 10;
     /// a blade of sea grass
     pub const WEED: u8 = 11;
-    /// the bell of a jellyfish, both its faces
-    pub const BELL: u8 = 12;
-    /// what hangs from the bell: tentacles, and the arms round the mouth
-    pub const FRILL: u8 = 13;
     /// giant kelp: its stems, floats and leaves
     pub const KELP: u8 = 14;
-    /// a reef manta ray
-    pub const MANTA: u8 = 15;
+    /// an animal: it says itself what each of its cells is
+    pub const CREATURE: u8 = 15;
+    /// a sea fan: its branches and the knobs at their tips
+    pub const FAN: u8 = 16;
 }
+
+/// A filling from light to heavy for a hard surface: a shell, the clam's
+/// valves, a blade of grass drawn like them.
+pub const SHELL_RAMP: &[u8] = b":=+x#%@";
+
+/// How much nearer than it is a dot is kept, as a share of its depth: about
+/// 0.012 in the middle of the reef.
+const LIFT: f32 = 0.0022;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Vtx {
@@ -74,6 +74,13 @@ pub struct CellBuffer {
     pub par: Vec<V3>,
     pub glyph: Vec<u8>,
     pub color: Vec<V3>,
+    /// For a map of what a light reaches: keeps the depth alone, and of the
+    /// farthest surface, the underside of what is between the light and the
+    /// floor, as the negative of it so that the nearest still wins.
+    pub undersides: bool,
+    /// For a map of what stands between a light and the floor: keeps the
+    /// depth alone, of the nearest surface.
+    pub depth_only: bool,
 }
 
 pub struct Rim {
@@ -96,7 +103,35 @@ impl CellBuffer {
             par: vec![V3::ZERO; count],
             glyph: vec![0; count],
             color: vec![V3::ZERO; count],
+            undersides: false,
+            depth_only: false,
         }
+    }
+
+    /// A map of depths alone: nothing else is kept, so it is never cleared or
+    /// resolved. With `undersides` it keeps the far side of what is drawn.
+    pub fn depths(cols: usize, rows: usize, undersides: bool) -> CellBuffer {
+        let count = cols * rows;
+        CellBuffer {
+            cols,
+            rows,
+            count,
+            depth: vec![f32::MAX; count],
+            mat: Vec::new(),
+            oid: Vec::new(),
+            lum: Vec::new(),
+            par: Vec::new(),
+            glyph: Vec::new(),
+            color: Vec::new(),
+            undersides,
+            depth_only: !undersides,
+        }
+    }
+
+    /// Whether only depths are kept.
+    #[inline(always)]
+    fn only(&self) -> bool {
+        self.undersides || self.depth_only
     }
 
     pub fn clear(&mut self) {
@@ -114,27 +149,41 @@ impl CellBuffer {
             return;
         }
         let i = (s.y as usize) * self.cols + (s.x as usize);
-        if s.z >= self.depth[i] {
+        let z = if self.undersides { -s.z } else { s.z };
+        if z >= self.depth[i] {
             return;
         }
-        self.depth[i] = s.z;
+        self.depth[i] = z;
+        if self.only() {
+            return;
+        }
         self.mat[i] = mat::DIRECT;
         self.oid[i] = 0;
         self.glyph[i] = g;
         self.color[i] = c;
     }
 
-    /// One shaded cell belonging to an object (e.g. an eye or belly spot).
+    /// One cell of a shaded object, for a feature smaller than a cell. In the
+    /// picture it is kept `LIFT` of its depth nearer than it is, so that it
+    /// shows on the surface it sits on, which is sampled at the middle of the
+    /// cell; in a map of the light it is where it is.
+    // `!(z < d)` on purpose: a depth that is not a number never passes.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     #[inline(always)]
     pub fn dot(&mut self, s: V3, m: u8, id: u16, lum: f32, p: V3) {
         if !(s.x >= 0.0 && s.y >= 0.0 && s.x < self.cols as f32 && s.y < self.rows as f32) {
             return;
         }
         let i = (s.y as usize) * self.cols + (s.x as usize);
-        if s.z >= self.depth[i] {
+        let near = if self.only() { s.z } else { s.z * (1.0 - LIFT) };
+        let z = if self.undersides { -near } else { near };
+        if !(z < self.depth[i]) {
             return;
         }
-        self.depth[i] = s.z;
+        self.depth[i] = z;
+        if self.only() {
+            return;
+        }
         self.mat[i] = m;
         self.oid[i] = id;
         self.lum[i] = lum;
@@ -175,6 +224,7 @@ impl CellBuffer {
             return;
         }
         let n = (span.ceil() as i64).max(1);
+        let (only, flip) = (self.only(), self.undersides);
         for k in 0..=n {
             let t = k as f32 / n as f32;
             let x = a.x + dx * t;
@@ -183,11 +233,15 @@ impl CellBuffer {
                 continue;
             }
             let i = (y as usize) * self.cols + (x as usize);
-            let z = a.z + (b.z - a.z) * t;
+            let along = a.z + (b.z - a.z) * t;
+            let z = if flip { -along } else { along };
             if z >= self.depth[i] {
                 continue;
             }
             self.depth[i] = z;
+            if only {
+                continue;
+            }
             self.mat[i] = m;
             self.oid[i] = id;
             self.lum[i] = lum_a + (lum_b - lum_a) * t;
@@ -221,6 +275,7 @@ impl CellBuffer {
             return;
         }
         let inv = 1.0 / area;
+        let (only, flip) = (self.only(), self.undersides);
         let e: f32 = -1e-4;
         for r in r0..=r1 {
             let py = r as f32 + 0.5;
@@ -232,12 +287,16 @@ impl CellBuffer {
                 if w0 < e || w1 < e || w2 < e {
                     continue;
                 }
-                let z = w0 * a.s.z + w1 * b.s.z + w2 * c.s.z;
+                let at = w0 * a.s.z + w1 * b.s.z + w2 * c.s.z;
+                let z = if flip { -at } else { at };
                 let i = r as usize * self.cols + cc as usize;
                 if z >= self.depth[i] {
                     continue;
                 }
                 self.depth[i] = z;
+                if only {
+                    continue;
+                }
                 self.mat[i] = m;
                 self.oid[i] = id;
                 self.lum[i] = w0 * a.lum + w1 * b.lum + w2 * c.lum;
@@ -365,8 +424,8 @@ mod tests {
     fn triangle_covers_cell_centres() {
         let mut b = CellBuffer::new(10, 10);
         let v = |x: f32, y: f32| Vtx { s: v3(x, y, 1.0), lum: 0.5, p: V3::ZERO };
-        b.tri(&v(0.0, 0.0), &v(10.0, 0.0), &v(0.0, 10.0), mat::BODY, 1);
-        let filled = b.mat.iter().filter(|&&m| m == mat::BODY).count();
+        b.tri(&v(0.0, 0.0), &v(10.0, 0.0), &v(0.0, 10.0), mat::CREATURE, 1);
+        let filled = b.mat.iter().filter(|&&m| m == mat::CREATURE).count();
         // the half of the grid on or above the diagonal, 10 + 9 + ... + 1
         assert_eq!(filled, 55);
     }

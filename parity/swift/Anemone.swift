@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 /// A sea anemone: arms are chains of points that sway in the surge, make
 /// room for the fish and then ease back to where they grew.
@@ -62,6 +64,8 @@ final class Anemone {
 
     func step(dt: Float, t: Float, movers: [Mover]) {
         let n = Anemone.nodes
+        // where each is and how it goes, asked once for all the arms
+        let at = movers.map(\.pos), drift = movers.map(\.vel)
         for a in 0..<arms.count {
             let root = arms[a].root
             let link = arms[a].link
@@ -81,18 +85,20 @@ final class Anemone {
                 // Soft arms in water: once bent they drift back slowly and
                 // do not swing past where they rest. The bend fades on its
                 // own; the arm only follows it.
-                var bend = arms[a].bend[k] * exp(-dt / lerp(1.8, 2.8, u))
+                var bend = arms[a].bend[k] * exp(-dt / lerp(0.7, 1.1, u))
                 var p = arms[a].pos[k]
                 // water dragged along by whoever is passing
-                for m in movers {
-                    let near = exp(-simd_length_squared(p - m.pos) / 0.2)
-                    bend += m.vel * (near * u * 0.8 * dt)
+                for i in at.indices {
+                    let near = exp(-simd_length_squared(p - at[i]) / 0.2)
+                    bend += drift[i] * (near * u * 0.8 * dt)
                 }
                 let target = arms[a].rest[k] + surge + own + bend
 
-                let v = (p - arms[a].prev[k]) * 0.9
+                // two decays, how it follows and how it loses speed, and no swing at any step
+                let follow = exp(-dt / lerp(0.15, 0.45, u)), coast = exp(-dt / 0.05)
+                let v = (p - arms[a].prev[k]) * (follow * coast)
                 arms[a].prev[k] = p
-                p += v + (target - p) * lerp(0.11, 0.03, u)
+                p += v + (target - p) * ((1 - follow) * (1 - coast))
                 for m in movers {
                     if let q = m.pushOut(p, margin: rad) {
                         // pushed aside, and it stays aside for a while
@@ -120,7 +126,8 @@ final class Anemone {
         }
     }
 
-    func draw(_ buf: CellBuffer, _ cam: Camera) {
+    /// `rest`: every arm where it rests, as the light the floor keeps sees it.
+    func draw(_ buf: CellBuffer, _ cam: Camera, rest: Bool = false) {
         let n = Anemone.nodes
         let K = 8
         var ring = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: (n + 1) * K)
@@ -129,16 +136,17 @@ final class Anemone {
 
         for a in 0..<arms.count {
             let arm = arms[a]
+            let pos = rest ? arm.rest : arm.pos
             let id = UInt16(100 + a)
-            for k in 0..<n { sc[k] = cam.project(arm.pos[k]) }
+            for k in 0..<n { sc[k] = cam.project(pos[k]) }
 
             var tipDir = V3(0, 1, 0)
             var tipAxis = V3(0, 0, 0)
             for k in 0..<n {
                 let u = Float(k) / Float(n - 1)
                 let ka = max(k - 1, 0), kb = min(k + 1, n - 1)
-                let T = norm(arm.pos[kb] - arm.pos[ka])
-                let view = norm(cam.pos - arm.pos[k])
+                let T = norm(pos[kb] - pos[ka])
+                let view = norm(cam.pos - pos[k])
                 let e1 = norm(simd_cross(T, view), V3(1, 0, 0))
                 let e2 = simd_cross(e1, T)
                 // which way the arm runs on the grid, for its outline
@@ -156,7 +164,7 @@ final class Anemone {
                     let nrm = e1 * cos(ang) + e2 * sin(ang)
                     let shade = 0.5 + 0.62 * max(0, simd_dot(nrm, sideLight))
                     ring[k * K + j] = Vtx(
-                        s: cam.project(arm.pos[k] + nrm * r),
+                        s: cam.project(pos[k] + nrm * r),
                         lum: min(along * shade * arm.bright * f, 1),
                         p: axis)
                 }
@@ -168,7 +176,7 @@ final class Anemone {
                         let ang = Float(j) / Float(K) * TAU
                         let nrm = e1 * cos(ang) + e2 * sin(ang)
                         ring[n * K + j] = Vtx(
-                            s: cam.project(arm.pos[k] + T * (r * 0.7) + nrm * (r * 0.72)),
+                            s: cam.project(pos[k] + T * (r * 0.7) + nrm * (r * 0.72)),
                             lum: arm.bright * f * 0.9,
                             p: axis)
                     }
@@ -186,7 +194,7 @@ final class Anemone {
             }
             let last = n - 1
             let rTip = arm.rad * 0.92
-            let apexS = cam.project(arm.pos[last] + tipDir * (rTip * 1.15))
+            let apexS = cam.project(pos[last] + tipDir * (rTip * 1.15))
             let apex = Vtx(s: apexS, lum: arm.bright * armFog(apexS.z), p: tipAxis)
             for j in 0..<K {
                 buf.tri(ring[n * K + j], apex, ring[n * K + (j + 1) % K], mat: Mat.arm, oid: id)

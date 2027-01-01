@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 /// A giant clam: two fluted valves hinged at the bottom, open at the top, and the bright mantle that
 /// fills the gap between them. It shuts when something comes close, and opens again slowly.
@@ -25,6 +27,9 @@ final class Clam {
     private var nextShut: Float
     private var valves: [[V3]] = [[], []]
     private var mantle: [V3] = []
+    /// as it is when it has come to rest, wide open
+    private var restValves: [[V3]] = []
+    private var restMantle: [V3] = []
 
     /// `heading` turns its hinge about the vertical; `size` is how high it stands.
     init(at foot: V3, heading: Float, size: Float, rng: inout RNG) {
@@ -38,6 +43,8 @@ final class Clam {
         face = front * cos(tip) - V3(0, 1, 0) * sin(tip)
         nextShut = rng.range(20, 50)
         shape(0)
+        restValves = valves
+        restMantle = mantle
     }
 
     /// True in the moment it shuts: the water it squeezes out takes some air with it.
@@ -56,6 +63,13 @@ final class Clam {
         gape += (want - gape) * min(1, dt * (want < gape ? 14 : 0.45))
         shape(t)
         return snapped
+    }
+
+    /// The box round it at rest.
+    var bounds: (lo: V3, hi: V3) {
+        let all = restValves.flatMap { $0 } + restMantle
+        return (all.reduce(V3(repeating: .greatestFiniteMagnitude)) { pointwiseMin($0, $1) },
+                all.reduce(V3(repeating: -.greatestFiniteMagnitude)) { pointwiseMax($0, $1) })
     }
 
     /// Where the mantle is, for letting air out of.
@@ -96,9 +110,11 @@ final class Clam {
         }
     }
 
-    func draw(_ buf: CellBuffer, _ cam: Camera, light: (V3) -> Float) {
+    /// `rest`: as it is when it has come to rest, as the light the floor keeps sees it.
+    func draw(_ buf: CellBuffer, _ cam: Camera, rest: Bool = false, light: (V3) -> Float) {
         let A = Clam.fans, T = Clam.rays, M = Clam.across
         let foot = cam.project(at)
+        let valves = rest ? restValves : self.valves, mantle = rest ? restMantle : self.mantle
         for v in 0..<2 {
             let pts = valves[v]
             var V = [Vtx](repeating: Vtx(s: .zero, lum: 0, p: .zero), count: A * T)
@@ -121,7 +137,7 @@ final class Clam {
                     l *= 0.9 + 0.5 * light(pts[k]) * max(n.y, 0)
                     if inside { l = 0.3 + 0.25 * crest }
                     let s = cam.project(pts[k])
-                    V[k] = Vtx(s: s, lum: min(l, 1) * (0.6 + 0.4 * fog(s.z)), p: V3(inside ? 1.5 : crest, rx / rl, ry / rl))
+                    V[k] = Vtx(s: s, lum: min(l, 1) * (0.6 + 0.4 * cam.fog(s.z)), p: V3(inside ? 1.5 : crest, rx / rl, ry / rl))
                 }
             }
             for i in 0..<(A - 1) {
@@ -140,7 +156,7 @@ final class Clam {
                 let w = Float(k) / Float(M - 1)
                 // brightest along its two edges
                 let l = (0.55 + 0.45 * abs(2 * w - 1)) * (0.75 + 0.35 * light(p))
-                W[i * M + k] = Vtx(s: s, lum: min(l, 1) * (0.6 + 0.4 * fog(s.z)), p: V3(2 + w, Float(i) / Float(A - 1), 0))
+                W[i * M + k] = Vtx(s: s, lum: min(l, 1) * (0.6 + 0.4 * cam.fog(s.z)), p: V3(2 + w, Float(i) / Float(A - 1), 0))
             }
         }
         for i in 0..<(A - 1) {
@@ -154,11 +170,12 @@ final class Clam {
 
     /// The character and colour of a cell of the clam, drawn like the crab's shell: a filling that is heavier
     /// where it is lit, an outline at its sides, every cell a shade of its own.
-    static func cell(_ buf: CellBuffer, _ c: Int, _ r: Int, t: Float) -> (UInt8, V3) {
+    /// `laid`: the cell the eye of the first frame saw this point in, so that the grain stays on the world.
+    static func cell(_ buf: CellBuffer, _ c: Int, _ r: Int, laid: (c: Int, r: Int), t: Float) -> (UInt8, V3) {
         let i = r * buf.cols + c
         let p = buf.par[i], l = buf.lum[i]
-        let grain = 0.8 + 0.4 * hash01(c * 7 + 3, r * 13 + 1)
-        let ramp = Crab.ramp
+        let grain = 0.8 + 0.4 * hash01(laid.c * 7 + 3, laid.r * 13 + 1)
+        let ramp = shellRamp
         func fill(_ v: Float) -> UInt8 { ramp[min(max(Int(pow(v, 0.85) * Float(ramp.count)), 0), ramp.count - 1)] }
         if p.x >= 2 {
             // the mantle: sea-green with blue spots along it and a pale edge

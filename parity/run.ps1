@@ -3,14 +3,16 @@
   Checks that the Rust port draws the same frames as the Swift original.
 
 .DESCRIPTION
-  Builds the original macOS saver's scene sources (parity/swift: Core,
-  CellBuffer, Seabed, Fish, Crab, Anemone, Habitat, Reef, Aquarium, Clam,
-  Weed and Scene, from upstream 1.2.0) with the Swift toolchain for Windows,
-  plus a small shim for the Apple simd functions they call. Then runs that
-  and the Rust `dump` example with the same grids, seeds, times and options
-  and compares the output byte for byte: text of every frame, the state of
-  every fish and the crab as raw float bits, and hashes of the packed cell
-  and glow buffers.
+  Builds the original saver's simulation (every file in parity/swift:
+  upstream 1.9.0's common/Engine and common/Creatures, with the three
+  common/Kit files they need, Simd, Options and Scenes) with the Swift
+  toolchain for Windows. Then runs that and the Rust `dump` example with the
+  same grids, seeds, times, scenes and options and compares the output byte
+  for byte: text of every frame, the place and speed of every animal as raw
+  float bits, and hashes of the packed cell, glow and backdrop buffers.
+  A case is 'COLSxROWS ASPECT SEED T1,T2,... [SCENE [KEY=VALUE,...]]', with
+  options by the keys upstream's settings file uses (the Swift dump's
+  `keys SCENE` lists them).
 
   Needs the Swift toolchain for Windows (winget install Swift.Toolchain).
   A change to the simulation on purpose shows up here as a mismatch. A case
@@ -28,27 +30,29 @@ param(
         '120x40 2.1 99 2,12',
         '60x190 2 5 4,16',
         '38x14 2 3 1,6',
-        '214x60 2 11 20,75,140',
-        '190x62 2 4 30,90 0.5',
-        '120x40 2.1 8 45,120 1',
-        '190x62 2 21 10,60,180 0 nofish',
-        '214x60 2 13 15,50 0 nocrab',
-        '120x40 2.1 6 20,90 0 outlined',
-        '214x60 2 9 5,30,90 0 count=2',
-        '190x62 2 12 10,45,120 0 count=3,spread=0.3',
-        '120x40 2.1 14 20,80 0.5 count=4,fishsize=0.5',
-        '214x60 2 15 15,60,150 0 count=5,spread=0.5,fishsize=-0.4',
-        '60x190 2 17 10,50 0 count=5',
-        '190x62 2 16 10,40 0 crabsize=1',
-        '120x40 2.1 18 20,70 0 crabsize=-0.6,outlined,count=2,nofish',
-        '190x62 2 7 0.5,3,14.5,30 0 aquarium',
-        '214x60 2 4 5,40,120 0 aquarium',
-        '120x40 2.1 19 10,60 0 aquarium,count=3,spread=0.4',
-        '60x190 2 21 8,45 0 aquarium',
-        '38x14 2 5 1,6 0 aquarium',
-        '214x60 2 25 20,90,160 0.6 aquarium,nocrab,count=2',
-        '190x62 2 28 15,70 0 aquarium,outlined,crabsize=0.8,fishsize=1',
-        '120x40 2.1 27 30,100 0 aquarium,nofish'
+        '214x60 2 11 20,45 reef fishCount=3,fishSpread=0.3',
+        '190x62 2 12 10,30 reef crabCount=3,crabSpread=0.5,outline=true',
+        '120x40 2.1 14 15,40 reef jellyCount=2,jellySize=0.5,tentacles=1.5,arms=0.6,weight=0.5,jellySpread=0.4',
+        '214x60 2 15 10,40 reef fish=false,jelly=false,lowest=1',
+        '120x40 2.1 8 20,45 reef hidden=anemone+fans',
+        '190x62 2 16 10,30 reef fishSize=1,crabSize=-0.6,lowest=0.4,lowestSpread=0.3,fishCount=4',
+        '214x60 2 17 10,30 reef manta=true,mantaCount=2',
+        '190x62 2 7 0.5,3,14.5 aquarium',
+        '214x60 2 4 5,30 aquarium fish=true,fishCount=3',
+        '120x40 2.1 25 20,45 aquarium crabCount=2,hidden=clam+grass+stones',
+        '60x190 2 21 8,30 aquarium jelly=true',
+        '38x14 2 5 1,6 aquarium',
+        '190x62 2 7 0.5,3,14.5 forest',
+        '214x60 2 4 5,30 forest jellyCount=5,jellySpread=0.4',
+        '60x190 2 21 8,30 forest hidden=kelp',
+        '120x40 2.1 19 10,40 forest fish=true,fishCount=2',
+        '38x14 2 5 1,6 forest',
+        '190x62 2 7 0.5,3,14.5 surface',
+        '214x60 2 4 5,30 surface mantaCount=5,mantaSpread=0.3,mantaColour=chevron',
+        '120x40 2.1 9 10,30 surface style=whitecaps,waves=1,tilt=0',
+        '60x190 2 21 8,30 surface style=outlines,sunside=-60,sunahead=95,hue=-70,vivid=-1,bright=0.3',
+        '214x60 2 13 10,30 surface mantaPace=0.5,mantaLoops=1,mantaSize=0.5,jelly=true',
+        '38x14 2 5 1,6 surface style=crests'
     )
 )
 $ErrorActionPreference = 'Stop'
@@ -67,16 +71,11 @@ if (-not $swiftc) {
 $runtime = Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Runtimes\*\usr\bin" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1
 if ($runtime) { $env:Path = "$($runtime.FullName);$env:Path" }
 
-# the original sources, unchanged apart from the `import simd` line
-$sources = @()
-foreach ($name in 'Core', 'CellBuffer', 'Seabed', 'Fish', 'Crab', 'Anemone', 'Habitat', 'Reef', 'Aquarium', 'Clam', 'Weed', 'Scene') {
-    $src = Join-Path $here "swift\$name.swift"
-    $dst = Join-Path $work "$name.swift"
-    $text = [IO.File]::ReadAllText($src) -replace '(?m)^import simd\r?\n', ''
-    [IO.File]::WriteAllText($dst, $text)
-    $sources += $dst
-}
-$sources += (Join-Path $here 'shim.swift'), (Join-Path $here 'main.swift')
+# the original sources, unchanged: they import Apple's simd only where it
+# exists, and Simd.swift stands in for it everywhere else
+$sources = @(Get-ChildItem (Join-Path $here 'swift') -Filter '*.swift' | Sort-Object Name | ForEach-Object FullName)
+if ($sources.Count -eq 0) { Write-Error 'no Swift sources in parity\swift'; exit 1 }
+$sources += (Join-Path $here 'main.swift')
 
 $swiftExe = Join-Path $work 'reef-dump-swift.exe'
 & $swiftc -O -wmo -swift-version 5 -module-name ReefDump @sources -o $swiftExe

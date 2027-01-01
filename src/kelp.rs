@@ -1,10 +1,10 @@
-//! Port of upstream 1.5.0 Kelp.swift: kelp held up from above, a long thin
+//! Port of parity/swift/Kelp.swift: kelp held up from above, a long thin
 //! stem from the floor to the surface, taut between the two, small plump
 //! leaves all round it, their tips up, and a float swelling it here and there.
 
 use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer, Vtx};
 use crate::core::*;
-use crate::crab::Mover;
+use crate::creature::Mover;
 use crate::seabed::Seabed;
 use crate::weed::Weed;
 
@@ -119,7 +119,8 @@ impl Kelp {
         });
     }
 
-    pub fn step(&mut self, dt: f32, t: f32, movers: &[&dyn Mover]) {
+    pub fn step(&mut self, dt: f32, t: f32, movers: &[Mover]) {
+        let drift: Vec<_> = movers.iter().map(|m| (m.pos(), m.vel())).collect();
         for s in self.stems.iter_mut() {
             let n = s.pos.len();
             let (reach, period, phase) = (s.reach, s.period, s.phase);
@@ -136,9 +137,9 @@ impl Kelp {
                 );
                 let mut bend = s.bend[k] * (-dt / 1.6).exp();
                 let mut p = s.rest[k] + sway + bend;
-                for m in movers {
-                    let near = (-length_squared(p - m.pos()) / 0.08).exp();
-                    bend += m.vel() * (near * span * 0.4 * dt);
+                for (m, &(at, vel)) in movers.iter().zip(&drift) {
+                    let near = (-length_squared(p - at) / 0.08).exp();
+                    bend += vel * (near * span * 0.4 * dt);
                     if let Some(q) = m.push_out(p, s.radius) {
                         bend += (q - p) * 0.6;
                         p = q;
@@ -187,7 +188,7 @@ impl Kelp {
 
         let light = |p: V3, nrm: V3, z: f32| -> f32 {
             let facing = dot(nrm, norm_y(cam.pos - p)).abs();
-            (0.5 + 0.5 * smooth(0.0, lamp, p.y)) * (0.62 + 0.38 * facing) * (0.6 + 0.4 * fog(z))
+            (0.5 + 0.5 * smooth(0.0, lamp, p.y)) * (0.62 + 0.38 * facing) * (0.6 + 0.4 * cam.fog(z))
         };
 
         // A small round body from `a` to `b`, thickest `fat` of the way along.
@@ -323,7 +324,7 @@ impl Kelp {
     }
 
     /// The character and colour of a cell of the kelp.
-    pub fn cell(buf: &CellBuffer, c: usize, r: usize) -> (u8, V3) {
+    pub fn cell(buf: &CellBuffer, c: usize, r: usize, laid: (i64, i64)) -> (u8, V3) {
         let i = r * buf.cols + c;
         let p = buf.par[i];
         let l = buf.lum[i];
@@ -334,7 +335,7 @@ impl Kelp {
         let kind = ((in_band / 2.0) as i32).clamp(0, 3) as usize;
         let shade = band as f32 / 7.0;
         let e = buf.rim(c, r);
-        let grain = 0.85 + 0.3 * hash01(c as i64 * 7 + 3, r as i64 * 13 + 1);
+        let grain = 0.85 + 0.3 * hash01(laid.0 * 7 + 3, laid.1 * 13 + 1);
         match part {
             0 => {
                 // the stem: darker and browner than what grows on it, strokes running along it

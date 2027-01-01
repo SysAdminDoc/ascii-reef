@@ -1,14 +1,25 @@
-//! Port of upstream 1.5.0 Forest.swift: open water with kelp rising through it
+//! Port of parity/swift/Forest.swift: open water with kelp rising through it
 //! from somewhere far below, room for jellyfish.
+
+use std::rc::Rc;
 
 use crate::cellbuffer::{mat, CellBuffer};
 use crate::core::*;
-use crate::crab::{CrabGround, Mover};
-use crate::fish::SwimBounds;
+use crate::creature::{Mover, Realm};
 use crate::flight::Flight;
-use crate::habitat::{Cast, Habitat, Scenery, ScenerySet, Who};
+use crate::habitat::{Cast, Eye, Grid, Habitat, Place, Scenery, ScenerySet};
 use crate::kelp::Kelp;
+use crate::light::ShadowMap;
+use crate::room::{Landmark, LandmarkKind, Plan, Room, Solids};
 use crate::seabed::Seabed;
+
+pub static PLACE: Place = Place {
+    title: "Kelp forest",
+    tab: "Kelp",
+    about: "Cold open water with kelp rising through it from somewhere far below.",
+    has_floor: false,
+    knobs: &[],
+};
 
 #[derive(Clone, Copy)]
 struct Speck {
@@ -18,17 +29,15 @@ struct Speck {
 }
 
 const EYE_Y: f32 = 1.6;
+const BACK: f32 = -3.4;
+const MIDDLE: f32 = -1.0;
 
 pub struct Forest {
-    seabed: Seabed,
-    ground: CrabGround,
-    bounds: SwimBounds,
-    cam: Camera,
-    flight: Flight,
-    fish_start: V3,
-
-    cols: usize,
-    rows: usize,
+    seabed: Rc<Seabed>,
+    room: Rc<Room>,
+    eye: Eye,
+    lanes: (f32, f32),
+    grid: Grid,
     kelp: Kelp,
     specks: Vec<Speck>,
     vis_w: f32,
@@ -37,8 +46,9 @@ pub struct Forest {
 }
 
 impl Forest {
-    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng, hidden: ScenerySet) -> Forest {
-        let aspect = cols as f32 / (rows as f32 * cell_aspect);
+    pub fn new(grid: Grid, seed: u64, rng: &mut Rng, hidden: ScenerySet) -> Forest {
+        let (cols, rows, cell_aspect) = (grid.cols, grid.rows, grid.cell_aspect);
+        let aspect = grid.aspect();
         let (vis_w, vis_h) = if aspect >= 1.0 {
             let vis_h: f32 = 3.4;
             (vis_h * aspect, vis_h)
@@ -58,38 +68,25 @@ impl Forest {
         let bottom = EYE_Y - vis_h / 2.0;
         // deep enough for the foot of the furthest kelp to be under the picture
         let floor = EYE_Y - 0.85 * vis_h;
-        let seabed = Seabed::shaped((-16.0, 16.0), (-6.0, 4.0), 0.5, |_, _| (floor, 0));
-        let bounds = SwimBounds {
-            half_w: mn(vis_w / 2.0, 4.5),
-            top,
-            eye: cam.pos,
-            y_lo: bottom - floor + 0.35,
-            z_lo: -0.9,
-            z_hi: 0.9,
-            home: 1.0,
-            home_z: 0.7,
-            lowest: 0.0,
-            crab: None,
-            more_crabs: Vec::new(),
-            crab_claws_up: false,
-            wall: None,
-            scale: 1.0,
-            nooks: Vec::new(),
-            deep: Some(vis_h / 2.0),
-        };
-        let ground = CrabGround {
-            half_w: vis_w / 2.0,
-            eye: cam.pos,
-            z_back: -1.0,
-            z_front: 1.0,
-            home: 1.0,
-            home_z: 0.7,
-            posts: Vec::new(),
-            stage: None,
-            haunts: Vec::new(),
-            blocks: Vec::new(),
-        };
+        let seabed = Rc::new(Seabed::shaped((-16.0, 16.0), (-6.0, 4.0), 0.5, |_, _| (floor, 0)));
         let fish_start = v3(0.25 * vis_w, EYE_Y + 0.2, 0.4);
+        let (z_lo, z_hi): (f32, f32) = (-0.9, 0.9);
+        let room = Room::new(Plan {
+            has_floor: false,
+            depth: (z_lo - 1.6, z_hi + 0.3),
+            floor_depth: (-1.0, 1.0),
+            eye: cam.pos,
+            seabed: seabed.clone(),
+            top,
+            half_width: mn(vis_w / 2.0, 4.5),
+            glass: None,
+            deep: Some(vis_h / 2.0),
+            below: None,
+            walk_half_width: vis_w / 2.0,
+            walk_eye: cam.pos,
+            landmarks: vec![Landmark::new(LandmarkKind::Start(Realm::Water), fish_start)],
+            solids: Solids::default(),
+        });
 
         let mut kelp = Kelp::new();
         // from far behind to close by, more to the sides: the middle of the picture stays open.
@@ -97,7 +94,7 @@ impl Forest {
         let stands = if hidden.contains(Scenery::Kelp) { 0 } else { clampf(vis_w * 2.6, 8.0, 18.0) as usize };
         let kinds = [0usize, 2, 0, 2, 3];
         for i in 0..stands {
-            let z = rng.range(-3.4, 1.5);
+            let z = rng.range(BACK, 1.5);
             let k = (cam.pos.z - z) / cam.pos.z;
             let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 };
             let x = side * rng.range(if i < 2 { 0.7 } else { 0.3 }, 1.08) * vis_w / 2.0 * k;
@@ -132,13 +129,10 @@ impl Forest {
 
         Forest {
             seabed,
-            ground,
-            bounds,
-            cam,
-            flight: Flight::new(seed),
-            fish_start,
-            cols,
-            rows,
+            room: Rc::new(room),
+            eye: Eye { cam, first: cam, flight: Flight::new(seed) },
+            lanes: (0.0, 0.0),
+            grid,
             kelp,
             specks,
             vis_w,
@@ -149,13 +143,17 @@ impl Forest {
 
     /// Light comes down through the water in slanted lanes, strongest at the top.
     fn shafts(&self, c: usize, r: usize, t: f32) -> (u8, V3) {
-        let lane = (c + r) as i64;
+        let (c, r) = laid(c as i64, r as i64, self.lanes);
+        let lane = c + r;
         if lane % 3 != 0 {
             return (0, V3::ZERO);
         }
-        let band = vnoise(lane as f32 * 0.04 + t * 0.022, 8.3);
-        let inten = mx(0.0, band - 0.5) / 0.5 * smooth(self.rows as f32, 0.15 * self.rows as f32, r as f32);
-        if !(inten > 0.04 && hash01(lane, (r as i64 - (t * 1.2) as i64).div_euclid(4)) < 0.5) {
+        let density = self.grid.density;
+        let rows = self.grid.rows as f32;
+        let band = vnoise(lane as f32 * 0.04 / density + t * 0.022, 8.3);
+        let inten = mx(0.0, band - 0.5) / 0.5 * smooth(rows, 0.15 * rows, r as f32);
+        let step = ((4.0 * density).round() as i64).max(1);
+        if !(inten > 0.04 && hash01(lane, floor_div(r - (t * 1.2 * density) as i64, step)) < 0.5) {
             return (0, V3::ZERO);
         }
         (b'/', v3(0.16, 0.40, 0.46) * (0.2 + 0.75 * inten))
@@ -167,37 +165,21 @@ impl Habitat for Forest {
         &self.seabed
     }
 
-    fn seabed_mut(&mut self) -> &mut Seabed {
-        &mut self.seabed
+    fn room(&self) -> &Rc<Room> {
+        &self.room
     }
 
-    fn ground(&self) -> &CrabGround {
-        &self.ground
+    fn eye(&self) -> &Eye {
+        &self.eye
     }
 
-    fn bounds(&self) -> &SwimBounds {
-        &self.bounds
-    }
-
-    fn bounds_mut(&mut self) -> &mut SwimBounds {
-        &mut self.bounds
-    }
-
-    fn cam(&self) -> &Camera {
-        &self.cam
-    }
-
-    fn crab_start(&self) -> V3 {
-        V3::ZERO
+    fn eye_mut(&mut self) -> &mut Eye {
+        &mut self.eye
     }
 
     /// the floor is too far down to be seen, or walked on
     fn walkable(&self) -> bool {
         false
-    }
-
-    fn fish_start(&self) -> V3 {
-        self.fish_start
     }
 
     fn current(&self, t: f32) -> V3 {
@@ -208,11 +190,8 @@ impl Habitat for Forest {
         (v3(0.008, 0.030, 0.040), v3(0.003, 0.008, 0.013))
     }
 
-    fn step(&mut self, dt: f32, t: f32, _rng: &mut Rng, who: Who) {
-        let mut movers: Vec<&dyn Mover> = who.school.iter().map(|f| f as &dyn Mover).collect();
-        movers.extend(who.drifters.iter().map(|j| j as &dyn Mover));
-        movers.extend(who.rays.iter().map(|m| m as &dyn Mover));
-        self.kelp.step(dt, t, &movers);
+    fn step(&mut self, dt: f32, t: f32, _rng: &mut Rng, movers: &[Mover]) {
+        self.kelp.step(dt, t, movers);
         let (vis_w, vis_h, top) = (self.vis_w, self.vis_h, self.top);
         for s in self.specks.iter_mut() {
             s.p.x += (0.025 + 0.012 * (t * 0.2 + s.ph).sin()) * dt;
@@ -226,23 +205,22 @@ impl Habitat for Forest {
         }
     }
 
-    fn set_flight_chars(&mut self, chars: f32) {
-        self.flight.chars = mx(chars, 0.0);
-    }
-
     fn look(&mut self, t: f32) {
-        self.cam.pos.x = 0.25 * (t * 0.045).sin();
-        self.cam.pos.y = EYE_Y + 0.04 * (t * 0.037).sin();
-        let per_unit = self.cam.focal * self.cam.aspect / (self.bounds.eye.z + 0.7);
-        self.cam.pos += self.flight.offset(t, per_unit, f32::INFINITY, 0.25, 0.45);
+        let Eye { cam, flight, .. } = &mut self.eye;
+        cam.pos.x = 0.25 * (t * 0.045).sin();
+        cam.pos.y = EYE_Y + 0.04 * (t * 0.037).sin();
+        let per_unit = cam.focal * cam.aspect / (self.room.eye().z - MIDDLE);
+        cam.pos += flight.offset(t, per_unit, f32::INFINITY, 0.25, 0.45);
     }
 
-    fn draw(&mut self, buf: &mut CellBuffer, t: f32, _who: Who, cast: Cast, _silt: Cast) {
-        self.kelp.draw(buf, &self.cam, self.top);
-        cast(buf, &self.cam);
+    fn draw(&mut self, buf: &mut CellBuffer, t: f32, cast: Cast, _silt: Cast) {
+        let cam = &self.eye.cam;
+        self.lanes = cam.shift(self.room.eye().z - BACK, &self.eye.first);
+        self.kelp.draw(buf, cam, self.top);
+        cast(buf, cam);
         let pale = rgb(120.0, 210.0, 200.0);
         for s in &self.specks {
-            let p = self.cam.project(s.p);
+            let p = cam.project(s.p);
             if p.z < 0.6 {
                 continue;
             }
@@ -255,14 +233,15 @@ impl Habitat for Forest {
             } else {
                 b'*'
             };
-            buf.plot(p, g, pale * (b * (0.4 + 0.5 * fog(p.z))));
+            buf.plot(p, g, pale * (b * (0.4 + 0.5 * cam.fog(p.z))));
         }
     }
 
-    fn resolve(&self, buf: &mut CellBuffer, c: usize, r: usize, t: f32, _who: Who) -> bool {
-        let i = r * self.cols + c;
+    fn resolve(&self, buf: &mut CellBuffer, c: usize, r: usize, t: f32, _lit: &ShadowMap) -> bool {
+        let i = r * self.grid.cols + c;
         if buf.mat[i] == mat::KELP {
-            (buf.glyph[i], buf.color[i]) = Kelp::cell(buf, c, r);
+            let laid = self.eye.cam.laid(c as i64, r as i64, buf.depth[i], &self.eye.first);
+            (buf.glyph[i], buf.color[i]) = Kelp::cell(buf, c, r, laid);
             return true;
         }
         (buf.glyph[i], buf.color[i]) = self.shafts(c, r, t);

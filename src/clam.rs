@@ -2,9 +2,8 @@
 //! at the bottom, open at the top, and the bright mantle that fills the gap
 //! between them. It shuts when something comes close, and opens again slowly.
 
-use crate::cellbuffer::{mat, CellBuffer, Vtx};
+use crate::cellbuffer::{mat, CellBuffer, Vtx, SHELL_RAMP};
 use crate::core::*;
-use crate::crab;
 
 pub const OID: u16 = 60;
 const FANS: usize = 41;
@@ -28,6 +27,9 @@ pub struct Clam {
     next_shut: f32,
     valves: [Vec<V3>; 2],
     mantle: Vec<V3>,
+    /// The open shell used for the room and the floor's shadow.
+    rest_valves: [Vec<V3>; 2],
+    rest_mantle: Vec<V3>,
 }
 
 /// where along its fan the `i`th of the fan's lines runs
@@ -53,8 +55,12 @@ impl Clam {
             next_shut: rng.range(20.0, 50.0),
             valves: [Vec::new(), Vec::new()],
             mantle: Vec::new(),
+            rest_valves: [Vec::new(), Vec::new()],
+            rest_mantle: Vec::new(),
         };
         clam.shape(0.0);
+        clam.rest_valves = clam.valves.clone();
+        clam.rest_mantle = clam.mantle.clone();
         clam
     }
 
@@ -81,6 +87,17 @@ impl Clam {
         self.gape += (want - self.gape) * mn(1.0, dt * if want < self.gape { 14.0 } else { 0.45 });
         self.shape(t);
         snapped
+    }
+
+    /// The box around the open shell.
+    pub fn bounds(&self) -> (V3, V3) {
+        let mut lo = V3::splat(f32::MAX);
+        let mut hi = -lo;
+        for &p in self.rest_valves.iter().flatten().chain(&self.rest_mantle) {
+            lo = mn3(lo, p);
+            hi = mx3(hi, p);
+        }
+        (lo, hi)
     }
 
     /// Where the mantle is, for letting air out of.
@@ -125,12 +142,13 @@ impl Clam {
         self.mantle = mantle;
     }
 
-    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, light: &dyn Fn(V3) -> f32) {
+    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, rest: bool, light: &dyn Fn(V3) -> f32) {
         let (a_n, t_n, m_n) = (FANS, RAYS, ACROSS);
         let foot = cam.project(self.at);
         let side_light = side_light();
-        for v in 0..2 {
-            let pts = &self.valves[v];
+        let valves = if rest { &self.rest_valves } else { &self.valves };
+        let mantle = if rest { &self.rest_mantle } else { &self.mantle };
+        for (v, pts) in valves.iter().enumerate() {
             let mut vs = vec![Vtx::default(); a_n * t_n];
             let centre = self.at + self.lean * (0.5 * self.size);
             for i in 0..a_n {
@@ -159,7 +177,7 @@ impl Clam {
                     let s = cam.project(pts[k]);
                     vs[k] = Vtx {
                         s,
-                        lum: mn(l, 1.0) * (0.6 + 0.4 * fog(s.z)),
+                        lum: mn(l, 1.0) * (0.6 + 0.4 * cam.fog(s.z)),
                         p: v3(if inside { 1.5 } else { crest }, rx / rl, ry / rl),
                     };
                 }
@@ -177,14 +195,14 @@ impl Clam {
         let mut ws = vec![Vtx::default(); a_n * m_n];
         for i in 0..a_n {
             for k in 0..m_n {
-                let p = self.mantle[i * m_n + k];
+                let p = mantle[i * m_n + k];
                 let s = cam.project(p);
                 let w = k as f32 / (m_n - 1) as f32;
                 // brightest along its two edges
                 let l = (0.55 + 0.45 * (2.0 * w - 1.0).abs()) * (0.75 + 0.35 * light(p));
                 ws[i * m_n + k] = Vtx {
                     s,
-                    lum: mn(l, 1.0) * (0.6 + 0.4 * fog(s.z)),
+                    lum: mn(l, 1.0) * (0.6 + 0.4 * cam.fog(s.z)),
                     p: v3(2.0 + w, i as f32 / (a_n - 1) as f32, 0.0),
                 };
             }
@@ -202,11 +220,11 @@ impl Clam {
     /// The character and colour of a cell of the clam, drawn like the crab's
     /// shell: a filling that is heavier where it is lit, an outline at its
     /// sides, every cell a shade of its own.
-    pub fn cell(buf: &CellBuffer, c: usize, r: usize, t: f32) -> (u8, V3) {
+    pub fn cell(buf: &CellBuffer, c: usize, r: usize, laid: (i64, i64), t: f32) -> (u8, V3) {
         let i = r * buf.cols + c;
         let (p, l) = (buf.par[i], buf.lum[i]);
-        let grain = 0.8 + 0.4 * hash01(c as i64 * 7 + 3, r as i64 * 13 + 1);
-        let ramp = crab::RAMP;
+        let grain = 0.8 + 0.4 * hash01(laid.0 * 7 + 3, laid.1 * 13 + 1);
+        let ramp = SHELL_RAMP;
         let fill = |v: f32| -> u8 {
             let k = ((v.powf(0.85) * ramp.len() as f32) as i64).max(0).min(ramp.len() as i64 - 1);
             ramp[k as usize]
@@ -233,5 +251,21 @@ impl Clam {
             return (if e.gx > 0.0 { b'(' } else { b')' }, base * ((0.45 + 0.6 * v) * grain));
         }
         (fill(v), base * ((0.4 + 0.75 * v) * grain))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snap_keeps_the_open_shell_for_the_room_and_floor_shadow() {
+        let mut rng = Rng::new(5);
+        let mut clam = Clam::new(V3::ZERO, 0.45, 0.33, &mut rng);
+        let bounds = clam.bounds();
+        let mouth = clam.mouth();
+        assert!(clam.step(0.1, 0.1, &[mouth], &mut rng));
+        assert_ne!(clam.valves, clam.rest_valves);
+        assert_eq!(clam.bounds(), bounds);
     }
 }

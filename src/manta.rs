@@ -1,28 +1,62 @@
-//! Port of upstream common/Creatures/Manta.swift: a reef manta ray
+//! Port of parity/swift/Manta.swift: a reef manta ray
 //! (Mobula alfredi) that flies on two bending wings, hovers over cleaning
 //! stations, feeds with unfurled cephalic lobes, and turns back-loops.
 
-use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer, Vtx};
+use std::any::Any;
+
+use crate::cellbuffer::{rim_glyph, stroke_glyph, Vtx};
 use crate::core::*;
-use crate::crab::Mover;
-use crate::fish::SwimBounds;
-use crate::seabed::Seabed;
+use crate::creature::{Birth, Creature, Crowd, Knob, KnobKind, Realm, Species, Storage, World};
+use crate::habitat::SceneKind;
+use crate::pen::{Patch, Pen};
+use crate::room::{Landmark, LandmarkKind, Room, LEEWAY};
 
 pub const BASE_SIZE: f32 = 1.6;
 pub const AQUARIUM_SIZE: f32 = 0.62;
-/// Base object IDs for manta rays (10 parts per ray, stride 12).
-pub const FIRST_OID: u16 = 900;
-pub const OIDS: u16 = 12;
 
-pub const BACK_PART: u16 = 0;
-pub const BELLY_PART: u16 = 1;
-pub const MOUTH_PART: u16 = 2;
-pub const LOBE_PART: u16 = 3; // 3 and 4
-pub const TAIL_PART: u16 = 5;
-pub const FIN_PART: u16 = 6;
-pub const EYE_PART: u16 = 7;
-pub const GILL_PART: u16 = 8;
-pub const SPOT_PART: u16 = 9;
+pub static SPECIES: Species = Species {
+    key: "manta",
+    title: "Manta ray",
+    about: "The reef manta ray flies on slow wingbeats, hangs almost still where it's cleaned and turns back-loops as it feeds.",
+    realm: Realm::Water,
+    home: &[SceneKind::Surface],
+    size: BASE_SIZE,
+    sizes: &[(SceneKind::Aquarium, AQUARIUM_SIZE)],
+    most: 5,
+    parts: 10,
+    heft: 5.0,
+    knobs: &[
+        Knob {
+            key: "pace",
+            storage: Storage::Prefixed,
+            about: "How fast a manta ray flies. Its wings beat faster with it.",
+            kind: KnobKind::Amount(-0.5, 1.0),
+        },
+        Knob {
+            key: "loops",
+            storage: Storage::Prefixed,
+            about: "How often a feeding manta ray turns back-loops. At the lowest setting, it never does.",
+            kind: KnobKind::Amount(-1.0, 2.0),
+        },
+        Knob {
+            key: "colour",
+            storage: Storage::Prefixed,
+            about: "Black all over but for a white blaze on its belly, or the pale shoulders and white belly of most reef mantas.",
+            kind: KnobKind::Choice(&["black", "chevron"]),
+        },
+    ],
+    crowds: &[(SceneKind::Surface, Crowd { count: 3, spread: 0.25 })],
+};
+
+const BACK_PART: usize = 0;
+const BELLY_PART: usize = 1;
+const MOUTH_PART: usize = 2;
+const LOBE_PART: usize = 3; // 3 and 4
+const TAIL_PART: usize = 5;
+const FIN_PART: usize = 6;
+const EYE_PART: usize = 7;
+const GILL_PART: usize = 8;
+const SPOT_PART: usize = 9;
 
 const INK: V3 = rgb(30.0, 44.0, 92.0);
 const SLATE: V3 = rgb(70.0, 100.0, 178.0);
@@ -41,23 +75,6 @@ const ROOT: usize = 4;
 const ALONG: usize = 10;
 const W_CHORD: usize = ALONG + 1;
 const LINKS: usize = 11;
-const ROOM_LEEWAY: f32 = 1.6;
-
-/// Summary of another animal in the scene for manta avoidance, following, and fright.
-#[derive(Clone, Copy, Debug)]
-pub struct MantaPeer {
-    pub id: usize,
-    pub is_manta: bool,
-    pub on_floor: bool,
-    pub pos: V3,
-    pub vel: V3,
-    pub facing: V3,
-    pub size: f32,
-    pub radius: f32,
-    pub reach: f32,
-    pub alarm: f32,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Line {
     y: f32,
@@ -167,20 +184,12 @@ pub struct Manta {
 }
 
 impl Manta {
-    pub fn new(
-        id: usize,
-        size: f32,
-        bounds: &SwimBounds,
-        sea: &Seabed,
-        from_below: bool,
-        kin_positions: &[V3],
-        seed: u64,
-    ) -> Manta {
-        let mut rng = Rng::new(seed);
-        let w = Waters::new(bounds, sea, size, from_below, &[]);
+    pub fn new(birth: Birth<'_>) -> Manta {
+        let Birth { id, size, dice: mut rng, world, kin, .. } = birth;
+        let w = Waters::new(world, size);
         let mut at = w.anywhere(&mut rng);
         for _ in 0..8 {
-            if kin_positions.iter().any(|&p| length(p - at) < size) {
+            if kin.iter().any(|o| length(o.pos() - at) < size) {
                 at = w.anywhere(&mut rng);
             } else {
                 break;
@@ -262,53 +271,6 @@ impl Manta {
         self.id
     }
 
-    pub fn size(&self) -> f32 {
-        self.size
-    }
-
-    pub fn facing(&self) -> V3 {
-        self.f_axis
-    }
-
-    pub fn radius(&self) -> f32 {
-        0.1 * self.size
-    }
-
-    pub fn reach(&self) -> f32 {
-        0.12 * self.size
-    }
-
-    pub fn set_size(&mut self, size: f32) {
-        if (self.size - size).abs() > 1e-6 && self.size > 0.0 {
-            let k = size / self.size;
-            self.size = size;
-            if k.is_finite() {
-                for t in &mut self.tail {
-                    *t = self.pos + (*t - self.pos) * k;
-                }
-            }
-        }
-    }
-
-    pub fn set_pace(&mut self, pace: f32) {
-        self.pace = clampf(pace, 0.3, 3.0);
-    }
-
-    pub fn set_loops(&mut self, loopy: f32) {
-        self.loopy = clampf(loopy, 0.0, 4.0);
-    }
-
-    pub fn set_black(&mut self, black: bool) {
-        self.black = black;
-    }
-
-    pub fn shove(&mut self, by: V3) {
-        self.pos += by;
-        for t in &mut self.tail {
-            *t += by;
-        }
-    }
-
     fn frame(&mut self) {
         let cp = self.pitch.cos();
         self.f_axis = v3(cp * self.yaw.cos(), self.pitch.sin(), cp * self.yaw.sin());
@@ -323,32 +285,8 @@ impl Manta {
         self.pos + (self.f_axis * x + self.u_axis * (y + self.bob) + self.s_axis * z) * self.size
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        dt: f32,
-        current: V3,
-        sea: &Seabed,
-        bounds: &SwimBounds,
-        from_below: bool,
-        others: &[MantaPeer],
-    ) {
-        let walkers: Vec<V3> = others.iter().filter(|o| o.on_floor).map(|o| o.pos).collect();
-        let w = Waters::new(bounds, sea, self.size, from_below, &walkers);
-        self.leg_time += dt;
-        self.calm -= dt;
-        self.decide(&w, others);
-        self.beat_wings(dt);
-        self.fly(dt, current, &w, others);
-        self.hold(bounds, sea);
-        self.trail(dt, bounds, sea);
-    }
-
-    fn fright(&self, others: &[MantaPeer]) -> Option<V3> {
-        for o in others {
-            if o.id == self.id && o.is_manta {
-                continue;
-            }
+    fn fright(&self, world: &World) -> Option<V3> {
+        for o in world.others(self.id) {
             let d = length(o.pos - self.pos);
             if o.alarm > 0.5 && d < 0.75 * self.size + o.radius {
                 return Some(o.pos);
@@ -364,9 +302,9 @@ impl Manta {
         None
     }
 
-    fn decide(&mut self, w: &Waters<'_>, others: &[MantaPeer]) {
+    fn decide(&mut self, world: &World, w: &Waters<'_>) {
         if self.leg != Leg::Bolt && self.calm <= 0.0 {
-            if let Some(from) = self.fright(others) {
+            if let Some(from) = self.fright(world) {
                 self.calm = 12.0;
                 self.leg = Leg::Bolt;
                 self.leg_time = 0.0;
@@ -389,7 +327,7 @@ impl Manta {
         match self.leg {
             Leg::Cruise => {
                 if there || self.leg_time > 30.0 {
-                    self.next_leg(w, others);
+                    self.next_leg(world, w);
                 }
             }
             Leg::Feed => {
@@ -403,7 +341,7 @@ impl Manta {
                     self.looped = 0.0;
                     self.glide_left = 0.0;
                 } else if there || self.leg_time > 40.0 {
-                    self.next_leg(w, others);
+                    self.next_leg(world, w);
                 }
             }
             Leg::Loop => {}
@@ -416,18 +354,18 @@ impl Manta {
                         let horiz = norm(v3(self.f_axis.x, 0.0, self.f_axis.z), v3(1.0, 0.0, 0.0));
                         self.goal = w.fit(self.pos + horiz * (2.0 * self.ring) + v3(0.0, self.hub.y - self.pos.y, 0.0));
                     }
-                } else if there || self.leg_time > self.hover_for {
-                    self.next_leg(w, others);
+                } else if there || self.leg_time > self.hover_for || world.day.night() > 0.5 {
+                    self.next_leg(world, w);
                 }
             }
             Leg::Follow => {
-                let leader = others.iter().find(|o| o.is_manta && o.id == self.leader);
+                let leader = world.others(self.id).find(|o| o.id == self.leader);
                 let Some(o) = leader else {
-                    self.next_leg(w, others);
+                    self.next_leg(world, w);
                     return;
                 };
                 if self.leg_time >= self.follow_for || length(o.pos - self.pos) >= 4.0 * self.size {
-                    self.next_leg(w, others);
+                    self.next_leg(world, w);
                     return;
                 }
                 self.goal =
@@ -437,18 +375,22 @@ impl Manta {
             }
             Leg::Bolt => {
                 if self.leg_time > 2.6 {
-                    self.next_leg(w, others);
+                    self.next_leg(world, w);
                 }
             }
         }
     }
 
-    fn next_leg(&mut self, w: &Waters<'_>, others: &[MantaPeer]) {
+    fn next_leg(&mut self, world: &World, w: &Waters<'_>) {
         self.since_clean += 1;
         self.leg_time = 0.0;
         self.loops_due = 0;
 
-        let ahead = others.iter().find(|o| o.is_manta && o.id < self.id && length(o.pos - self.pos) < 3.5 * self.size);
+        let hour = world.day.hour;
+        let night = world.day.night();
+        let ahead = world
+            .others(self.id)
+            .find(|o| o.species == SPECIES.key && o.id < self.id && length(o.pos - self.pos) < 3.5 * self.size);
         if self.leg != Leg::Follow {
             if let Some(o) = ahead {
                 if self.rng.uni() < 0.3 {
@@ -461,13 +403,21 @@ impl Manta {
             }
         }
 
-        // Cleaning station over the anemone mound when present
-        if w.has_anemone() && self.since_clean > 2 && self.rng.uni() < 0.32 {
+        // Cleaning visits are more common in the morning.
+        let stations = w.stations();
+        if !stations.is_empty()
+            && self.since_clean > 2
+            && self.rng.uni() < (1.0 - night) * lerp(0.55, 0.15, smooth(8.0, 17.0, hour))
+        {
+            let m = stations[self.rng.int(stations.len() as i64) as usize];
             let (zlo, zhi) = w.depths();
             self.ring = mx(mn(0.55 * self.size, 0.5 * (zhi - zlo)), 0.05);
-            let top = w.sea.height(0.0, 0.0) + 1.25;
-            self.hub =
-                v3(0.0, top + 0.3 * self.size, clampf(0.0, zlo + self.ring, mx(zhi - self.ring, zlo + self.ring)));
+            let top = m.at.y + m.high + if m.kind == LandmarkKind::Shelter { 1.25 } else { 0.7 };
+            self.hub = v3(
+                m.at.x,
+                top + 0.3 * self.size,
+                clampf(m.at.z, zlo + self.ring, mx(zhi - self.ring, zlo + self.ring)),
+            );
             self.hovering = false;
             self.hover_for = self.rng.range(10.0, 22.0);
             self.since_clean = 0;
@@ -482,7 +432,7 @@ impl Manta {
         self.goal =
             if w.tank() { w.around(self.pos, self.way, &mut self.rng) } else { w.across(self.pos, &mut self.rng) };
 
-        if self.rng.uni() < 0.35 {
+        if self.rng.uni() < lerp(0.15, 0.55, mx(smooth(11.0, 17.0, hour), night)) {
             self.leg = Leg::Feed;
             if self.rng.uni() < 0.6 * self.loopy {
                 self.loops_due = 2 + self.rng.int(4) as i32;
@@ -499,7 +449,7 @@ impl Manta {
         let r = 0.3 * self.size;
         let top = self.pos.y + 2.0 * r + 0.1 * self.size;
         if w.tank() {
-            if top >= w.ceiling(self.pos.z) - 0.1 * self.size {
+            if top >= w.room.ceiling(self.pos.z) - 0.1 * self.size {
                 return false;
             }
             let ends = [
@@ -509,14 +459,14 @@ impl Manta {
                 self.pos - self.s_axis * (0.5 * self.size),
             ];
             for end in ends {
-                let held = w.contain_tank(end, 0.03 * self.size);
+                let held = w.room.contain(end, 0.03 * self.size, false);
                 if length_squared(held - end) > 1e-8 {
                     return false;
                 }
             }
             return true;
         }
-        top < w.ceiling(self.pos.z) + 0.25 * self.size && self.pos.x.abs() < w.side(self.pos.z) - 0.2 * self.size
+        top < w.room.ceiling(self.pos.z) + 0.25 * self.size && self.pos.x.abs() < w.side(self.pos.z) - 0.2 * self.size
     }
 
     fn level(&mut self) {
@@ -605,7 +555,7 @@ impl Manta {
             for j in (ROOT + 1)..ACROSS.len() {
                 let e0 = (ACROSS[j - 1] - 0.105) / 0.395;
                 let e1 = (ACROSS[j] - 0.105) / 0.395;
-                let mid = roll((e0 + e1) * 0.5);
+                let mid = roll((e0 + e1) / 2.0);
                 let ds = ACROSS[j] - ACROSS[j - 1];
                 y += mid.sin() * ds;
                 z += mid.cos() * ds;
@@ -614,15 +564,15 @@ impl Manta {
         }
     }
 
-    fn give_way(&self, others: &[MantaPeer]) -> f32 {
+    fn give_way(&self, world: &World) -> f32 {
         let mut up = 0.0f32;
         let right = norm(v3(-self.f_axis.z, 0.0, self.f_axis.x), self.s_axis);
-        for o in others {
-            if o.on_floor || (o.is_manta && o.id == self.id) {
+        for o in world.others(self.id) {
+            if o.on_floor {
                 continue;
             }
             let r = o.pos - self.pos;
-            let girth = if o.is_manta { 0.5 * o.size } else { o.radius + o.reach };
+            let girth = if o.species == SPECIES.key { 0.5 * o.size } else { o.radius + o.reach };
             let ahead = dot(r, self.f_axis);
             if ahead <= -0.3 * self.size - girth
                 || ahead >= 1.3 * self.size + girth
@@ -641,7 +591,7 @@ impl Manta {
         clampf(up, -1.0, 1.0) * 0.22 * self.size
     }
 
-    fn fly(&mut self, dt: f32, current: V3, w: &Waters<'_>, others: &[MantaPeer]) {
+    fn fly(&mut self, dt: f32, world: &World, w: &Waters<'_>) {
         let mut cruise = match self.leg {
             Leg::Cruise => 0.26,
             Leg::Clean => {
@@ -661,7 +611,7 @@ impl Manta {
             cruise *= 0.8;
         }
         self.speed += (cruise * self.size - self.speed) * mn(1.0, dt * if self.leg == Leg::Bolt { 1.5 } else { 0.5 });
-        let mut lift = self.give_way(others);
+        let mut lift = self.give_way(world);
 
         if self.leg == Leg::Loop {
             let turn = 0.72 * self.pace * dt;
@@ -706,11 +656,11 @@ impl Manta {
             self.frame();
         }
         let surge = 1.0 + 0.03 * self.flap * (2.0 * self.beat - 0.9).sin();
-        self.vel = self.f_axis * (self.speed * surge) + v3(0.0, lift, 0.0) + current;
+        self.vel = self.f_axis * (self.speed * surge) + v3(0.0, lift, 0.0) + world.current;
         self.pos += self.vel * dt;
     }
 
-    fn hold(&mut self, bounds: &SwimBounds, sea: &Seabed) {
+    fn hold(&mut self, room: &Room) {
         let n = ACROSS.len() - 1;
         let t0 = self.wings[0][n];
         let t1 = self.wings[1][n];
@@ -720,22 +670,23 @@ impl Manta {
             self.place(-0.11, t0.y, -t0.z),
             self.place(-0.11, t1.y, t1.z),
         ];
-        if let Some(wall) = bounds.wall {
+        if room.enclosed() {
             for end in ends {
-                let held = contain_tank(end, bounds, sea, wall, 0.03 * self.size);
+                let held = room.contain(end, 0.03 * self.size, false);
                 self.pos += held - end;
             }
         } else {
             let mut rise = 0.0f32;
             for end in ends.into_iter().chain(std::iter::once(self.pos - self.u_axis * (0.06 * self.size))) {
-                rise = mx(rise, sea.height(end.x, end.z) + 0.03 * self.size - end.y);
+                rise = mx(rise, room.over(end.x, end.z) + 0.03 * self.size - end.y);
             }
             self.pos.y += rise;
-            self.pos.z = mx(self.pos.z, bounds.z_lo - 0.5);
+            self.pos = room.contain(self.pos, self.radius(), true);
+            self.pos.z = mx(self.pos.z, room.depth().0 - 0.5);
         }
     }
 
-    fn trail(&mut self, dt: f32, bounds: &SwimBounds, sea: &Seabed) {
+    fn trail(&mut self, dt: f32, room: &Room) {
         let link = 0.55 * self.size / (LINKS - 1) as f32;
         self.tail[0] = self.place(-0.245, 0.004, 0.0);
         let mut way = -self.f_axis;
@@ -747,24 +698,25 @@ impl Manta {
             p += (straight - p) * mn(1.0, stiff * dt);
             way = norm(p - self.tail[k - 1], way);
             p = self.tail[k - 1] + way * link;
-            if let Some(wall) = bounds.wall {
-                p = contain_tank(p, bounds, sea, wall, 0.01 * self.size);
+            if room.enclosed() {
+                p = room.contain(p, 0.01 * self.size, false);
             } else {
-                p.y = mx(p.y, sea.height(p.x, p.z) + 0.01 * self.size);
+                p.y = mx(p.y, room.sand(p.x, p.z) + 0.01 * self.size);
             }
             self.tail[k] = p;
         }
     }
 
-    fn lit(&self, p: V3, n: V3, s: V3, cam: &Camera, time: f32, mass: f32) -> f32 {
-        let sun = mx(0.0, dot(n, light_dir()));
+    fn lit(&self, p: V3, n: V3, s: V3, cam: &Camera, world: &World, mass: f32) -> f32 {
+        let sun = mx(0.0, dot(n, world.light));
         let eye = mx(0.0, dot(n, norm_y(cam.pos - p)));
-        let ripple = 0.74 + 0.52 * vnoise(p.x * 2.8 + time * 0.8, p.z * 2.8 + p.y * 1.5 - time * 0.5);
+        let ripple = 0.74 + 0.52 * vnoise(p.x * 2.8 + world.time * 0.8, p.z * 2.8 + p.y * 1.5 - world.time * 0.5);
         let l = (0.2 + 0.5 * sun * ripple + 0.3 * eye + 0.12 * mx(0.0, -n.y)) * (0.7 + 0.45 * mass);
-        mn(l, 1.0) * (0.45 + 0.55 * fog(s.z))
+        mn(l, 1.0) * (0.45 + 0.55 * cam.fog(s.z))
     }
 
-    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, time: f32, base_oid: u16) {
+    fn draw_disc(&self, pen: &mut Pen, world: &World) {
+        let cam = pen.cam;
         let n = ACROSS.len();
         let lines = 2 * n - 1;
         let mut top = vec![V3::ZERO; lines * W_CHORD];
@@ -822,23 +774,21 @@ impl Manta {
                 let st = cam.project(top[k]);
                 let sd = cam.project(under[k]);
                 let mass = clamp01(length(top[k] - under[k]) / (0.1 * self.size)).sqrt();
-                tv[k] = Vtx { s: st, lum: self.lit(top[k], up, st, cam, time, mass), p: par[k] };
-                bv[k] = Vtx { s: sd, lum: self.lit(under[k], down, sd, cam, time, mass), p: par[k] };
+                tv[k] = Vtx { s: st, lum: self.lit(top[k], up, st, cam, world, mass), p: par[k] };
+                bv[k] = Vtx { s: sd, lum: self.lit(under[k], down, sd, cam, world, mass), p: par[k] };
             }
         }
 
-        let back_id = base_oid + BACK_PART;
-        let belly_id = base_oid + BELLY_PART;
         for s in 0..(lines - 1) {
             for i in 0..ALONG {
                 let a = s * W_CHORD + i;
                 let b = a + 1;
                 let c = a + W_CHORD;
                 let d = c + 1;
-                buf.tri(&tv[a], &tv[b], &tv[c], mat::MANTA, back_id);
-                buf.tri(&tv[c], &tv[b], &tv[d], mat::MANTA, back_id);
-                buf.tri(&bv[a], &bv[c], &bv[b], mat::MANTA, belly_id);
-                buf.tri(&bv[c], &bv[d], &bv[b], mat::MANTA, belly_id);
+                pen.surface(&tv[a], &tv[b], &tv[c], BACK_PART);
+                pen.surface(&tv[c], &tv[b], &tv[d], BACK_PART);
+                pen.surface(&bv[a], &bv[c], &bv[b], BELLY_PART);
+                pen.surface(&bv[c], &bv[d], &bv[b], BELLY_PART);
             }
         }
 
@@ -851,33 +801,32 @@ impl Manta {
             let out = par[k].y;
             let open = lip_weight(0.0, out);
             let inner = (top[k] + under[k]) * 0.5 - self.f_axis * ((0.012 + 0.045 * self.gape) * open * self.size);
-            let dim = 0.45 + 0.55 * fog(tv[k].s.z);
+            let dim = 0.45 + 0.55 * cam.fog(tv[k].s.z);
             roof.push(Vtx { s: tv[k].s, lum: 0.3 * dim, p: v3(out, 0.0, self.gape) });
             deep.push(Vtx { s: cam.project(inner), lum: 0.12 * dim, p: v3(out, 0.5, self.gape) });
             jaw.push(Vtx { s: bv[k].s, lum: 0.3 * dim, p: v3(out, 1.0, self.gape) });
         }
-        let mouth_id = base_oid + MOUTH_PART;
         for q in 0..(roof.len() - 1) {
-            buf.tri(&roof[q], &deep[q], &roof[q + 1], mat::MANTA, mouth_id);
-            buf.tri(&roof[q + 1], &deep[q], &deep[q + 1], mat::MANTA, mouth_id);
-            buf.tri(&deep[q], &jaw[q], &deep[q + 1], mat::MANTA, mouth_id);
-            buf.tri(&deep[q + 1], &jaw[q], &jaw[q + 1], mat::MANTA, mouth_id);
+            pen.surface(&roof[q], &deep[q], &roof[q + 1], MOUTH_PART);
+            pen.surface(&roof[q + 1], &deep[q], &deep[q + 1], MOUTH_PART);
+            pen.surface(&deep[q], &jaw[q], &deep[q + 1], MOUTH_PART);
+            pen.surface(&deep[q + 1], &jaw[q], &jaw[q + 1], MOUTH_PART);
         }
 
-        self.draw_lobe(buf, cam, time, -1.0, base_oid + LOBE_PART);
-        self.draw_lobe(buf, cam, time, 1.0, base_oid + LOBE_PART + 1);
-        self.draw_fin(buf, cam, time, base_oid + FIN_PART);
-        self.draw_whip(buf, cam, time, base_oid + TAIL_PART);
-        self.draw_marks(buf, cam, base_oid);
+        self.draw_lobe(pen, world, -1.0, LOBE_PART);
+        self.draw_lobe(pen, world, 1.0, LOBE_PART + 1);
+        self.draw_fin(pen, world);
+        self.draw_whip(pen, world);
+        self.draw_marks(pen);
 
-        let eye_id = base_oid + EYE_PART;
         for side in [-1.0f32, 1.0] {
             let s = cam.project(self.place(0.168, 0.004, side * 0.109));
-            buf.dot(s, mat::MANTA, eye_id, 0.45 + 0.55 * fog(s.z), V3::ZERO);
+            pen.dot(s, 0.45 + 0.55 * cam.fog(s.z), V3::ZERO, EYE_PART);
         }
     }
 
-    fn draw_lobe(&self, buf: &mut CellBuffer, cam: &Camera, time: f32, side: f32, oid: u16) {
+    fn draw_lobe(&self, pen: &mut Pen, world: &World, side: f32, part: usize) {
+        let cam = pen.cam;
         const N: usize = 5;
         const K: usize = 6;
         let mut mid = [V3::ZERO; N + 1];
@@ -893,7 +842,7 @@ impl Manta {
             let along = norm(mid[(k + 1).min(N)] - mid[k.saturating_sub(1)], v3(1.0, 0.0, 0.0));
             let down = norm(v3(0.0, -1.0, 0.0) + along * along.y, v3(0.0, -1.0, 0.0));
             let out = cross(along, down);
-            let cap = mx(1.0 - t.powi(6), 0.0).sqrt();
+            let cap = mx(1.0 - t.powf(6.0), 0.0).sqrt();
             let round = 0.024 * (1.0 - 0.4 * t) * cap;
             let tall = lerp(0.04 * (1.0 - 0.3 * t) * cap, round, self.furl);
             let thin = lerp(0.011 * cap, round, self.furl);
@@ -906,7 +855,7 @@ impl Manta {
                 let s = cam.project(p);
                 ring_v[k * K + q] = Vtx {
                     s,
-                    lum: self.lit(p, nrm, s, cam, time, 0.6),
+                    lum: self.lit(p, nrm, s, cam, world, 0.6),
                     p: v3(clamp01(0.5 - 0.6 * side * nl.z), t, 0.0),
                 };
             }
@@ -914,8 +863,8 @@ impl Manta {
         for k in 0..N {
             for q in 0..K {
                 let qb = (q + 1) % K;
-                buf.tri(&ring_v[k * K + q], &ring_v[(k + 1) * K + q], &ring_v[k * K + qb], mat::MANTA, oid);
-                buf.tri(&ring_v[k * K + qb], &ring_v[(k + 1) * K + q], &ring_v[(k + 1) * K + qb], mat::MANTA, oid);
+                pen.surface(&ring_v[k * K + q], &ring_v[(k + 1) * K + q], &ring_v[k * K + qb], part);
+                pen.surface(&ring_v[k * K + qb], &ring_v[(k + 1) * K + q], &ring_v[(k + 1) * K + qb], part);
             }
         }
     }
@@ -946,8 +895,8 @@ impl Manta {
             - nrm * ((skin + 0.03) * self.size)
     }
 
-    fn draw_marks(&self, buf: &mut CellBuffer, cam: &Camera, base_oid: u16) {
-        let gill_id = base_oid + GILL_PART;
+    fn draw_marks(&self, pen: &mut Pen) {
+        let cam = pen.cam;
         for side in [-1.0f32, 1.0] {
             for k in 0..5 {
                 let n = k as f32;
@@ -959,23 +908,23 @@ impl Manta {
                 let dx = b.x - a.x;
                 let dy = b.y - a.y;
                 let len = mx((dx * dx + dy * dy).sqrt(), 1e-4);
-                let dim = 0.45 + 0.55 * fog(a.z);
-                buf.thread(a, b, mat::MANTA, gill_id, dim, dim, v3(dx / len, dy / len, 0.0));
+                let dim = 0.45 + 0.55 * cam.fog(a.z);
+                pen.thread(a, b, dim, dim, v3(dx / len, dy / len, 0.0), GILL_PART);
             }
         }
-        let spot_id = base_oid + SPOT_PART;
         for &s in &self.spots {
             let p = cam.project(self.under_belly(s.x, s.y));
-            buf.dot(p, mat::MANTA, spot_id, 0.45 + 0.55 * fog(p.z), V3::ZERO);
+            pen.dot(p, 0.45 + 0.55 * cam.fog(p.z), V3::ZERO, SPOT_PART);
         }
     }
 
-    fn draw_fin(&self, buf: &mut CellBuffer, cam: &Camera, time: f32, oid: u16) {
+    fn draw_fin(&self, pen: &mut Pen, world: &World) {
+        let cam = pen.cam;
         let on = |x: f32| skin_thickness((0.2 - x) / (0.2 - back_edge(0.0)), 0.0).0;
         let vtx = |x: f32, y: f32, z: f32, n: V3| {
             let p = self.place(x, y, z);
             let s = cam.project(p);
-            Vtx { s, lum: self.lit(p, n, s, cam, time, 0.6), p: v3(x, z, 0.5) }
+            Vtx { s, lum: self.lit(p, n, s, cam, world, 0.6), p: v3(x, z, 0.5) }
         };
         for side in [-1.0f32, 1.0] {
             let n = norm_y(self.s_axis * side + self.u_axis * 0.35);
@@ -983,12 +932,13 @@ impl Manta {
             let b = vtx(-0.222, on(-0.222) - 0.004, side * 0.011, n);
             let c = vtx(-0.238, on(-0.238) + 0.046, 0.0, n);
             let d = vtx(-0.256, 0.006, 0.0, n);
-            buf.tri(&a, &b, &c, mat::MANTA, oid);
-            buf.tri(&b, &d, &c, mat::MANTA, oid);
+            pen.surface(&a, &b, &c, FIN_PART);
+            pen.surface(&b, &d, &c, FIN_PART);
         }
     }
 
-    fn draw_whip(&self, buf: &mut CellBuffer, cam: &Camera, time: f32, oid: u16) {
+    fn draw_whip(&self, pen: &mut Pen, world: &World) {
+        let cam = pen.cam;
         const K: usize = 4;
         let mut ring_s = [(V3::ZERO, 0.0f32); LINKS * K];
         let mut sc = [V3::ZERO; LINKS];
@@ -1001,13 +951,13 @@ impl Manta {
             let e2 = cross(e1, along);
             let rad = self.size * lerp(0.011, 0.003, u);
             sc[k] = cam.project(self.tail[k]);
-            mid[k] = self.lit(self.tail[k], view, sc[k], cam, time, 0.6);
+            mid[k] = self.lit(self.tail[k], view, sc[k], cam, world, 0.6);
             for q in 0..K {
                 let a = q as f32 / K as f32 * TAU;
                 let nrm = e1 * a.cos() + e2 * a.sin();
                 let p = self.tail[k] + nrm * rad;
                 let s = cam.project(p);
-                ring_s[k * K + q] = (s, self.lit(p, nrm, s, cam, time, 0.6));
+                ring_s[k * K + q] = (s, self.lit(p, nrm, s, cam, world, 0.6));
             }
         }
         for k in 0..(LINKS - 1) {
@@ -1022,26 +972,175 @@ impl Manta {
                 let v1 = Vtx { s: ring_s[(k + 1) * K + q].0, lum: ring_s[(k + 1) * K + q].1, p: pb };
                 let v2 = Vtx { s: ring_s[k * K + qb].0, lum: ring_s[k * K + qb].1, p: pa };
                 let v3v = Vtx { s: ring_s[(k + 1) * K + qb].0, lum: ring_s[(k + 1) * K + qb].1, p: pb };
-                buf.tri(&v0, &v1, &v2, mat::MANTA, oid);
-                buf.tri(&v2, &v1, &v3v, mat::MANTA, oid);
+                pen.surface(&v0, &v1, &v2, TAIL_PART);
+                pen.surface(&v2, &v1, &v3v, TAIL_PART);
             }
             let mut p0 = sc[k];
             let mut p1 = sc[k + 1];
             p0.z += 0.006;
             p1.z += 0.006;
-            buf.thread(p0, p1, mat::MANTA, oid, mid[k], mid[k + 1], (pa + pb) * 0.5);
+            pen.thread(p0, p1, mid[k], mid[k + 1], (pa + pb) / 2.0, TAIL_PART);
         }
     }
 
-    pub fn cell(&self, buf: &CellBuffer, c: usize, r: usize, part: u16) -> (u8, V3) {
-        let i = r * buf.cols + c;
-        let l = if buf.lum[i].is_finite() { clamp01(buf.lum[i]) } else { 0.0 };
-        let par = buf.par[i];
-        match part {
-            BACK_PART | FIN_PART => self.shade_back(buf, c, r, part, par, l),
-            BELLY_PART => self.shade_belly(buf, c, r, par, l),
+    fn shade_back(&self, patch: &Patch, l: f32) -> (u8, V3) {
+        let par = patch.par();
+        let x = par.x;
+        let a = par.y.abs();
+        let mut tint = lerp3(INK, SLATE, smooth(0.1, 0.75, l));
+        if !self.black && patch.part() == BACK_PART {
+            let edge = if a < 0.1 {
+                lerp(0.03, 0.085, smooth(0.015, 0.1, a))
+            } else {
+                mn(0.085 + (a - 0.1) * 1.5, front_edge(a) - 0.03)
+            };
+            let shoulder = smooth(0.012, 0.035, a)
+                * smooth(0.31, 0.2, a)
+                * smooth(0.0, 0.012, edge - x)
+                * smooth(0.12, 0.035, edge - x);
+            let chevron = smooth(0.014, 0.004, (x + 0.19 - 0.9 * a).abs()) * smooth(0.075, 0.05, a);
+            tint = lerp3(tint, PALE, 0.85 * mx(shoulder, 0.6 * chevron));
+        }
+        let e = patch.rim();
+        if e.edge {
+            return (
+                rim_glyph(e.gx, e.gy, true),
+                lerp3(tint, if self.black { PALE } else { STEEL }, 0.6) * (0.6 + 0.5 * l),
+            );
+        }
+        (fill_glyph(l), tint * ((if self.black { 0.62 } else { 0.5 }) + 0.62 * l))
+    }
+
+    fn shade_belly(&self, patch: &Patch, l: f32) -> (u8, V3) {
+        let par = patch.par();
+        let x = par.x;
+        let a = par.y.abs();
+        let ch = par.z;
+        let mut tint = lerp3(ASH, WHITE, smooth(0.05, 0.6, l));
+        if self.black {
+            tint =
+                lerp3(lerp3(INK, SLATE, smooth(0.05, 0.6, l)), tint, smooth(0.15, 0.09, a + 0.45 * (x + 0.03).abs()));
+        }
+        tint = lerp3(tint, SOOT, 0.6 * smooth(0.78, 0.97, ch) * smooth(0.1, 0.25, a));
+        tint = lerp3(tint, ASH, 0.5 * smooth(0.4, 0.5, a));
+        let e = patch.rim();
+        if e.edge {
+            return (
+                rim_glyph(e.gx, e.gy, true),
+                lerp3(tint, PALE, if self.black { 0.6 } else { 0.0 }) * (0.6 + 0.45 * l),
+            );
+        }
+        (fill_glyph(l), tint * ((if self.black { 0.62 } else { 0.5 }) + 0.6 * l))
+    }
+}
+
+#[inline(always)]
+fn fill_glyph(l: f32) -> u8 {
+    let idx = (clamp01((l - 0.1) / 0.62) * RAMP.len() as f32) as usize;
+    RAMP[idx.min(RAMP.len() - 1)]
+}
+
+impl Creature for Manta {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn pos(&self) -> V3 {
+        self.pos
+    }
+
+    fn set_pos(&mut self, p: V3) {
+        self.pos = p;
+    }
+
+    fn vel(&self) -> V3 {
+        self.vel
+    }
+
+    fn size(&self) -> f32 {
+        self.size
+    }
+
+    fn facing(&self) -> V3 {
+        self.f_axis
+    }
+
+    fn radius(&self) -> f32 {
+        0.1 * self.size
+    }
+
+    fn reach(&self) -> f32 {
+        0.12 * self.size
+    }
+
+    fn set_size(&mut self, size: f32) {
+        let old = self.size;
+        self.size = size;
+        if old != size && old > 0.0 {
+            let k = size / old;
+            if k.is_finite() {
+                for t in &mut self.tail {
+                    *t = self.pos + (*t - self.pos) * k;
+                }
+            }
+        }
+    }
+
+    fn mood(&self) -> &'static str {
+        match self.leg {
+            Leg::Cruise => "cruise",
+            Leg::Clean => "clean",
+            Leg::Feed => "feed",
+            Leg::Loop => "loop",
+            Leg::Follow => "follow",
+            Leg::Bolt => "bolt",
+        }
+    }
+
+    fn set(&mut self, knob: &str, value: f32) {
+        match knob {
+            "pace" => self.pace = clampf(value, 0.3, 3.0),
+            "loops" => self.loopy = clampf(value, 0.0, 4.0),
+            _ => {}
+        }
+    }
+
+    fn choose(&mut self, knob: &str, word: &str) {
+        if knob == "colour" {
+            self.black = word == "black";
+        }
+    }
+
+    fn shove(&mut self, by: V3) {
+        self.pos += by;
+        for t in &mut self.tail {
+            *t += by;
+        }
+    }
+
+    fn step(&mut self, dt: f32, world: &World) {
+        let w = Waters::new(world, self.size);
+        self.leg_time += dt;
+        self.calm -= dt;
+        self.decide(world, &w);
+        self.beat_wings(dt);
+        self.fly(dt, world, &w);
+        self.hold(&world.room);
+        self.trail(dt, &world.room);
+    }
+
+    fn draw(&self, pen: &mut Pen, world: &World) {
+        self.draw_disc(pen, world);
+    }
+
+    fn cell(&self, patch: &Patch) -> (u8, V3) {
+        let l = if patch.lum().is_finite() { clamp01(patch.lum()) } else { 0.0 };
+        let par = patch.par();
+        match patch.part() {
+            BACK_PART | FIN_PART => self.shade_back(patch, l),
+            BELLY_PART => self.shade_belly(patch, l),
             MOUTH_PART => {
-                let e = buf.rim(c, r);
+                let e = patch.rim();
                 if e.edge && par.z > 0.4 {
                     return (rim_glyph(e.gx, e.gy, true), RAKE * (0.5 + 0.5 * l));
                 }
@@ -1061,77 +1160,13 @@ impl Manta {
                     if self.black { ASH } else { PALE },
                     0.8 * clamp01(par.x),
                 );
-                let e = buf.rim(c, r);
+                let e = patch.rim();
                 if e.edge {
                     return (rim_glyph(e.gx, e.gy, true), lerp3(tint, STEEL, 0.4) * (0.55 + 0.5 * l));
                 }
                 (fill_glyph(l), tint * (0.5 + 0.62 * l))
             }
         }
-    }
-
-    fn shade_back(&self, buf: &CellBuffer, c: usize, r: usize, part: u16, par: V3, l: f32) -> (u8, V3) {
-        let x = par.x;
-        let a = par.y.abs();
-        let mut tint = lerp3(INK, SLATE, smooth(0.1, 0.75, l));
-        if !self.black && part == BACK_PART {
-            let edge = if a < 0.1 {
-                lerp(0.03, 0.085, smooth(0.015, 0.1, a))
-            } else {
-                mn(0.085 + (a - 0.1) * 1.5, front_edge(a) - 0.03)
-            };
-            let shoulder = smooth(0.012, 0.035, a)
-                * smooth(0.31, 0.2, a)
-                * smooth(0.0, 0.012, edge - x)
-                * smooth(0.12, 0.035, edge - x);
-            let chevron = smooth(0.014, 0.004, (x + 0.19 - 0.9 * a).abs()) * smooth(0.075, 0.05, a);
-            tint = lerp3(tint, PALE, 0.85 * mx(shoulder, 0.6 * chevron));
-        }
-        let e = buf.rim(c, r);
-        if e.edge {
-            return (
-                rim_glyph(e.gx, e.gy, true),
-                lerp3(tint, if self.black { PALE } else { STEEL }, 0.6) * (0.6 + 0.5 * l),
-            );
-        }
-        (fill_glyph(l), tint * ((if self.black { 0.62 } else { 0.5 }) + 0.62 * l))
-    }
-
-    fn shade_belly(&self, buf: &CellBuffer, c: usize, r: usize, par: V3, l: f32) -> (u8, V3) {
-        let x = par.x;
-        let a = par.y.abs();
-        let ch = par.z;
-        let mut tint = lerp3(ASH, WHITE, smooth(0.05, 0.6, l));
-        if self.black {
-            tint =
-                lerp3(lerp3(INK, SLATE, smooth(0.05, 0.6, l)), tint, smooth(0.15, 0.09, a + 0.45 * (x + 0.03).abs()));
-        }
-        tint = lerp3(tint, SOOT, 0.6 * smooth(0.78, 0.97, ch) * smooth(0.1, 0.25, a));
-        tint = lerp3(tint, ASH, 0.5 * smooth(0.4, 0.5, a));
-        let e = buf.rim(c, r);
-        if e.edge {
-            return (
-                rim_glyph(e.gx, e.gy, true),
-                lerp3(tint, PALE, if self.black { 0.6 } else { 0.0 }) * (0.6 + 0.45 * l),
-            );
-        }
-        (fill_glyph(l), tint * ((if self.black { 0.62 } else { 0.5 }) + 0.6 * l))
-    }
-}
-
-#[inline(always)]
-fn fill_glyph(l: f32) -> u8 {
-    let idx = (clamp01((l - 0.1) / 0.62) * RAMP.len() as f32) as usize;
-    RAMP[idx.min(RAMP.len() - 1)]
-}
-
-impl Mover for Manta {
-    fn pos(&self) -> V3 {
-        self.pos
-    }
-
-    fn vel(&self) -> V3 {
-        self.vel
     }
 
     fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
@@ -1178,64 +1213,45 @@ impl Mover for Manta {
     }
 }
 
-fn contain_tank(p: V3, bounds: &SwimBounds, sea: &Seabed, wall: f32, r: f32) -> V3 {
-    let x = clampf(p.x, -(wall - r), wall - r);
-    let z = clampf(p.z, bounds.z_lo + r, bounds.z_hi - r);
-    let y = clampf(p.y, sea.height(x, z) + r, bounds.top - r);
-    v3(x, y, z)
-}
-
-/// Swim envelope helper mirroring upstream `Waters`.
+/// Where a manta flies, from the room and its own size.
 struct Waters<'a> {
-    bounds: &'a SwimBounds,
-    sea: &'a Seabed,
+    room: &'a Room,
     size: f32,
-    from_below: bool,
-    walkers: &'a [V3],
+    walkers: Vec<V3>,
 }
 
 impl<'a> Waters<'a> {
-    fn new(bounds: &'a SwimBounds, sea: &'a Seabed, size: f32, from_below: bool, walkers: &'a [V3]) -> Self {
-        Waters { bounds, sea, size, from_below, walkers }
+    fn new(world: &'a World, size: f32) -> Self {
+        Waters { room: &world.room, size, walkers: world.bodies.iter().filter(|b| b.on_floor).map(|b| b.pos).collect() }
     }
 
     fn tank(&self) -> bool {
-        self.bounds.wall.is_some()
+        self.room.enclosed()
     }
 
-    fn has_anemone(&self) -> bool {
-        self.bounds.home > 0.1
-    }
-
-    fn half_width(&self, z: f32) -> f32 {
-        if let Some(w) = self.bounds.wall {
-            return w;
-        }
-        if self.from_below {
-            return self.bounds.half_w;
-        }
-        let k = mx(self.bounds.eye.z - z, 1.0) / mx(self.bounds.eye.z, 1.0);
-        self.bounds.half_w * k
-    }
-
-    fn ceiling(&self, z: f32) -> f32 {
-        if self.tank() || self.from_below {
-            return self.bounds.top;
-        }
-        let k = mx(self.bounds.eye.z - z, 1.0) / mx(self.bounds.eye.z, 1.0);
-        self.bounds.eye.y + (self.bounds.top - self.bounds.eye.y) * k
+    fn stations(&self) -> Vec<&Landmark> {
+        self.room.landmarks().iter().filter(|m| matches!(m.kind, LandmarkKind::Shelter | LandmarkKind::Post)).collect()
     }
 
     fn ground(&self, x: f32, z: f32) -> f32 {
-        let mut y = self.sea.height(x, z);
-        if self.from_below {
-            y = mx(y, self.bounds.y_lo);
-        } else if let Some(d) = self.bounds.deep {
-            let k = mx(self.bounds.eye.z - z, 1.0) / mx(self.bounds.eye.z, 1.0);
-            y = mx(y, self.bounds.eye.y - d * k);
+        let mut y = self.room.over(x, z);
+        if let Some(low) = self.room.bottom(z) {
+            y = mx(y, low);
         }
-        if self.has_anemone() {
-            y = mx(y, self.sea.height(0.0, 0.0) + 0.75 * smooth(1.6, 0.8, self.sea.spread(x, z)));
+        for m in self.room.landmarks() {
+            match m.kind {
+                LandmarkKind::Shelter => {
+                    y = mx(y, m.at.y + m.high + 0.75 * smooth(1.6, 0.8, m.spread(x, z)));
+                }
+                LandmarkKind::Post => {
+                    let (dx, dz) = (x - m.at.x, z - m.at.z);
+                    y = mx(y, m.at.y + 0.72 * smooth(1.0, 0.45, (dx * dx + dz * dz).sqrt()));
+                }
+                LandmarkKind::Block => {
+                    y = mx(y, self.room.sand(m.at.x, m.at.z) + 0.32 * smooth(1.3, 0.8, m.spread(x, z)));
+                }
+                _ => {}
+            }
         }
         y
     }
@@ -1244,7 +1260,7 @@ impl<'a> Waters<'a> {
         let clear = self.ground(x, z) + 0.24 * self.size;
         let far = 0.78 * self.size;
         let mut y = clear;
-        for &c in self.walkers {
+        for &c in &self.walkers {
             let dx = x - c.x;
             let dz = z - c.z;
             let d2 = dx * dx + dz * dz;
@@ -1252,18 +1268,25 @@ impl<'a> Waters<'a> {
                 y = mx(y, c.y + (far * far - d2).sqrt());
             }
         }
+        if let Some(m) = self.room.landmarks_of(LandmarkKind::Shelter).next().filter(|m| z < m.at.z) {
+            // Behind the anemone the belly needs to clear its arms as the eye sees them.
+            let eye = self.room.eye();
+            let k = mx(eye.z - z, 1.0) / eye.z;
+            let behind = smooth(1.75, 1.25, (x - m.at.x).abs() / mx(m.across.0 * k, 1e-3));
+            y = mx(y, lerp(y, eye.y + (m.at.y + m.high + 1.1 - eye.y) * k + 0.1 * self.size, behind));
+        }
         mn(y, mx(self.high(z) - 0.05 * self.size, clear))
     }
 
     fn high(&self, z: f32) -> f32 {
-        self.ceiling(z) - (if self.tank() { 0.24 } else { 0.3 }) * self.size
+        self.room.ceiling(z) - (if self.tank() { 0.24 } else { 0.3 }) * self.size
     }
 
     fn side(&self, z: f32) -> f32 {
         if self.tank() {
-            mx(self.half_width(z) - 0.52 * self.size, 0.04)
+            mx(self.room.half_width(z) - 0.52 * self.size, 0.04)
         } else {
-            mx(self.half_width(z) - 0.25 * self.size, 0.2)
+            mx(self.room.half_width(z) - 0.25 * self.size, 0.2)
         }
     }
 
@@ -1271,16 +1294,16 @@ impl<'a> Waters<'a> {
         if self.tank() {
             self.side(z)
         } else {
-            self.half_width(z) + mn(0.7 * self.size, ROOM_LEEWAY - 0.35)
+            self.room.half_width(z) + mn(0.7 * self.size, LEEWAY - 0.35)
         }
     }
 
     fn depths(&self) -> (f32, f32) {
-        let front = if self.from_below { 0.35 } else { 0.3 };
-        let back = if self.from_below { 0.35 } else { 0.1 };
-        let lo = self.bounds.z_lo + (if self.tank() { 0.42 } else { back }) * self.size;
-        let hi = self.bounds.z_hi - (if self.tank() { 0.42 } else { front }) * self.size;
-        let mid = (self.bounds.z_lo + self.bounds.z_hi) * 0.5;
+        let front = if self.room.from_below() { 0.35 } else { 0.3 };
+        let back = if self.room.from_below() { 0.35 } else { 0.1 };
+        let lo = self.room.depth().0 + (if self.tank() { 0.42 } else { back }) * self.size;
+        let hi = self.room.depth().1 - (if self.tank() { 0.42 } else { front }) * self.size;
+        let mid = (self.room.depth().0 + self.room.depth().1) / 2.0;
         if lo <= hi {
             (lo, hi)
         } else {
@@ -1297,14 +1320,10 @@ impl<'a> Waters<'a> {
         v3(x, clampf(p.y, lo, mx(self.high(z), lo)), z)
     }
 
-    fn contain_tank(&self, p: V3, r: f32) -> V3 {
-        contain_tank(p, self.bounds, self.sea, self.bounds.wall.unwrap_or(self.bounds.half_w), r)
-    }
-
     fn anywhere(&self, rng: &mut Rng) -> V3 {
         let (zlo, zhi) = self.depths();
         let z = rng.range(zlo, zhi);
-        let w = if self.tank() { self.side(z) } else { mx(self.half_width(z) - 0.3 * self.size, 0.1) };
+        let w = if self.tank() { self.side(z) } else { mx(self.room.half_width(z) - 0.3 * self.size, 0.1) };
         let x = rng.range(-w, w);
         let lo = self.low(x, z);
         v3(x, lerp(lo, mx(self.high(z), lo), rng.uni()), z)
@@ -1313,7 +1332,7 @@ impl<'a> Waters<'a> {
     fn across(&self, p: V3, rng: &mut Rng) -> V3 {
         let (zlo, zhi) = self.depths();
         let deep = rng.uni();
-        let z = lerp(zlo, zhi, if self.from_below { deep } else { deep * deep });
+        let z = lerp(zlo, zhi, if self.room.from_below() { deep } else { deep.powf(2.0) });
         let out = p.x.abs() < self.side(p.z) && rng.uni() < 0.15;
         let x = (if p.x > 0.0 { -1.0 } else { 1.0 })
             * (if out { self.far(z) } else { rng.range(0.25, 1.0) * self.side(z) });
@@ -1323,8 +1342,8 @@ impl<'a> Waters<'a> {
 
     fn around(&self, p: V3, way: f32, rng: &mut Rng) -> V3 {
         let (zlo, zhi) = self.depths();
-        let zc = (zlo + zhi) * 0.5;
-        let zr = mx((zhi - zlo) * 0.5, 0.01);
+        let zc = (zlo + zhi) / 2.0;
+        let zr = mx((zhi - zlo) / 2.0, 0.01);
         let xr = mx(self.side(zc), 0.01);
         let a = ((p.z - zc) / zr).atan2(p.x / xr) + way * rng.range(0.9, 1.7);
         let share = rng.range(0.7, 1.0);

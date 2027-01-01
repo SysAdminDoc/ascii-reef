@@ -1,18 +1,20 @@
 import Foundation
+#if canImport(simd)
 import simd
+#endif
 
 enum Mat {
     static let empty: UInt8 = 0
     static let direct: UInt8 = 1  // glyph and colour already final
-    static let body: UInt8 = 2    // fish skin, shaded later from local coordinates
     static let arm: UInt8 = 3     // anemone tentacle
-    static let shell: UInt8 = 4   // crab shell and eyes, shaded later like the fish
-    static let limb: UInt8 = 5    // crab legs and claws, outlined like the arms
     static let sand: UInt8 = 6    // the seabed, shaded later from where on it the cell is
     static let wall: UInt8 = 7    // the back of a tank
     static let stone: UInt8 = 9   // a stone that is part of the floor
     static let clam: UInt8 = 10   // a giant clam: its valves and the mantle between them
     static let weed: UInt8 = 11   // a blade of sea grass
+    static let kelp: UInt8 = 14   // giant kelp: its stems, floats and leaves
+    static let creature: UInt8 = 15  // an animal of a species in common/Creatures: it says itself what each of its cells is
+    static let fan: UInt8 = 16    // a sea fan: its branches and the knobs at their tips
 }
 
 struct Vtx {
@@ -43,6 +45,11 @@ final class CellBuffer {
     var par: [V3]
     var glyph: [UInt8]
     var color: [V3]
+    /// For a map of what a light reaches: keeps the depth alone, and of the farthest surface, the underside of what
+    /// is between the light and the floor, as the negative of it so that the nearest still wins
+    var undersides = false
+    /// For a map of what stands between a light and the floor: keeps the depth alone, of the nearest surface
+    var depthOnly = false
 
     init(cols: Int, rows: Int) {
         self.cols = cols
@@ -55,6 +62,21 @@ final class CellBuffer {
         par = [V3](repeating: .zero, count: count)
         glyph = [UInt8](repeating: 0, count: count)
         color = [V3](repeating: .zero, count: count)
+    }
+
+    /// A map of depths alone, for `depthOnly`: nothing else is kept, so it is never cleared or resolved.
+    init(depths cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+        count = cols * rows
+        depth = [Float](repeating: .greatestFiniteMagnitude, count: count)
+        mat = []
+        oid = []
+        lum = []
+        par = []
+        glyph = []
+        color = []
+        depthOnly = true
     }
 
     func clear() {
@@ -71,8 +93,10 @@ final class CellBuffer {
     @inline(__always) func plot(_ s: V3, _ g: UInt8, _ c: V3) {
         guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
         let i = Int(s.y) * cols + Int(s.x)
-        if s.z >= depth[i] { return }
-        depth[i] = s.z
+        let z = undersides ? -s.z : s.z
+        if z >= depth[i] { return }
+        depth[i] = z
+        if undersides || depthOnly { return }
         mat[i] = Mat.direct
         oid[i] = 0
         glyph[i] = g
@@ -102,19 +126,43 @@ final class CellBuffer {
         let span = max(abs(dx), abs(dy))
         if span > 4000 { return }
         let n = max(Int(span.rounded(.up)), 1)
+        let only = undersides || depthOnly, flip = undersides
         for k in 0...n {
             let t = Float(k) / Float(n)
             let x = a.x + dx * t, y = a.y + dy * t
             guard x >= 0, y >= 0, x < Float(cols), y < Float(rows) else { continue }
             let i = Int(y) * cols + Int(x)
-            let z = a.z + (b.z - a.z) * t
+            let along = a.z + (b.z - a.z) * t
+            let z = flip ? -along : along
             if z >= depth[i] { continue }
             depth[i] = z
+            if only { continue }
             mat[i] = m
             oid[i] = id
             lum[i] = lumA + (lumB - lumA) * t
             par[i] = p
         }
+    }
+
+    /// how much nearer than it is a dot is kept, as a share of its depth: about 0.012 in the middle of the reef
+    static let lift: Float = 0.0022
+
+    /// One cell of a shaded object, for a feature smaller than a cell. In the picture it is kept `lift` of its depth
+    /// nearer than it is, so that it shows on the surface it sits on, which is sampled at the middle of the cell; in a
+    /// map of the light it is where it is.
+    @inline(__always) func dot(_ s: V3, mat m: UInt8, oid id: UInt16, lum l: Float, par p: V3) {
+        guard s.x >= 0, s.y >= 0, s.x < Float(cols), s.y < Float(rows) else { return }
+        let i = Int(s.y) * cols + Int(s.x)
+        let near = undersides || depthOnly ? s.z : s.z * (1 - CellBuffer.lift)
+        let z = undersides ? -near : near
+        // a depth that is not a number never passes
+        if !(z < depth[i]) { return }
+        depth[i] = z
+        if undersides || depthOnly { return }
+        mat[i] = m
+        oid[i] = id
+        lum[i] = l
+        par[i] = p
     }
 
     /// A filled triangle, sampled at cell centres.
@@ -132,6 +180,7 @@ final class CellBuffer {
         if c0 > c1 || r0 > r1 { return }
         let inv = 1 / area
         let e: Float = -1e-4
+        let only = undersides || depthOnly, flip = undersides
         for r in r0...r1 {
             let py = Float(r) + 0.5
             for cc in c0...c1 {
@@ -140,10 +189,12 @@ final class CellBuffer {
                 let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv
                 let w2 = 1 - w0 - w1
                 if w0 < e || w1 < e || w2 < e { continue }
-                let z = w0 * a.s.z + w1 * b.s.z + w2 * c.s.z
+                let at = w0 * a.s.z + w1 * b.s.z + w2 * c.s.z
+                let z = flip ? -at : at
                 let i = r * cols + cc
                 if z >= depth[i] { continue }
                 depth[i] = z
+                if only { continue }
                 mat[i] = m
                 oid[i] = id
                 lum[i] = w0 * a.lum + w1 * b.lum + w2 * c.lum
@@ -185,6 +236,9 @@ final class CellBuffer {
         return (true, gx, gy)
     }
 }
+
+/// A filling from light to heavy for a hard surface: a shell, the clam's valves, a blade of grass drawn like them.
+let shellRamp: [UInt8] = Array(":=+x#%@".utf8)
 
 /// Character for a rim cell given the inward gradient.
 @inline(__always) func rimGlyph(_ gx: Float, _ gy: Float, round: Bool) -> UInt8 {

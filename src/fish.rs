@@ -1,90 +1,116 @@
 //! Port of parity/swift/Fish.swift.
 
-use crate::cellbuffer::{mat, CellBuffer, Vtx};
-use crate::core::*;
-use crate::seabed::Seabed;
+use std::rc::Rc;
 
-#[derive(Clone, Debug)]
-pub struct SwimBounds {
-    /// half the width of the view at the anemone's depth
-    pub half_w: f32,
-    /// height of the top edge of the view there
-    pub top: f32,
-    /// where the camera is
-    pub eye: V3,
-    /// as low as the fish goes: its belly all but on the sand
-    pub y_lo: f32,
-    pub z_lo: f32,
-    pub z_hi: f32,
-    /// half width of the anemone
-    pub home: f32,
-    /// and half its depth
-    pub home_z: f32,
-    /// How far down the fish swims: the bottom of its range as a share of
-    /// the way up from the lowest it can go to the top of the range. 0 lets
-    /// it go all the way down, 1 keeps it at the top.
-    pub lowest: f32,
-    /// The crab, when there is one: the fish rides up over it.
-    pub crab: Option<V3>,
-    /// any other crabs: it rides up over them too
-    pub more_crabs: Vec<V3>,
-    pub crab_claws_up: bool,
-    /// in a tank: how far to either side the glass is
-    pub wall: Option<f32>,
-    /// the size of the fish next to the one of the reef: everything it
-    /// keeps clear of by a body's length scales with it
-    pub scale: f32,
-    /// in a tank: quiet places to hang in
-    pub nooks: Vec<V3>,
-    /// open water with no floor in sight: how far below the eye the picture ends, at the depth of the scene's middle
-    pub deep: Option<f32>,
+use crate::cellbuffer::{rim_glyph, stroke_glyph, Vtx};
+use crate::core::*;
+use crate::creature::{closest, Birth, Body, Creature, Knob, KnobKind, Realm, Species, Storage, World};
+use crate::habitat::SceneKind;
+use crate::pen::{Patch, Pen};
+use crate::room::{Landmark, LandmarkKind, Room};
+
+pub static SPECIES: Species = Species {
+    key: "fish",
+    title: "Fish",
+    about: "The clownfish.",
+    realm: Realm::Water,
+    home: &[SceneKind::Reef],
+    size: 1.2,
+    sizes: &[],
+    most: 9,
+    parts: 3,
+    heft: 1.0,
+    knobs: &[Knob {
+        key: "lowest",
+        storage: Storage::Key("lowest"),
+        about: "How far down the fish swims, as a share of its highest level. 0.00 lets it go all the way down, 1.00 keeps it at the top.",
+        kind: KnobKind::Level(0.0, 1.0, 0.0),
+    }],
+    crowds: &[],
+};
+
+const RAYS: usize = 1;
+const DOT_EYE: usize = 2;
+
+/// Where a fish swims, from the room and its own size.
+struct Water<'a> {
+    room: &'a Room,
+    k: f32,
+    lowest: f32,
+    shelter: Option<Landmark>,
+    bodies: &'a [Body],
+    crab: Option<&'a Body>,
+    y_lo: f32,
+    wall: Option<f32>,
+    eye: V3,
+    top: f32,
+    half_w: f32,
+    z_lo: f32,
+    z_hi: f32,
+    home: f32,
 }
 
-impl SwimBounds {
-    /// As high as the fish can be at this depth and still be in view whole.
-    pub fn ceiling(&self, z: f32) -> f32 {
-        if self.wall.is_some() {
-            return self.top - 0.72 * self.scale;
+impl<'a> Water<'a> {
+    fn new(room: &'a Room, size: f32, lowest: f32, shelter: Option<Landmark>, bodies: &'a [Body]) -> Self {
+        let half_w = room.half_width(0.0);
+        Self {
+            room,
+            k: size / 1.2,
+            lowest,
+            shelter,
+            bodies,
+            crab: None,
+            y_lo: 0.25 * size,
+            wall: room.enclosed().then_some(half_w),
+            eye: room.eye(),
+            top: room.ceiling(0.0),
+            half_w,
+            z_lo: room.depth().0 + if room.enclosed() { 0.35 } else { 1.6 },
+            z_hi: room.depth().1 - 0.3,
+            home: shelter.map_or(1.0, |l| l.across.0),
         }
-        let k = mx(self.eye.z - z, 1.0) / self.eye.z;
-        mx(self.eye.y + (self.top - self.eye.y) * k - 0.66, self.y_lo + 0.45)
     }
 
-    /// Pull a point back to where the whole fish is still in view: the
-    /// nearer it comes, the less room there is.
-    pub fn fit(&self, sea: &Seabed, p: V3, side: f32) -> V3 {
-        if let Some(w) = self.wall {
-            let xr = w - side * self.scale;
-            let y = mn(mx(p.y, self.bed(sea, p.x, p.z)), self.ceiling(p.z));
-            return v3(mn(mx(p.x, -xr), xr), y, mn(mx(p.z, self.z_lo), self.z_hi));
+    fn ceiling(&self, z: f32) -> f32 {
+        if self.room.enclosed() {
+            self.room.ceiling(z) - 0.72 * self.k
+        } else {
+            mx(self.room.ceiling(z) - 0.66, self.y_lo + 0.45)
         }
-        let k = mx(self.eye.z - p.z, 1.0) / self.eye.z;
-        let xr = mx(self.half_w * k - side, 0.3);
-        v3(mn(mx(p.x, -xr), xr), mn(mx(p.y, self.y_lo), self.ceiling(p.z)), p.z)
     }
 
-    /// As low as the fish goes at a place. Over the anemone that is higher:
-    /// the arms get out of its way, the crown they grow from cannot.
-    pub fn bed(&self, sea: &Seabed, x: f32, z: f32) -> f32 {
-        let mut y = self.y_lo + sea.height(x, z) + mx(0.55 - self.y_lo, 0.0) * smooth(1.3, 0.5, sea.spread(x, z));
-        if let Some(c) = self.crab {
-            let (dx, dz) = (x - c.x, z - c.z);
-            y = mx(y, c.y + 0.62 * self.scale * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
+    fn fit(&self, p: V3, side: f32) -> V3 {
+        let xr = self.room.half_width(p.z) - side * self.k;
+        if self.room.enclosed() {
+            let y = mn(mx(p.y, self.bed(p.x, p.z)), self.ceiling(p.z));
+            return v3(clampf(p.x, -xr, xr), y, clampf(p.z, self.z_lo, self.z_hi));
         }
-        for c in &self.more_crabs {
-            let (dx, dz) = (x - c.x, z - c.z);
-            y = mx(y, c.y + 0.62 * self.scale * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
+        let xr = mx(xr, 0.3);
+        let y = mn(mx(p.y, self.room.floor(p.x, p.z) + self.y_lo), self.ceiling(p.z));
+        v3(clampf(p.x, -xr, xr), y, p.z)
+    }
+
+    /// Clear the crown of the anemone, the clam, and any walkers.
+    fn bed(&self, x: f32, z: f32) -> f32 {
+        let spread = self.shelter.map_or(f32::MAX, |l| l.spread(x, z));
+        let mut y = self.y_lo
+            + mx(self.room.floor(x, z), self.room.over(x, z))
+            + mx(0.55 - self.y_lo, 0.0) * smooth(1.3, 0.5, spread);
+        for c in self.bodies.iter().filter(|c| c.on_floor) {
+            let (dx, dz) = (x - c.pos.x, z - c.pos.z);
+            y = mx(y, c.pos.y + 0.62 * self.k * smooth(0.8, 0.3, (dx * dx + dz * dz).sqrt()));
         }
         y
     }
 
-    /// Bring a point at the top of the range down to a height to swim at,
-    /// anywhere from the bottom of the range up, for a random `u` in 0..1.
-    /// The two ends come up more often than the middle: the fish spends
-    /// most of its time on the way from one height to another as it is.
-    pub fn level(&self, sea: &Seabed, p: V3, u: f32) -> V3 {
+    fn floor(&self, x: f32, z: f32) -> f32 {
+        lerp(self.bed(x, z), self.ceiling(z), self.lowest)
+    }
+
+    /// The two ends of the range come up more often than the middle.
+    fn level(&self, p: V3, u: f32) -> V3 {
         let share = lerp(self.lowest, 1.0, 0.5 - 0.5 * (PI * u).cos());
-        v3(p.x, lerp(self.bed(sea, p.x, p.z), p.y, share), p.z)
+        v3(p.x, lerp(self.bed(p.x, p.z), p.y, share), p.z)
     }
 }
 
@@ -96,8 +122,6 @@ pub const DARK: V3 = rgb(104.0, 80.0, 148.0);
 pub const RIM_TINT: V3 = rgb(208.0, 224.0, 255.0);
 pub const EYE_TINT: V3 = rgb(255.0, 236.0, 170.0);
 pub const RAMP: &[u8] = b"-=+#@&%8BQ$";
-/// body length in world units, on the reef
-pub const L: f32 = 1.2;
 
 // half height of the body along its length (0 = nose, 1 = root of the tail)
 const PROF_S: [f32; 12] = [0.0, 0.02, 0.06, 0.12, 0.20, 0.30, 0.42, 0.55, 0.68, 0.80, 0.90, 1.0];
@@ -193,8 +217,12 @@ enum Leg {
 pub struct Fish {
     /// body length in world units
     pub size: f32,
-    /// tells this fish from another one in front of it
-    pub oid: u16,
+    lowest: f32,
+    dice: Rng,
+    id: usize,
+    room: Rc<Room>,
+    shelter: Option<Landmark>,
+    visiting: Option<usize>,
     pub pos: V3,
     pub vel: V3,
     pub yaw: f32,
@@ -222,22 +250,34 @@ pub struct Fish {
     leg_time: f32,
 }
 
-impl Default for Fish {
-    fn default() -> Fish {
-        Fish::new()
-    }
-}
-
 impl Fish {
-    pub fn new() -> Fish {
-        Fish::sized(L, 1)
-    }
-
-    pub fn sized(size: f32, oid: u16) -> Fish {
-        Fish {
+    pub fn new(birth: Birth<'_>) -> Fish {
+        let room = &birth.world.room;
+        let shelter = room.landmarks_of(LandmarkKind::Shelter).next().copied();
+        let size = birth.size;
+        let i = birth.index;
+        let k = size / 1.2;
+        let start = room
+            .landmarks_of(LandmarkKind::Start(Realm::Water))
+            .next()
+            .map_or_else(|| room.fit(room.eye(), 0.0), |l| l.at);
+        let water = Water::new(room, size, 0.0, shelter, &[]);
+        let pos = if i == 0 {
+            start
+        } else {
+            let side = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let offset = v3(side * 0.7 * k * i.div_ceil(2) as f32, 0.25 * k * i as f32, -0.3 * k * i as f32);
+            water.fit(start + offset, 0.9)
+        };
+        let mut fish = Fish {
             size,
-            oid,
-            pos: v3(0.9, 1.35, 0.35),
+            lowest: 0.0,
+            dice: birth.dice,
+            id: birth.id,
+            room: Rc::clone(room),
+            shelter,
+            visiting: None,
+            pos,
             vel: V3::ZERO,
             yaw: PI,
             pitch: 0.0,
@@ -261,7 +301,11 @@ impl Fish {
             rest_left: 0.0,
             leg_effort: 0.6,
             leg_time: 0.0,
+        };
+        if birth.scattered {
+            fish.scatter(&water);
         }
+        fish
     }
 
     /// Name of what the fish is doing, for debugging output.
@@ -277,77 +321,75 @@ impl Fish {
         }
     }
 
-    /// Put anywhere it might swim, at a height `level` picks, heading one
-    /// way or the other, part way into whatever it does next. After
-    /// upstream 1.3.0's `scatter`.
-    pub fn scatter(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
-        // as upstream 1.3.0, but across the width that's in view at that
-        // depth: a pick over the whole width and pulled in by `fit` would
-        // start one fish in three on the edge of the view
+    /// Pick the horizontal coordinate before the depth, then fit the point into view.
+    fn scatter(&mut self, b: &Water) {
         let somewhere = |rng: &mut Rng| {
-            let z = rng.range(b.z_lo, b.z_hi);
-            let edge = b.fit(sea, v3(b.wall.unwrap_or(b.half_w), 0.0, z), 0.9).x;
-            let x = rng.range(-edge, edge);
-            b.level(sea, v3(x, b.ceiling(z), z), rng.uni())
+            let w = b.wall.unwrap_or(b.half_w);
+            let p = b.fit(v3(rng.range(-w, w), 0.0, rng.range(b.z_lo, b.z_hi)), 0.9);
+            b.level(v3(p.x, b.ceiling(p.z), p.z), rng.uni())
         };
-        self.pos = somewhere(rng);
-        self.target = somewhere(rng);
+        self.pos = somewhere(&mut self.dice);
+        self.target = somewhere(&mut self.dice);
         let ahead = if self.target.x > self.pos.x { 0.0 } else { PI };
-        self.yaw = wrap_angle(ahead + rng.range(-0.5, 0.5));
+        self.yaw = wrap_angle(ahead + self.dice.range(-0.5, 0.5));
         self.f = v3(self.yaw.cos(), 0.0, self.yaw.sin());
         self.s = cross(self.f, self.u);
-        self.phase = rng.range(0.0, TAU);
+        self.phase = self.dice.range(0.0, TAU);
         // the look through the glass is not always the first thing it does
-        self.leg_count = rng.int(2) as i32;
-        self.since_approach = rng.int(5) as i32;
-        self.since_crab = rng.int(8);
+        self.leg_count = self.dice.int(2) as i32;
+        self.since_approach = self.dice.int(5) as i32;
+        self.since_crab = self.dice.int(8);
     }
 
     /// In a tank: to and fro through all of it, a rest by the grass, a look
     /// at the crab, a look through the glass.
-    fn pick_in_tank(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed, wall: f32) {
+    fn pick_in_tank(&mut self, b: &Water, wall: f32) {
         let mid = (b.y_lo + b.top) / 2.0;
         if self.leg == Leg::Gazing || self.leg == Leg::Peering {
             let side: f32 = if self.pos.x > 0.0 { -1.0 } else { 1.0 };
-            let x = side * rng.range(0.2, 0.7) * wall;
-            let y = rng.range(mid - 0.2, mid + 0.3);
-            self.target = b.fit(sea, v3(x, y, b.z_lo + 0.3), 0.9);
+            let x = side * self.dice.range(0.2, 0.7) * wall;
+            let y = self.dice.range(mid - 0.2, mid + 0.3);
+            self.target = b.fit(v3(x, y, b.z_lo + 0.3), 0.9);
+            self.target.y = mx(self.target.y, b.floor(self.target.x, self.target.z));
             self.leg = Leg::Cruise;
-            self.leg_effort = rng.range(0.45, 0.6);
+            self.leg_effort = self.dice.range(0.45, 0.6);
             return;
         }
         self.since_crab += 1;
         if let Some(c) = b.crab.filter(|_| self.since_crab > 7) {
-            self.since_crab = -rng.int(6);
-            self.crab_side = if self.pos.x > c.x { 1.0 } else { -1.0 };
-            self.target = self.beside(c);
+            self.since_crab = -self.dice.int(6);
+            self.crab_side = if self.pos.x > c.pos.x { 1.0 } else { -1.0 };
+            self.target = self.beside(c.pos);
+            self.visiting = Some(c.id);
             self.leg = Leg::Visit;
-            self.leg_effort = rng.range(0.4, 0.55);
+            self.leg_effort = self.dice.range(0.4, 0.55);
             return;
         }
-        if self.leg_count == 1 || (self.since_approach > 5 && rng.uni() < 0.25) {
+        if self.leg_count == 1 || (self.since_approach > 5 && self.dice.uni() < 0.25) {
             self.since_approach = 0;
-            let x = rng.range(-0.25, 0.25) * wall;
-            let y = b.eye.y + rng.range(-0.25, -0.05);
+            let x = self.dice.range(-0.25, 0.25) * wall;
+            let y = b.eye.y + self.dice.range(-0.25, -0.05);
             self.target = v3(x, y, b.z_hi);
             self.leg = Leg::Approach;
-            self.leg_effort = rng.range(0.4, 0.55);
+            self.leg_effort = self.dice.range(0.4, 0.55);
             return;
         }
-        if !b.nooks.is_empty() && rng.uni() < 0.2 {
-            let nook = b.nooks[rng.int(b.nooks.len() as i64) as usize];
-            let x = rng.range(-0.1, 0.1);
-            let y = rng.range(-0.1, 0.1);
-            self.target = b.fit(sea, nook + v3(x, y, 0.0), 0.9);
+        let nooks: Vec<_> = b.room.landmarks_of(LandmarkKind::Nook).map(|l| l.at).collect();
+        if !nooks.is_empty() && self.dice.uni() < 0.2 {
+            let nook = nooks[self.dice.int(nooks.len() as i64) as usize];
+            let x = self.dice.range(-0.1, 0.1);
+            let y = self.dice.range(-0.1, 0.1);
+            self.target = b.fit(nook + v3(x, y, 0.0), 0.9);
+            self.target.y = mx(self.target.y, b.floor(self.target.x, self.target.z));
             self.leg = Leg::ToRest;
-            self.leg_effort = rng.range(0.35, 0.5);
+            self.leg_effort = self.dice.range(0.35, 0.5);
             return;
         }
         for _ in 0..10 {
-            let x = rng.range(-wall, wall);
-            let z = rng.range(b.z_lo, b.z_hi);
-            let t = b.fit(sea, v3(x, 0.0, z), 0.9);
-            self.target = b.level(sea, v3(t.x, b.ceiling(t.z), t.z), rng.uni());
+            let x = self.dice.range(-wall, wall);
+            let z = self.dice.range(b.z_lo, b.z_hi);
+            let t = b.fit(v3(x, 0.0, z), 0.9);
+            self.target = b.level(v3(t.x, b.ceiling(t.z), t.z), self.dice.uni());
             // mostly from one end of the tank towards the other, so it shows its side
             let d = self.target - self.pos;
             if d.x.abs() > 0.45 * wall && d.x.abs() > 1.5 * d.z.abs() {
@@ -355,91 +397,92 @@ impl Fish {
             }
         }
         self.leg = Leg::Cruise;
-        self.leg_effort = rng.range(0.4, 0.75);
+        self.leg_effort = self.dice.range(0.4, 0.75);
     }
 
-    fn pick_target(&mut self, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
+    fn pick_target(&mut self, b: &Water) {
         self.leg_count += 1;
         self.since_approach += 1;
         self.leg_time = 0.0;
-        self.rest_left = rng.range(3.5, 9.0);
+        self.rest_left = self.dice.range(3.5, 9.0);
         if let Some(wall) = b.wall {
-            self.pick_in_tank(rng, b, sea, wall);
+            self.pick_in_tank(b, wall);
             return;
         }
 
         if self.leg == Leg::Gazing || self.leg == Leg::Peering {
             // done looking: turn round and go back in among the arms
             let side: f32 = if self.pos.x > 0.0 { -1.0 } else { 1.0 };
-            let x = side * rng.range(0.1, 0.6) * b.home;
-            let y = rng.range(1.1, 1.5);
-            let z = rng.range(0.2, 0.8);
+            let x = side * self.dice.range(0.1, 0.6) * b.home;
+            let y = self.dice.range(1.1, 1.5);
+            let z = self.dice.range(0.2, 0.8);
             self.target = v3(x, y, z);
             self.leg = Leg::Cruise;
-            self.leg_effort = rng.range(0.45, 0.6);
+            self.leg_effort = self.dice.range(0.45, 0.6);
             return;
         }
 
         // and now and then it goes to see what the crab is up to
         self.since_crab += 1;
         if let Some(c) = b.crab.filter(|_| self.since_crab > 9) {
-            self.since_crab = -rng.int(8);
-            self.crab_side = if self.pos.x > c.x { 1.0 } else { -1.0 };
-            self.target = self.beside(c);
+            self.since_crab = -self.dice.int(8);
+            self.crab_side = if self.pos.x > c.pos.x { 1.0 } else { -1.0 };
+            self.target = self.beside(c.pos);
+            self.visiting = Some(c.id);
             self.leg = Leg::Visit;
-            self.leg_effort = rng.range(0.4, 0.55);
+            self.leg_effort = self.dice.range(0.4, 0.55);
             return;
         }
 
         // Now and then swim straight up to the glass and have a look at
         // whoever is out there.
-        if self.leg_count == 1 || (self.since_approach > 4 && rng.uni() < 0.25) {
+        if self.leg_count == 1 || (self.since_approach > 4 && self.dice.uni() < 0.25) {
             self.since_approach = 0;
-            let x = rng.range(-0.22, 0.22);
+            let x = self.dice.range(-0.22, 0.22);
             // as close as it can come and still turn round inside the view
-            let z = mn(rng.range(2.0, 2.35), b.eye.z * (1.0 - 0.86 / b.half_w));
+            let z = mn(self.dice.range(2.0, 2.35), b.eye.z * (1.0 - 0.86 / b.half_w));
             // a third of the way up from eye level, so the whole face fits
             let k = (b.eye.z - z) / b.eye.z;
-            let y = b.eye.y + (b.top - b.eye.y) * k * rng.range(0.3, 0.4);
-            self.target = b.fit(sea, v3(x, 0.0, z), 0.5);
+            let y = b.eye.y + (b.top - b.eye.y) * k * self.dice.range(0.3, 0.4);
+            self.target = b.fit(v3(x, 0.0, z), 0.5);
             self.target.y = y;
             self.leg = Leg::Approach;
-            self.leg_effort = rng.range(0.4, 0.55);
+            self.leg_effort = self.dice.range(0.4, 0.55);
             return;
         }
 
         let mut best = self.target;
         let mut rest = false;
         for _ in 0..14 {
-            let r = rng.uni();
+            let r = self.dice.uni();
             let mut t: V3;
             let mut is_rest = false;
             if r < 0.2 {
                 // a quiet place among the arms
-                let x = rng.range(-0.6, 0.6) * b.home;
-                let y = rng.range(1.05, 1.35);
-                let z = rng.range(0.35, 0.85);
+                let x = self.dice.range(-0.6, 0.6) * b.home;
+                let y = self.dice.range(1.05, 1.35);
+                let z = self.dice.range(0.35, 0.85);
                 t = v3(x, y, z);
                 is_rest = true;
             } else if r < 0.68 {
                 // around and above the anemone
-                let x = rng.range(-1.2, 1.2) * b.home;
-                let y = rng.range(1.1, 1.9);
-                let z = rng.range(0.0, 1.05);
+                let x = self.dice.range(-1.2, 1.2) * b.home;
+                let y = self.dice.range(1.1, 1.9);
+                let z = self.dice.range(0.0, 1.05);
                 t = v3(x, y, z);
             } else {
                 // out into open water
-                let x = rng.range(-b.half_w, b.half_w);
-                let y = rng.range(1.1, b.top);
-                let z = rng.range(b.z_lo, b.z_hi);
+                let x = self.dice.range(-b.half_w, b.half_w);
+                let y = self.dice.range(1.1, b.top);
+                let z = self.dice.range(b.z_lo, b.z_hi);
                 t = v3(x, y, z);
             }
-            t = b.fit(sea, t, 0.9);
+            t = b.fit(t, 0.9);
             // All three kinds of place start about as high as a wide
             // screen has room for, so `fit` used to bring nearly every one
             // down to that one height, and there the fish stayed. What comes
             // out of `fit` is the top of the range now.
-            t = b.level(sea, t, rng.uni());
+            t = b.level(t, self.dice.uni());
             best = t;
             rest = is_rest;
             let d = t - self.pos;
@@ -450,7 +493,7 @@ impl Fish {
         }
         self.target = best;
         self.leg = if rest { Leg::ToRest } else { Leg::Cruise };
-        self.leg_effort = if rest { rng.range(0.35, 0.5) } else { rng.range(0.42, 0.85) };
+        self.leg_effort = if rest { self.dice.range(0.35, 0.5) } else { self.dice.range(0.42, 0.85) };
     }
 
     /// Where to hang to look at the crab: off to one side, nose just over it.
@@ -459,12 +502,12 @@ impl Fish {
         v3(c.x + self.crab_side * 0.8 * k, c.y + 0.62 * k, c.z + 0.2 * k)
     }
 
-    pub fn update(&mut self, dt: f32, t: f32, rng: &mut Rng, b: &SwimBounds, sea: &Seabed) {
+    fn update(&mut self, dt: f32, t: f32, b: &Water) {
         self.leg_time += dt;
         if self.leg == Leg::Visit || self.leg == Leg::Peering {
             match b.crab {
-                Some(c) => self.target = self.beside(c),
-                None => self.pick_target(rng, b, sea),
+                Some(c) => self.target = self.beside(c.pos),
+                None => self.pick_target(b),
             }
         }
         let k = self.size / 1.2;
@@ -475,42 +518,42 @@ impl Fish {
             Leg::Resting | Leg::Gazing => {
                 self.rest_left -= dt;
                 if self.rest_left <= 0.0 {
-                    self.pick_target(rng, b, sea);
+                    self.pick_target(b);
                 }
             }
             Leg::ToRest => {
                 if dist < 0.26 {
                     self.leg = Leg::Resting;
-                } else if self.leg_time > 24.0 {
-                    self.pick_target(rng, b, sea);
+                } else if self.leg_time > 24.0 || self.taken(b.bodies) {
+                    self.pick_target(b);
                 }
             }
             Leg::Approach => {
                 if dist < 0.3 || self.leg_time > 20.0 {
                     self.leg = Leg::Gazing;
-                    self.rest_left = rng.range(3.5, 6.0);
+                    self.rest_left = self.dice.range(3.5, 6.0);
                 }
             }
             Leg::Visit => {
                 if dist < 0.3 || self.leg_time > 20.0 {
                     self.leg = Leg::Peering;
-                    self.rest_left = rng.range(4.0, 7.0);
+                    self.rest_left = self.dice.range(4.0, 7.0);
                 }
             }
             Leg::Peering => {
                 self.rest_left -= dt;
-                if b.crab_claws_up {
+                if b.crab.is_some_and(|c| c.alarm > 0.5) {
                     // claws up: it bolts for the anemone
-                    self.pick_target(rng, b, sea);
+                    self.pick_target(b);
                     self.leg_effort = 0.85;
                     self.effort = 0.9;
                 } else if self.rest_left <= 0.0 {
-                    self.pick_target(rng, b, sea);
+                    self.pick_target(b);
                 }
             }
             Leg::Cruise => {
-                if dist < 0.34 || self.leg_time > 22.0 {
-                    self.pick_target(rng, b, sea);
+                if dist < 0.34 || self.leg_time > 22.0 || self.taken(b.bodies) {
+                    self.pick_target(b);
                 }
             }
         }
@@ -539,10 +582,16 @@ impl Fish {
             want_pitch = -0.05 + 0.05 * (t * 0.47).sin();
             want_effort = 0.05;
         } else if let Some(c) = b.crab.filter(|_| self.leg == Leg::Peering) {
-            let e = c - self.pos;
+            let e = c.pos - self.pos;
             want_yaw = e.z.atan2(e.x) + 0.08 * (t * 0.9).sin();
             want_pitch = clampf(e.y.atan2(mx((e.x * e.x + e.z * e.z).sqrt(), 1e-3)), -0.35, 0.0) * 0.7;
             want_effort = 0.05;
+        }
+
+        if !resting {
+            let (turn, lift) = self.give_way(b.bodies);
+            want_yaw += turn;
+            want_pitch = clampf(want_pitch + lift, -0.42, 0.42);
         }
 
         let dyaw = wrap_angle(want_yaw - self.yaw);
@@ -586,6 +635,14 @@ impl Fish {
             self.pos.x = clampf(self.pos.x, -room, room);
             self.pos.z = clampf(self.pos.z, b.z_lo - 0.2, b.z_hi + 0.15);
             self.pos.y = mn(self.pos.y, b.top - 0.5 * self.size);
+            // Both ends are measured before either correction moves the fish.
+            let spine = self.f * self.reach();
+            for end in [self.pos + spine, self.pos - spine] {
+                let held = b.room.contain(end, self.radius(), false);
+                self.pos.x += held.x - end.x;
+                self.pos.z += held.z - end.z;
+                self.pos.y += mn(held.y - end.y, 0.0);
+            }
         }
         if resting {
             self.pos += (self.target - self.pos) * mn(1.0, dt * 0.2);
@@ -595,10 +652,47 @@ impl Fish {
         // the head and the tail have to clear it as well as the middle
         let reach = self.f * (0.45 * self.size);
         let (head, tail) = (self.pos + reach, self.pos - reach);
-        let bed = mx(mx(b.bed(sea, self.pos.x, self.pos.z), b.bed(sea, head.x, head.z)), b.bed(sea, tail.x, tail.z));
+        let bed = mx(mx(b.bed(self.pos.x, self.pos.z), b.bed(head.x, head.z)), b.bed(tail.x, tail.z));
         if self.pos.y < bed {
             self.pos.y += (bed - self.pos.y) * mn(1.0, dt * 3.0);
         }
+    }
+
+    fn lighter(&self, o: &Body) -> bool {
+        !o.on_floor && o.id != self.id && o.heft < SPECIES.heft
+    }
+
+    fn taken(&self, bodies: &[Body]) -> bool {
+        length(self.target - self.pos) < self.size
+            && bodies.iter().any(|o| self.lighter(o) && o.gap_to(self.target, self.radius()) < 0.0)
+    }
+
+    /// Turn round a lighter swimmer in the way, or rise over one below.
+    fn give_way(&self, bodies: &[Body]) -> (f32, f32) {
+        let near = 1.2 * self.size;
+        let spine = self.f * self.reach();
+        let right = v3(-self.yaw.sin(), 0.0, self.yaw.cos());
+        let (mut turn, mut lift) = (0.0, 0.0);
+        for o in bodies.iter().filter(|o| self.lighter(o)) {
+            let r = o.pos - self.pos;
+            let d = length(r);
+            let ahead = dot(r, self.f) / mx(d, 1e-4);
+            if ahead <= -0.3 || d >= near + self.reach() + self.radius() + o.reach + o.radius {
+                continue;
+            }
+            let (front, back) = o.spine();
+            let (a, c) = closest(self.pos + spine, self.pos - spine, front, back);
+            let gap = length(c - a) - self.radius() - o.radius;
+            if gap >= near {
+                continue;
+            }
+            let w = (1.0 - mx(gap, 0.0) / near) * ahead;
+            turn += (if dot(r, right) >= 0.0 { -1.0 } else { 1.0 }) * 3.0 * w;
+            if r.y < 0.0 {
+                lift += 0.3 * w;
+            }
+        }
+        (clampf(turn, -1.2, 1.2), clampf(lift, -0.3, 0.3))
     }
 
     /// Sideways displacement of the spine: the swimming wave plus the curl
@@ -616,8 +710,80 @@ impl Fish {
         self.pos + (self.f * lx + self.u * ly + self.s * lz) * self.size
     }
 
+    // drawing
+
+    fn ray3(pen: &mut Pen, a: V3, m: V3, b: V3, bright: f32) {
+        let cam = pen.cam;
+        let n = 7;
+        let mut prev = cam.project(a);
+        for k in 1..=n {
+            let q = k as f32 / n as f32;
+            let ab = lerp3(a, m, q);
+            let mb = lerp3(m, b, q);
+            let cur = cam.project(lerp3(ab, mb, q));
+            let l = bright * (0.45 + 0.55 * cam.fog(cur.z));
+            pen.thread(prev, cur, l, l, v3(cur.x - prev.x, cur.y - prev.y, q - 0.5 / n as f32), RAYS);
+            prev = cur;
+        }
+    }
+
+    fn ray(pen: &mut Pen, a: V3, b: V3, bright: f32) {
+        Fish::ray3(pen, a, (a + b) * 0.5, b, bright);
+    }
+}
+
+impl Creature for Fish {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn pos(&self) -> V3 {
+        self.pos
+    }
+    fn set_pos(&mut self, p: V3) {
+        self.pos = p;
+    }
+    fn vel(&self) -> V3 {
+        self.vel
+    }
+    fn facing(&self) -> V3 {
+        self.f
+    }
+    fn size(&self) -> f32 {
+        self.size
+    }
+    fn set_size(&mut self, size: f32) {
+        self.size = size;
+    }
+    fn radius(&self) -> f32 {
+        0.27 * self.size
+    }
+    fn reach(&self) -> f32 {
+        0.45 * self.size
+    }
+    fn mood(&self) -> &'static str {
+        self.leg_name()
+    }
+
+    fn set(&mut self, knob: &str, value: f32) {
+        if knob == "lowest" {
+            self.lowest = value;
+        }
+    }
+
+    fn step(&mut self, dt: f32, world: &World) {
+        let room = Rc::clone(&self.room);
+        let mut water = Water::new(&room, self.size, self.lowest, self.shelter, &world.bodies);
+        if !matches!(self.leg, Leg::Visit | Leg::Peering) {
+            self.visiting = None;
+        }
+        let seen = self.visiting.and_then(|id| world.bodies.iter().find(|b| b.on_floor && b.id == id));
+        self.visiting = seen.map(|b| b.id);
+        water.crab = seen.or_else(|| world.nearest(self.pos, self.id, |b| b.on_floor));
+        self.update(dt, world.time, &water);
+    }
+
     /// Is a world point inside the body? Returns where to push it to if so.
-    pub fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
+    fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
         let d = p - self.pos;
         let lx = dot(d, self.f);
         let ly = dot(d, self.u);
@@ -633,27 +799,33 @@ impl Fish {
         Some(self.pos + self.f * (lx * k) + self.u * (ly * k) + self.s * (lz * k))
     }
 
-    // drawing
-
-    fn ray3(buf: &mut CellBuffer, cam: &Camera, a: V3, m: V3, b: V3, bright: f32) {
-        let n = 7;
-        let mut prev = cam.project(a);
-        for k in 1..=n {
-            let q = k as f32 / n as f32;
-            let ab = lerp3(a, m, q);
-            let mb = lerp3(m, b, q);
-            let cur = cam.project(lerp3(ab, mb, q));
-            let col = fin_color(q - 0.5 / n as f32) * (bright * (0.45 + 0.55 * fog(cur.z)));
-            buf.stroke(prev, cur, col, 0);
-            prev = cur;
+    fn cell(&self, patch: &Patch) -> (u8, V3) {
+        let l = patch.lum();
+        let p = patch.par();
+        match patch.part() {
+            RAYS => return (stroke_glyph(p.x, p.y), fin_color(p.z) * l),
+            DOT_EYE => return (b'@', EYE_TINT),
+            _ => {}
         }
+        let (base, mark) = skin(p);
+        match mark {
+            3 => return (b'|', base * (0.45 + 0.5 * l)),
+            4 => return (b'_', base * (0.5 + 0.5 * l)),
+            2 => return (b'@', base),
+            1 => return (b'0', base * mn(1.0, 0.6 + 0.6 * l)),
+            _ => {}
+        }
+        let e = patch.rim();
+        if e.edge && l < 0.5 {
+            return (rim_glyph(e.gx, e.gy, true), base * (0.3 + 0.6 * l));
+        }
+        let k = ((l.powf(0.85) * RAMP.len() as f32) as usize).min(RAMP.len() - 1);
+        (RAMP[k], base * (0.36 + 0.7 * l))
     }
 
-    fn ray(buf: &mut CellBuffer, cam: &Camera, a: V3, b: V3, bright: f32) {
-        Fish::ray3(buf, cam, a, (a + b) * 0.5, b, bright);
-    }
-
-    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, time: f32) {
+    fn draw(&self, pen: &mut Pen, world: &World) {
+        let cam = pen.cam;
+        let time = world.time;
         // body
         const NS: usize = 34;
         const NT: usize = 22;
@@ -710,7 +882,7 @@ impl Fish {
                 // light rippling down from the surface
                 l *= 0.82 + 0.36 * vnoise(pp[k].x * 3.1 + time * 0.9, pp[k].y * 2.2 + pp[k].z * 3.1 - time * 0.6);
                 let sp = cam.project(pp[k]);
-                vv[k] = Vtx { s: sp, lum: mn(l, 1.0) * (0.45 + 0.55 * fog(sp.z)), p: lp[k] };
+                vv[k] = Vtx { s: sp, lum: mn(l, 1.0) * (0.45 + 0.55 * cam.fog(sp.z)), p: lp[k] };
             }
         }
         for i in 0..(NS - 1) {
@@ -720,8 +892,8 @@ impl Fish {
                 let b = vv[(i + 1) * NT + j];
                 let c = vv[i * NT + jb];
                 let d = vv[(i + 1) * NT + jb];
-                buf.tri(&a, &b, &c, mat::BODY, self.oid);
-                buf.tri(&c, &b, &d, mat::BODY, self.oid);
+                pen.surface(&a, &b, &c, 0);
+                pen.surface(&c, &b, &d, 0);
             }
         }
 
@@ -732,14 +904,13 @@ impl Fish {
             let hh = half_height(s);
             let y = EYE_AT.y;
             let z = w * (1.0 - (y * y) / (hh * hh)).sqrt() * side;
-            let mut sp = cam.project(self.world(EYE_AT.x, y, z + self.lateral(s)) + self.s * (side * 0.004));
+            let sp = cam.project(self.world(EYE_AT.x, y, z + self.lateral(s)) + self.s * (side * 0.004));
             // only when the fish is so small that the eye could fall between cells
             let cols = EYE_R * self.size * cam.focal * cam.aspect / sp.z;
             if cols > 1.2 {
                 continue;
             }
-            sp.z -= 0.012;
-            buf.plot(sp, b'@', EYE_TINT);
+            pen.dot(sp, 1.0, V3::ZERO, DOT_EYE);
         }
 
         let lit: f32 = 0.95;
@@ -759,7 +930,7 @@ impl Fish {
             let u = i as f32 / (nd - 1) as f32;
             let s = 0.24 + 0.57 * u;
             let l1: f32 = if u < 0.52 { (PI * u / 0.52).sin().powf(0.55) * 0.12 } else { 0.0 };
-            let l2: f32 = if u > 0.42 { (PI * (u - 0.42) / 0.58).sin().powf(0.6) * 0.15 } else { 0.0 };
+            let l2: f32 = if u > 0.42 { mx((PI * (u - 0.42) / 0.58).sin(), 0.0).powf(0.6) * 0.15 } else { 0.0 };
             let h = mx(mx(l1, l2), 0.03);
             let lean = 0.03 + 0.2 * u * u;
             let y0 = half_height(s) * 0.9;
@@ -767,7 +938,7 @@ impl Fish {
             let flutter = 0.012 * (self.phase * 1.3 - 9.0 * u).sin();
             let a = self.world(0.5 - s, y0, self.lateral(s));
             let b = self.world(0.5 - st, y0 + h, self.lateral(st + 0.04) + flutter);
-            Fish::ray(buf, cam, a, b, lit);
+            Fish::ray(pen, a, b, lit);
         }
 
         // anal fin
@@ -780,7 +951,7 @@ impl Fish {
             let st = s + h * 0.45;
             let a = self.world(0.5 - s, y0, self.lateral(s));
             let b = self.world(0.5 - st, y0 - h, self.lateral(st + 0.04));
-            Fish::ray(buf, cam, a, b, lit * 0.8);
+            Fish::ray(pen, a, b, lit * 0.8);
         }
 
         for side in [-1.0f32, 1.0] {
@@ -794,7 +965,7 @@ impl Fish {
                 let tip = pb + v3(-ang.sin(), -ang.cos(), side * 0.28) * len;
                 let a = self.world(pb.x, pb.y, pb.z + self.lateral(ps));
                 let b = self.world(tip.x, tip.y, tip.z + self.lateral(0.5 - tip.x));
-                Fish::ray(buf, cam, a, b, lit * 0.8);
+                Fish::ray(pen, a, b, lit * 0.8);
             }
 
             // pectoral fins beat like oars
@@ -815,7 +986,7 @@ impl Fish {
                 let lat = self.lateral(qs);
                 let p0 = self.world(hinge.x, hinge.y, hinge.z + lat);
                 let p1 = self.world(tip.x, tip.y, tip.z + lat);
-                Fish::ray(buf, cam, p0, p1, lit);
+                Fish::ray(pen, p0, p1, lit);
             }
         }
 
@@ -831,7 +1002,88 @@ impl Fish {
             let p0 = self.world(-0.48, y0, self.lateral(0.98));
             let pm = self.world(-0.48 - dx * 0.5, y0 + dy * 0.5, self.lateral(0.98 + dx * 0.5 + 0.03));
             let p1 = self.world(-0.48 - dx, y0 + dy, self.lateral(0.98 + dx + 0.08));
-            Fish::ray3(buf, cam, p0, pm, p1, lit);
+            Fish::ray3(pen, p0, pm, p1, lit);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::habitat::{Grid, Habitat, ScenerySet};
+    use crate::reef::Reef;
+
+    fn reef() -> World {
+        let grid = Grid { cols: 190, rows: 62, cell_aspect: 2.0, density: 1.0 };
+        let reef = Reef::new(grid, 7, &mut Rng::new(7), ScenerySet::EMPTY);
+        World {
+            time: 0.0,
+            day: Default::default(),
+            scene: SceneKind::Reef,
+            room: Rc::clone(reef.room()),
+            current: V3::ZERO,
+            bodies: vec![],
+            light: light_dir(),
+            stirred: Default::default(),
+        }
+    }
+
+    #[test]
+    fn lowest_sets_the_bottom_of_the_range_for_each_target() {
+        let world = reef();
+        let shelter = world.room.landmarks_of(LandmarkKind::Shelter).next().copied();
+        let mut water = Water::new(&world.room, SPECIES.size, 0.0, shelter, &[]);
+        let p = v3(2.0, 1.4, 0.5);
+        let bed = water.bed(p.x, p.z);
+        assert_eq!(water.level(p, 0.0).y, bed);
+        assert!(length(water.level(p, 1.0) - p) < 1e-5);
+        water.lowest = 0.5;
+        assert_eq!(water.level(p, 0.0).y, lerp(bed, p.y, 0.5));
+        water.lowest = 1.0;
+        for u in [0.0, 0.3, 0.999] {
+            assert!(length(water.level(p, u) - p) < 1e-5, "u = {u}");
+        }
+    }
+
+    #[test]
+    fn scattered_birth_draws_across_the_full_width_then_fits_the_fish_into_view() {
+        let world = reef();
+        let shelter = world.room.landmarks_of(LandmarkKind::Shelter).next().copied();
+        let water = Water::new(&world.room, SPECIES.size, 0.0, shelter, &[]);
+        let (mut on_side, mut on_top) = (0, 0);
+        let n = 400;
+        for k in 0..n {
+            let mut dice = Rng::new(k * 1_000_003 + 12_345);
+            let mut f = Fish::new(Birth {
+                index: 0,
+                id: 0,
+                dice: dice.clone(),
+                size: SPECIES.size,
+                world: &world,
+                kin: &[],
+                scattered: true,
+            });
+            let p = f.pos;
+            let x = dice.range(-water.half_w, water.half_w);
+            let z = dice.range(water.z_lo, water.z_hi);
+            let side = mx(world.room.half_width(z) - 0.9, 0.3);
+            assert_eq!(p.z, z);
+            assert_eq!(p.x, clampf(x, -side, side));
+            let top = water.ceiling(z);
+            assert!(p.y >= water.bed(p.x, z) - 1e-4 && p.y <= top + 1e-4, "start {k}: {p:?}");
+            if p.x.abs() == side {
+                on_side += 1;
+            }
+            if (p.y - top).abs() < 1e-4 {
+                on_top += 1;
+            }
+            // The troupe applies options after birth. Both initial draws stay where they were.
+            let target = f.target;
+            f.set("lowest", 1.0);
+            assert_eq!(f.lowest, 1.0);
+            assert_eq!((f.pos, f.target), (p, target));
+        }
+        assert!(on_side > n / 4 && on_side < 3 * n / 4, "{on_side} of {n} starts at the side");
+        assert!(on_top * 20 < n, "{on_top} of {n} starts at the ceiling");
     }
 }

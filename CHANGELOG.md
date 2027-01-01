@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Animals cast shadows on the sand and make room for each other when they meet, and adding one no longer changes how the others move. Every scene now matches the macOS version frame for frame. The status line shows just the character count and the frame rate. This follows the engine of ASCII Reef 1.7.0 to 1.9.0 for macOS by a0s.
 - Two new scenes. The kelp forest has tall giant kelp, slanted sunbeams and three moon jellyfish drifting through it. The Surface looks up from the sea floor at the waves and the sun while manta rays glide overhead. **Scene** in Settings now offers Reef, Aquarium, Forest, Surface and Random, and Random picks one of the four for each monitor. This follows ASCII Reef 1.5.0 to 1.9.0 for macOS by a0s, ported by Ahmet Görkem Yavuz.
 - A moon jellyfish lives on the reef now too. It beats its bell to swim and sinks slowly between beats, trailing its tentacles and frilled arms. **Show jellyfish**, **Jellyfish** (how many) and **Jellyfish size** in Settings set it up for each scene, and turning it off gives you the reef as it was.
 - Up to nine fish, nine crabs and nine jellyfish in a scene, picked in Settings for each one. The Surface has three manta rays by default, up to five.

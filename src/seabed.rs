@@ -1,6 +1,8 @@
 //! Port of parity/swift/Seabed.swift: the floor of a scene, as heights over
 //! a grid. Everything stands on it and it hides what is behind its crests.
 
+use std::cell::{Cell, RefCell};
+
 use crate::core::*;
 
 /// A hollow something dug, with the sand it pushed aside heaped around it.
@@ -25,19 +27,16 @@ pub struct Seabed {
     pub rz: f32,
     /// plain sand, no anemone
     pub bare: bool,
-    dents: Vec<Dent>,
+    /// What is dug into it changes while the place and the room share it.
+    dents: RefCell<Vec<Dent>>,
     /// x0, x1, z0, z1 of where the dents are
-    dug: (f32, f32, f32, f32),
+    dug: Cell<(f32, f32, f32, f32)>,
 }
 
 impl Seabed {
-    /// The reef: dunes and a rise with the low body of the anemone on top of it.
+    /// The reef: dunes and a rise with the low body of the anemone on top of
+    /// it. `bare`: no anemone.
     pub fn new(rx: f32, rz: f32, seed: u64, bare: bool) -> Seabed {
-        Seabed::new_with_level(rx, rz, seed, bare, true)
-    }
-
-    /// `bare`: no anemone; `level`: and the sand flat in the middle with no dune close to the eye.
-    pub fn new_with_level(rx: f32, rz: f32, seed: u64, bare: bool, level: bool) -> Seabed {
         let cell: f32 = 0.06;
         let (x0, z0): (f32, f32) = (-12.0, -12.0);
         let nx = (24.0 / cell) as usize + 1;
@@ -53,8 +52,8 @@ impl Seabed {
             rx,
             rz,
             bare,
-            dents: Vec::new(),
-            dug: (0.0, 0.0, 0.0, 0.0),
+            dents: RefCell::default(),
+            dug: Cell::default(),
         };
         let ox = (seed % 977) as f32 * 0.37;
         let oz = (seed % 613) as f32 * 0.41;
@@ -71,11 +70,9 @@ impl Seabed {
                     + 0.04 * (vnoise(x * 2.1 + ox, z * 1.7 + oz) - 0.5);
                 let rise = if bare { 0.0 } else { 0.14 * (-e * e / 5.0).exp() };
                 // level ground where the anemone stands
-                let calm = if bare && !level { 1.0 } else { 0.25 + 0.75 * smooth(1.05, 1.9, e) };
-                s.grid[j * nx + i] = dunes * calm
-                    + rise
-                    + if bare && level { 0.0 } else { front * smooth(0.1, 0.9, near * x) }
-                    + if bare { 0.0 } else { body(e) };
+                let calm = if bare { 1.0 } else { 0.25 + 0.75 * smooth(1.05, 1.9, e) };
+                s.grid[j * nx + i] =
+                    dunes * calm + rise + front * smooth(0.1, 0.9, near * x) + if bare { 0.0 } else { body(e) };
             }
         }
         s
@@ -97,8 +94,8 @@ impl Seabed {
             rx: 0.0,
             rz: 0.0,
             bare: true,
-            dents: Vec::new(),
-            dug: (0.0, 0.0, 0.0, 0.0),
+            dents: RefCell::default(),
+            dug: Cell::default(),
         };
         for j in 0..nz {
             for i in 0..nx {
@@ -130,17 +127,23 @@ impl Seabed {
         (ex * ex + ez * ez).sqrt()
     }
 
-    pub fn height(&self, x: f32, z: f32) -> f32 {
+    /// The height as the floor was laid, before anything dug in it.
+    #[inline(always)]
+    pub fn laid(&self, x: f32, z: f32) -> f32 {
         let fx = clampf((x - self.x0) / self.cell, 0.0, (self.nx - 1) as f32 - 0.001);
         let fz = clampf((z - self.z0) / self.cell, 0.0, (self.nz - 1) as f32 - 0.001);
         let (i, j) = (fx as usize, fz as usize);
         let (u, v) = (fx - i as f32, fz - j as f32);
         let k = j * self.nx + i;
         let g = &self.grid;
-        let mut h = lerp(lerp(g[k], g[k + 1], u), lerp(g[k + self.nx], g[k + self.nx + 1], u), v);
-        let (x0, x1, z0, z1) = self.dug;
+        lerp(lerp(g[k], g[k + 1], u), lerp(g[k + self.nx], g[k + self.nx + 1], u), v)
+    }
+
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let mut h = self.laid(x, z);
+        let (x0, x1, z0, z1) = self.dug.get();
         if x > x0 && x < x1 && z > z0 && z < z1 {
-            for d in &self.dents {
+            for d in self.dents.borrow().iter() {
                 let (dx, dz) = (x - d.x, z - d.z);
                 let q = (dx * dx + dz * dz) / (d.r * d.r);
                 if q < 5.0 {
@@ -153,49 +156,37 @@ impl Seabed {
     }
 
     /// Something pokes into the sand here.
-    pub fn press(&mut self, x: f32, z: f32, radius: f32, depth: f32) {
-        if self.stone(x, z) != 0 {
+    pub fn press(&self, x: f32, z: f32, radius: f32, depth: f32) {
+        let sound = x.is_finite() && z.is_finite() && radius > 0.0 && radius < f32::INFINITY && depth.is_finite();
+        if !sound || self.stone(x, z) != 0 {
             return;
         }
+        let mut dents = self.dents.borrow_mut();
         let half = radius * 0.5;
-        if let Some(d) = self.dents.iter_mut().find(|d| (d.x - x).abs() < half && (d.z - z).abs() < half) {
+        if let Some(d) = dents.iter_mut().find(|d| (d.x - x).abs() < half && (d.z - z).abs() < half) {
             d.depth = mn(d.depth + depth * 0.6, depth * 2.5);
         } else {
-            if self.dents.len() >= 24 {
-                self.dents.remove(0);
+            if dents.len() >= 24 {
+                dents.remove(0);
             }
-            self.dents.push(Dent { x, z, r: radius, depth });
+            dents.push(Dent { x, z, r: radius, depth });
         }
-        self.fence();
+        self.dug.set(fence(&dents));
     }
 
     /// Loose sand slumps back into what was dug.
-    pub fn relax(&mut self, dt: f32) {
-        if self.dents.is_empty() {
+    pub fn relax(&self, dt: f32) {
+        let mut dents = self.dents.borrow_mut();
+        if dents.is_empty() {
             return;
         }
-        for d in self.dents.iter_mut() {
+        for d in dents.iter_mut() {
             d.depth *= 1.0 - dt / 30.0;
         }
-        if self.dents.iter().any(|d| d.depth < 0.002) {
-            self.dents.retain(|d| d.depth >= 0.002);
-            self.fence();
+        if dents.iter().any(|d| d.depth < 0.002) {
+            dents.retain(|d| d.depth >= 0.002);
+            self.dug.set(fence(&dents));
         }
-    }
-
-    fn fence(&mut self) {
-        self.dug = (0.0, 0.0, 0.0, 0.0);
-        let Some(first) = self.dents.first() else { return };
-        let mut dug = (first.x, first.x, first.z, first.z);
-        for d in &self.dents {
-            dug = (
-                mn(dug.0, d.x - 2.3 * d.r),
-                mx(dug.1, d.x + 2.3 * d.r),
-                mn(dug.2, d.z - 2.3 * d.r),
-                mx(dug.3, d.z + 2.3 * d.r),
-            );
-        }
-        self.dug = dug;
     }
 
     /// How steeply it rises to the right and towards the eye.
@@ -208,6 +199,21 @@ impl Seabed {
     }
 }
 
+/// x0, x1, z0, z1 of where the dents are; all 0 with none.
+fn fence(dents: &[Dent]) -> (f32, f32, f32, f32) {
+    let Some(first) = dents.first() else { return Default::default() };
+    let mut dug = (first.x, first.x, first.z, first.z);
+    for d in dents {
+        dug = (
+            mn(dug.0, d.x - 2.3 * d.r),
+            mx(dug.1, d.x + 2.3 * d.r),
+            mn(dug.2, d.z - 2.3 * d.r),
+            mx(dug.3, d.z + 2.3 * d.r),
+        );
+    }
+    dug
+}
+
 fn body(e: f32) -> f32 {
     (0.03 + 0.14 * mx(1.0 - e * e, 0.0).sqrt()) * smooth(1.12, 0.92, e)
 }
@@ -218,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_dent_is_dug_and_fills_in_again() {
-        let mut s = Seabed::new(1.0, 0.7, 7, false);
+        let s = Seabed::new(1.0, 0.7, 7, false);
         let (x, z) = (1.8, -0.6);
         let before = s.height(x, z);
         s.press(x, z, 0.055, 0.014);
@@ -226,7 +232,7 @@ mod tests {
         for _ in 0..(60 * 400) {
             s.relax(1.0 / 60.0);
         }
-        assert!(s.dents.is_empty());
+        assert!(s.dents.borrow().is_empty());
         assert_eq!(s.height(x, z), before);
     }
 

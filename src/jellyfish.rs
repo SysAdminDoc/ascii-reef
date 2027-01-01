@@ -1,19 +1,55 @@
-//! Port of upstream 1.5.0 Jellyfish.swift: a moon jellyfish, Aurelia aurita.
+//! Port of parity/swift/Jellyfish.swift: a moon jellyfish, Aurelia aurita.
 //! Its bell is a sheet the ring muscle pulls in and the jelly springs back;
 //! the water its walls sweep aside is what moves and turns it. The tentacles
 //! round its edge and the four arms round its mouth are chains the water takes
 //! along.
 
-use crate::cellbuffer::{mat, rim_glyph, stroke_glyph, CellBuffer, Vtx};
-use crate::core::*;
-use crate::crab::Mover;
-use crate::fish::SwimBounds;
-use crate::seabed::Seabed;
+use std::any::Any;
+use std::rc::Rc;
 
-/// across the bell at rest, in world units
+use crate::cellbuffer::{rim_glyph, stroke_glyph, Vtx};
+use crate::core::*;
+use crate::creature::{Birth, Body, Creature, Crowd, Knob, KnobKind, Realm, Species, Storage, World};
+use crate::habitat::SceneKind;
+use crate::pen::{Patch, Pen};
+use crate::room::{LandmarkKind, Room};
+
+/// Across the bell at rest, in world units.
 pub const BASE_SIZE: f32 = 0.7;
-pub const FIRST_OID: u16 = 600;
-pub const OIDS: u16 = 40;
+pub static SPECIES: Species = Species {
+    key: "jelly",
+    title: "Jellyfish",
+    about: "The moon jellyfish.",
+    realm: Realm::Water,
+    home: &[SceneKind::Reef, SceneKind::Forest],
+    size: BASE_SIZE,
+    sizes: &[(SceneKind::Aquarium, 0.36)],
+    most: 9,
+    parts: 40,
+    heft: 0.4,
+    knobs: &[
+        Knob {
+            key: "tentacles",
+            storage: Storage::Key("tentacles"),
+            about: "How long the tentacles round the edge of a jellyfish's bell are, next to a moon jellyfish's own short ones.",
+            kind: KnobKind::Amount(-0.9, 3.0),
+        },
+        Knob {
+            key: "arms",
+            storage: Storage::Key("arms"),
+            about: "How large the four frilled arms that hang from the middle of a jellyfish are.",
+            kind: KnobKind::Amount(-0.9, 2.0),
+        },
+        Knob {
+            key: "weight",
+            storage: Storage::Key("weight"),
+            about: "How much heavier than the water a jellyfish is. A lighter one hangs in the water between beats and swims gently. A heavier one sinks sooner and has to beat harder and more often.",
+            kind: KnobKind::Amount(-0.8, 1.0),
+        },
+    ],
+    crowds: &[(SceneKind::Forest, Crowd { count: 3, spread: 0.25 })],
+};
+
 pub const TENTACLE_COUNT: usize = 12;
 pub const FILL: &[u8] = b".:;~=oO0";
 pub const DENSE: &[u8] = b"o08@";
@@ -156,7 +192,8 @@ struct Bone {
 }
 
 pub struct Jellyfish {
-    pub oid: u16,
+    id: usize,
+    space: Rc<Room>,
     pub look: Look,
     size: f32,
     /// how long the tentacles are next to the usual
@@ -210,7 +247,7 @@ pub struct Jellyfish {
     cavity: f32,
     /// the water going out through the mouth of the bell, and the ring of it left turning under the bell after a refill
     jet: f32,
-    wake: f32,
+    eddy: f32,
 
     tentacles: Vec<Strand>,
     arms: Vec<Strand>,
@@ -221,11 +258,13 @@ pub struct Jellyfish {
 }
 
 impl Jellyfish {
-    pub fn new(index: usize, size: f32, at: V3, seed: u64) -> Jellyfish {
-        let mut rng = Rng::new(seed ^ (0x1E11F_u64.wrapping_add((index as u64).wrapping_mul(7919))));
+    pub fn new(birth: Birth<'_>) -> Jellyfish {
+        let Birth { index, id, dice: mut rng, size, world, kin, scattered } = birth;
+        let at = world.room.eye();
         let since = rng.range(0.0, 2.0);
         let mut j = Jellyfish {
-            oid: FIRST_OID + (index as u16) * OIDS,
+            id,
+            space: Rc::clone(&world.room),
             look: LOOKS[index % LOOKS.len()],
             size,
             reach: 1.0,
@@ -265,7 +304,7 @@ impl Jellyfish {
             rim_vel: V2::ZERO,
             cavity: 0.0,
             jet: 0.0,
-            wake: 0.0,
+            eddy: 0.0,
             tentacles: Vec::new(),
             arms: Vec::new(),
             bones: Vec::new(),
@@ -273,8 +312,28 @@ impl Jellyfish {
             flutter: 0.0,
             age: 0.0,
         };
+        j.pos = j.start(index);
+        j.goal = j.pos;
         j.rig();
+        if scattered {
+            let kin: Vec<_> = kin.iter().map(|o| (o.pos(), o.pos())).collect();
+            j.scatter(&kin);
+        }
         j
+    }
+
+    fn start(&self, index: usize) -> V3 {
+        const SPOTS: [V3; 5] =
+            [v3(-0.55, 0.8, -0.5), v3(0.6, 0.55, -1.5), v3(0.1, 0.9, -1.0), v3(-0.8, 0.5, -1.9), v3(0.85, 0.85, 0.2)];
+        let at = SPOTS[index % SPOTS.len()];
+        let (lo, hi) = self.depth();
+        let boxed = self.space.enclosed() || self.space.from_below();
+        let z = if boxed { lerp(lo, hi, 0.5 + 0.25 * at.z) } else { at.z };
+        let eye = self.space.eye();
+        let wide =
+            if boxed { self.space.half_width(z) } else { self.space.half_width(0.0) * mx(eye.z - z, 1.0) / eye.z };
+        let x = at.x * wide;
+        v3(x, lerp(self.low(x, z), self.high(z), at.y), z)
     }
 
     pub fn size(&self) -> f32 {
@@ -282,7 +341,7 @@ impl Jellyfish {
     }
 
     pub fn set_size(&mut self, size: f32) {
-        if (self.size - size).abs() > 0.0 {
+        if self.size != size {
             let old = self.size;
             self.size = size;
             let k = if old > 0.0 { size / old } else { 1.0 };
@@ -290,7 +349,7 @@ impl Jellyfish {
                 if k < 1.0 {
                     self.vel *= k;
                 }
-                self.wake *= k * k * k;
+                self.eddy *= k * k * k;
                 self.felt = false;
                 if self.rising {
                     self.rising = false;
@@ -302,14 +361,14 @@ impl Jellyfish {
     }
 
     pub fn set_reach(&mut self, reach: f32) {
-        if (self.reach - reach).abs() > 0.0 {
+        if self.reach != reach {
             self.reach = reach;
             self.rig();
         }
     }
 
     pub fn set_arm_scale(&mut self, arm_scale: f32) {
-        if (self.arm_scale - arm_scale).abs() > 0.0 {
+        if self.arm_scale != arm_scale {
             self.arm_scale = arm_scale;
             self.rig();
         }
@@ -402,10 +461,10 @@ impl Jellyfish {
     }
 
     /// Put anywhere in its water, at any moment of a beat, tipped a little any way.
-    pub fn scatter(&mut self, b: &SwimBounds, sea: &Seabed, others: &[Jellyfish]) {
-        self.pick_goal(b, sea, others);
+    fn scatter(&mut self, kin: &[(V3, V3)]) {
+        self.pick_goal(kin);
         self.pos = self.goal;
-        self.pick_goal(b, sea, others);
+        self.pick_goal(kin);
         let tip = v3(self.rng.range(-0.5, 0.5), 1.0, self.rng.range(-0.3, 0.3));
         self.axis = norm_y(tip);
         self.frame();
@@ -499,88 +558,64 @@ impl Jellyfish {
 
     // where it goes
 
-    /// As low as it keeps: what hangs from it clear of the sand, and where
-    /// there is an anemone, over its arms or, further back, over where the eye
-    /// sees them.
-    fn low(&self, b: &SwimBounds, sea: &Seabed, x: f32, z: f32) -> f32 {
+    /// Keep the strands clear of the sand and clam, and the bell above the anemone.
+    fn low(&self, x: f32, z: f32) -> f32 {
         let hang = 0.3 * self.size + 0.35 * mx(self.tentacle_length(), self.arm_length());
-        let mut floor = sea.height(x, z);
-        if !sea.bare {
-            let k = mx(b.eye.z - z, 1.0) / b.eye.z;
-            let behind = smooth(1.75, 1.25, x.abs() / (b.home * k)) * if z < 0.0 { 1.0 } else { 0.0 };
-            let over = mx(smooth(1.7, 0.7, sea.spread(x, z)), behind);
-            floor = mx(floor, lerp(floor, b.eye.y + (1.2 - b.eye.y) * mx(k, 1.0), over));
+        let mut floor = self.space.over(x, z);
+        if let Some(anemone) = self.space.landmarks_of(LandmarkKind::Shelter).next() {
+            let eye = self.space.eye();
+            let k = mx(eye.z - z, 1.0) / eye.z;
+            let behind = smooth(1.75, 1.25, x.abs() / (anemone.across.0 * k)) * if z < 0.0 { 1.0 } else { 0.0 };
+            let over = mx(smooth(1.7, 0.7, anemone.spread(x, z)), behind);
+            floor = mx(floor, lerp(floor, eye.y + (1.2 - eye.y) * mx(k, 1.0), over));
         }
-        if let Some(d) = b.deep {
-            floor = mx(floor, b.eye.y - d * mx(b.eye.z - z, 1.0) / b.eye.z);
+        if let Some(bottom) = self.space.bottom(z) {
+            floor = mx(floor, bottom);
         }
-        mn(floor + hang, self.high(b, z) - 0.2)
+        mn(floor + hang, self.high(z) - 0.2)
     }
 
-    fn high(&self, b: &SwimBounds, z: f32) -> f32 {
-        if b.wall.is_some() {
-            return b.top - 0.45 * self.size;
-        }
-        let k = mx(b.eye.z - z, 1.0) / b.eye.z;
-        b.eye.y + (b.top - b.eye.y) * k - 0.4 * self.size
+    fn high(&self, z: f32) -> f32 {
+        self.space.ceiling(z) - (if self.space.enclosed() { 0.45 } else { 0.4 }) * self.size
     }
 
-    fn side(&self, b: &SwimBounds, z: f32) -> f32 {
-        if let Some(w) = b.wall {
-            return mx(w - 0.6 * self.size, 0.1);
+    fn side(&self, z: f32) -> f32 {
+        if self.space.enclosed() {
+            return mx(self.space.half_width(z) - 0.6 * self.size, 0.1);
         }
-        mx(b.half_w * mx(b.eye.z - z, 1.0) / b.eye.z - 0.6 * self.size, 0.3)
+        if self.space.from_below() {
+            return mx(self.space.half_width(z) - 0.6 * self.size, 0.3);
+        }
+        let eye = self.space.eye();
+        mx(self.space.half_width(0.0) * mx(eye.z - z, 1.0) / eye.z - 0.6 * self.size, 0.3)
     }
 
-    fn depth(&self, b: &SwimBounds) -> (f32, f32) {
-        if b.wall.is_some() {
-            (b.z_lo, b.z_hi)
+    fn depth(&self) -> (f32, f32) {
+        let (lo, hi) = self.space.depth();
+        if self.space.enclosed() {
+            (lo + 0.35, hi - 0.3)
         } else {
-            (b.z_lo - 1.6, b.z_hi + 0.3)
+            (lo, hi)
         }
     }
 
-    fn pick_goal(&mut self, b: &SwimBounds, sea: &Seabed, others: &[Jellyfish]) {
+    fn pick_goal(&mut self, kin: &[(V3, V3)]) {
         self.hush = self.rng.uni() < 0.3;
         self.rests = self.hush;
         self.beats_left = if self.hush { 2 + self.rng.int(3) as i32 } else { 6 + self.rng.int(12) as i32 };
-        let (z_lo, z_hi) = self.depth(b);
+        let (z_lo, z_hi) = self.depth();
         // somewhere across the picture from here, and of a few such places the one with the most room to itself
         let mut room: f32 = -1.0;
         for _ in 0..6 {
             let z = self.rng.range(z_lo, z_hi);
-            let w = self.side(b, z);
+            let w = self.side(z);
             let x = self.rng.range(-w, w);
-            let lo = self.low(b, sea, x, z);
-            let hi = mx(self.high(b, z) - 0.2 * self.size, lo);
+            let lo = self.low(x, z);
+            let hi = mx(self.high(z) - 0.2 * self.size, lo);
             let at = v3(x, lerp(lo, hi, self.rng.uni()), z);
             let mut clear = mn((at.x - self.pos.x).abs(), 2.0 * self.size);
-            for o in others {
-                clear = mn(clear, mn(length(at - o.pos), length(at - o.goal)));
-            }
-            if clear > room {
-                room = clear;
-                self.goal = at;
-            }
-        }
-    }
-
-    fn pick_goal_refs(&mut self, b: &SwimBounds, sea: &Seabed, others: &[&Jellyfish]) {
-        self.hush = self.rng.uni() < 0.3;
-        self.rests = self.hush;
-        self.beats_left = if self.hush { 2 + self.rng.int(3) as i32 } else { 6 + self.rng.int(12) as i32 };
-        let (z_lo, z_hi) = self.depth(b);
-        let mut room: f32 = -1.0;
-        for _ in 0..6 {
-            let z = self.rng.range(z_lo, z_hi);
-            let w = self.side(b, z);
-            let x = self.rng.range(-w, w);
-            let lo = self.low(b, sea, x, z);
-            let hi = mx(self.high(b, z) - 0.2 * self.size, lo);
-            let at = v3(x, lerp(lo, hi, self.rng.uni()), z);
-            let mut clear = mn((at.x - self.pos.x).abs(), 2.0 * self.size);
-            for o in others {
-                clear = mn(clear, mn(length(at - o.pos), length(at - o.goal)));
+            for &(now, soon) in kin {
+                clear = mn(clear, mn(length(at - now), length(at - soon)));
             }
             if clear > room {
                 room = clear;
@@ -590,41 +625,40 @@ impl Jellyfish {
     }
 
     /// Straight up from where it was touched, a few body lengths, beating hard all the way.
-    fn rise(&mut self, b: &SwimBounds, sea: &Seabed) {
+    fn rise(&mut self) {
         self.rising = true;
         self.hush = false;
         self.rests = false;
         self.beats_left = 3 + self.rng.int(3) as i32;
-        let lo = self.low(b, sea, self.pos.x, self.pos.z);
-        let top = mx(self.high(b, self.pos.z) - 0.2 * self.size, lo);
+        let lo = self.low(self.pos.x, self.pos.z);
+        let top = mx(self.high(self.pos.z) - 0.2 * self.size, lo);
         self.goal =
             v3(self.pos.x, clampf(mx(self.pos.y, lo) + self.size * self.rng.range(1.5, 3.0), lo, top), self.pos.z);
     }
 
     /// What it decides between one beat and the next: where to head, how soon
     /// to beat again and how hard.
-    fn begin_beat(&mut self, b: &SwimBounds, sea: &Seabed, others: &[&Jellyfish]) {
+    fn begin_beat(&mut self, kin: &[(V3, V3)]) {
         self.left_before = self.left;
         self.left = self.pull(self.period, self.left);
         self.period_before = self.period;
         self.since -= self.period;
         self.beats_left -= 1;
         // carried out of its water, it thinks again
-        let astray =
-            self.pos.x.abs() > self.side(b, self.pos.z) + 0.5 * self.size && self.goal.x.abs() > self.pos.x.abs();
+        let astray = self.pos.x.abs() > self.side(self.pos.z) + 0.5 * self.size && self.goal.x.abs() > self.pos.x.abs();
         if self.felt {
             self.felt = false;
-            self.rise(b, sea);
+            self.rise();
         } else if self.beats_left <= 0 || astray || length(self.goal - self.pos) < 0.6 * self.size {
             self.rising = false;
-            self.pick_goal_refs(b, sea, others);
+            self.pick_goal(kin);
         }
         // It leans the way it is going and no further: bell up, it holds its height by how hard and how
         // often it beats, and sinks when it eases off.
         let to = self.goal - self.pos;
         let across = (to.x * to.x + to.z * to.z).sqrt();
-        let lo = self.low(b, sea, self.pos.x, self.pos.z);
-        let hi = self.high(b, self.pos.z);
+        let lo = self.low(self.pos.x, self.pos.z);
+        let hi = self.high(self.pos.z);
         let aim = clampf(self.goal.y, lo, mx(hi - 0.2 * self.size, lo));
         let mut eager = if self.rising {
             1.0
@@ -661,8 +695,11 @@ impl Jellyfish {
             let t = self.rng.range(0.9, lerp(2.9, 2.3, eager));
             if t < soonest {
                 soonest = t;
-                let az = k as f32 / 8.0 * TAU;
-                self.next = V2::new(az.cos(), az.sin());
+                // Swift folds the eight fixed directions. Keep the angle in
+                // Float, then round the trig results once. Windows cosf is
+                // one bit off at seven eighths of a turn.
+                let az = f64::from(k as f32 / 8.0 * TAU);
+                self.next = V2::new(az.cos() as f32, az.sin() as f32);
             }
         }
         // a rested muscle pulls weakly, and the beats that follow build on each other
@@ -682,23 +719,22 @@ impl Jellyfish {
         );
     }
 
-    pub fn update(
-        &mut self,
-        dt: f32,
-        b: &SwimBounds,
-        sea: &Seabed,
-        current: V3,
-        movers: &[&dyn Mover],
-        others: &[&Jellyfish],
-    ) {
+    fn update(&mut self, dt: f32, current: V3, bodies: &[Body]) {
         self.since += dt;
         if self.since >= self.period {
-            self.begin_beat(b, sea, others);
+            let kin: Vec<_> = bodies
+                .iter()
+                .filter(|o| o.id != self.id && o.species == SPECIES.key)
+                .map(|o| (o.pos, o.pos + o.vel * self.period))
+                .collect();
+            self.begin_beat(&kin);
         }
 
+        // Only other species drag the surrounding water along with them.
+        let dragging: Vec<_> = bodies.iter().filter(|o| o.species != SPECIES.key).map(|o| (o.pos, o.vel)).collect();
         let mut water = current;
-        for m in movers {
-            water += m.vel() * (0.5 * (-length_squared(self.pos - m.pos()) / 0.2).exp());
+        for &(at, vel) in &dragging {
+            water += vel * (0.5 * (-length_squared(self.pos - at) / 0.2).exp());
         }
 
         // The bell as a whole is held back by the water it goes through: little, dome first; more, hollow
@@ -706,17 +742,15 @@ impl Jellyfish {
         let rel = self.vel - water;
         let ahead = dot(rel, self.axis);
         let aside = rel - self.axis * ahead;
-        let mut girth = 0.0f32;
-        for &r in &self.around.r {
-            girth = mx(girth, r);
-        }
-        if girth == 0.0 {
-            girth = 0.5 * self.size;
-        }
+        let girth = self.around.r.iter().copied().fold(0.0, mx);
         let drag = if ahead < 0.0 { CUP_DRAG } else { DOME_DRAG };
         let mut force = self.axis * (-0.5 * drag * PI * girth * girth * ahead.abs() * ahead);
-        force -= aside * (0.5 * SIDE_DRAG * 0.6 * self.size * girth * length(aside));
+        let side_rate = 0.5 * SIDE_DRAG * 0.6 * self.size * girth * length(aside);
+        force -= aside * side_rate;
         let mut torque = V3::ZERO;
+        let mut still = 0.0;
+        let mut still_torque = V3::ZERO;
+        let grip_in = POWER_STROKE * self.weight.powf(1.15);
 
         // Its own stroke: every patch of the wall pushes on the water squarely, as hard as the square of
         // how much faster it swings than the water it is in already. The edge swinging in drives the bell,
@@ -726,6 +760,7 @@ impl Jellyfish {
             let az = (j as f32 + 0.5) / SECTORS as f32 * TAU;
             let (ca, sa) = (az.cos(), az.sin());
             let out = self.e1 * ca + self.e2 * sa;
+            let turn_out = cross(out, self.axis);
             self.shape(self.lean.x * ca + self.lean.y * sa, self.first.x * ca + self.first.y * sa, &mut scratch);
             let o = j * (RINGS + 1);
             if self.has_walls {
@@ -736,14 +771,16 @@ impl Jellyfish {
                     let uy = (scratch.y[i] - self.wall_y[o + i]) / dt;
                     let stroke = ur * phi.sin() + uy * phi.cos();
                     let slip = stroke + ahead * phi.cos();
-                    if (slip * stroke).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-                        continue;
-                    }
                     let dr = scratch.r[i] - scratch.r[i - 1];
                     let dy = scratch.y[i] - scratch.y[i - 1];
                     let patch = TAU / SECTORS as f32 * r * (dr * dr + dy * dy).sqrt();
-                    // a heavier one has the muscle to carry itself
-                    let grip = if stroke < 0.0 { POWER_STROKE * self.weight.powf(1.15) } else { RECOVERY_STROKE };
+                    let grip = if stroke < 0.0 { grip_in } else { RECOVERY_STROKE };
+                    let push = phi.cos() * -0.5 * grip * stroke.abs() * stroke * patch;
+                    still += push;
+                    still_torque += turn_out * (r * push);
+                    if (slip * stroke).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        continue;
+                    }
                     // across the bell the water inside presses on both walls alike: what is left is along the axis
                     let f = self.axis * (phi.cos() * -0.5 * grip * slip.abs() * slip * patch);
                     force += f;
@@ -774,13 +811,21 @@ impl Jellyfish {
         self.jet = -flux / mx(mouth, 1e-5);
         // the ring of water a refill leaves turning under the bell goes on pushing it for a while
         if flux > 0.0 {
-            self.wake += flux * dt;
+            self.eddy += flux * dt;
         }
-        self.wake *= (-dt / (0.22 * self.tempo)).exp();
+        self.eddy *= (-dt / (0.22 * self.tempo)).exp();
 
         let mass = MASS_SHARE * self.size * self.size * self.size;
+        // Drag can stop the bell in a step. Reversing it would make the smallest bells accelerate.
+        let back = dot(force, self.axis) - still;
+        let along = back.abs() * dt > mx(ahead.abs(), 1e-3 * self.size) * mass;
+        if along || side_rate * dt > mass {
+            let keep = if along { mx(-ahead * mass / (back * dt), 0.0) } else { 1.0 };
+            force = self.axis * (still + back * keep) - aside * mn(side_rate, mass / dt);
+            torque = still_torque + (torque - still_torque) * keep;
+        }
         let mut acc = force / mass;
-        acc += self.axis * (5.0 * self.wake / mass * self.size / (self.tempo * self.tempo));
+        acc += self.axis * (5.0 * self.eddy / mass * self.size / (self.tempo * self.tempo));
         acc -= rel * 0.1;
         // a very little heavier than the water
         acc.y -= 0.04 * self.size * self.weight;
@@ -790,55 +835,43 @@ impl Jellyfish {
         // what hangs under the bell weighs it upright
         let mut turn = torque / (0.05 * mass * self.size * self.size);
         turn += cross(self.axis, v3(0.0, 1.0, 0.0)) * (0.1 * self.weight);
-        turn -= self.spin * (0.15 + 2.0 * length(self.spin));
+        let resist = 0.15 + 2.0 * length(self.spin);
+        turn -= self.spin * mn(resist, 1.0 / dt);
         self.spin += turn * dt;
         self.axis = norm_y(self.axis + cross(self.spin, self.axis) * dt);
         self.frame();
 
-        let floor = sea.height(self.pos.x, self.pos.z) + 0.3 * self.size;
+        let floor = self.space.sand(self.pos.x, self.pos.z) + 0.3 * self.size;
         if self.pos.y < floor {
             self.felt = true;
             self.pos.y = floor;
             self.vel.y = mx(self.vel.y, 0.0);
         }
-        if let Some(w) = b.wall {
+        if self.space.enclosed() {
             // the glass does not give, and neither does the surface
-            let room = w - 0.5 * self.size;
+            let room = self.space.half_width(self.pos.z) - 0.5 * self.size;
             if self.pos.x.abs() > room {
                 self.pos.x = clampf(self.pos.x, -room, room);
                 self.vel.x = 0.0;
             }
-            let front = b.z_hi + 0.3 - 0.5 * self.size;
-            let back = b.z_lo - 0.35 + 0.5 * self.size;
+            let front = self.space.depth().1 - 0.5 * self.size;
+            let back = self.space.depth().0 + 0.5 * self.size;
             if self.pos.z > front || self.pos.z < back {
                 self.pos.z = clampf(self.pos.z, back, front);
                 self.vel.z = 0.0;
             }
-            if self.pos.y > b.top - 0.3 * self.size {
-                self.pos.y = b.top - 0.3 * self.size;
+            let top = self.space.ceiling(self.pos.z);
+            if self.pos.y > top - 0.3 * self.size {
+                self.pos.y = top - 0.3 * self.size;
                 self.vel.y = mn(self.vel.y, 0.0);
             }
         }
 
-        self.trail(dt, sea, current, movers, others);
+        self.trail(dt, current, bodies, &dragging);
         // a touch sets the beat off early
         if self.felt {
             self.period = mx(mn(self.period, self.since + 0.05 * self.tempo), 0.85 * self.tempo);
         }
-    }
-
-    /// Two bells cannot be in one place.
-    pub fn keep_clear_pair(a: &mut Jellyfish, b: &mut Jellyfish) {
-        let d = b.pos - a.pos;
-        let dist = length(d);
-        let room = 0.5 * (a.size + b.size);
-        if dist >= room {
-            return;
-        }
-        let away = if dist > 1e-4 { d / dist } else { v3(1.0, 0.0, 0.0) };
-        let push = away * ((room - dist) * 0.5);
-        a.pos -= push;
-        b.pos += push;
     }
 
     // what hangs from it
@@ -894,10 +927,9 @@ impl Jellyfish {
         &self,
         s: &mut Strand,
         dt: f32,
-        sea: &Seabed,
         still: V3,
-        movers: &[&dyn Mover],
-        others: &[&Jellyfish],
+        dragging: &[(V3, V3)],
+        near: &[&Body],
         root: V3,
         lead: V3,
         rad: f32,
@@ -912,8 +944,8 @@ impl Jellyfish {
         for k in 1..n {
             let u = k as f32 / (n - 1) as f32;
             let mut w = self.flow(from[k], still);
-            for m in movers {
-                w += m.vel() * (0.6 * (-length_squared(from[k] - m.pos()) / 0.15).exp());
+            for &(at, vel) in dragging {
+                w += vel * (0.6 * (-length_squared(from[k] - at) / 0.15).exp());
             }
             // the water is never quite still, and each strand is in a little of it that is its own
             let q = from[k] * (5.0 / self.size);
@@ -956,17 +988,12 @@ impl Jellyfish {
         }
         for k in 1..n {
             let mut p = self.clear_of_bell(s.p[k], rad);
-            for m in movers {
-                if let Some(q) = m.push_out(p, rad) {
+            for o in near {
+                if let Some(q) = o.clear(p, rad) {
                     p = q;
                 }
             }
-            for o in others {
-                if let Some(q) = o.push_out_of_bell(p, rad) {
-                    p = q;
-                }
-            }
-            let ground = sea.height(p.x, p.z) + rad;
+            let ground = self.space.sand(p.x, p.z) + rad;
             if p.y < ground {
                 p.y = ground;
                 touched = true;
@@ -984,7 +1011,11 @@ impl Jellyfish {
         touched
     }
 
-    fn trail(&mut self, dt: f32, sea: &Seabed, still: V3, movers: &[&dyn Mover], others: &[&Jellyfish]) {
+    fn trail(&mut self, dt: f32, still: V3, bodies: &[Body], dragging: &[(V3, V3)]) {
+        let near: Vec<_> = bodies
+            .iter()
+            .filter(|o| o.id != self.id && length(o.pos - self.pos) < 2.0 * self.span + o.reach + o.radius)
+            .collect();
         self.age += dt;
         if self.age > 4000.0 {
             self.age -= 4000.0;
@@ -1006,10 +1037,9 @@ impl Jellyfish {
             if self.step_strand(
                 t,
                 dt,
-                sea,
                 still,
-                movers,
-                others,
+                dragging,
+                &near,
                 root,
                 norm_y(lead * 0.35 - self.axis),
                 0.02 * self.size,
@@ -1030,10 +1060,9 @@ impl Jellyfish {
             if self.step_strand(
                 a,
                 dt,
-                sea,
                 still,
-                movers,
-                others,
+                dragging,
+                &near,
                 mouth + out * (0.1 * self.size),
                 norm_y(out * 0.7 - self.axis),
                 0.035 * self.size,
@@ -1106,7 +1135,8 @@ impl Jellyfish {
 
     // drawing
 
-    pub fn draw(&self, buf: &mut CellBuffer, cam: &Camera, time: f32) {
+    fn draw_bell(&self, pen: &mut Pen, time: f32) {
+        let cam = pen.cam;
         const NT: usize = 32;
         let mut outer = vec![Vtx::default(); (RINGS + 1) * NT];
         let mut inner = vec![Vtx::default(); (RINGS + 1) * NT];
@@ -1126,7 +1156,7 @@ impl Jellyfish {
                 let n = out * f.phi[i].sin() + self.axis * f.phi[i].cos();
                 let p = self.pos + out * f.r[i] + self.axis * f.y[i];
                 let sp = cam.project(p);
-                let dim = 0.5 + 0.5 * fog(sp.z);
+                let dim = 0.5 + 0.5 * cam.fog(sp.z);
                 // clear jelly: brightest where the eye looks along it, at its edges.
                 // Seen straight on, the dot can round slightly over 1, and pow of < 0 is NaN.
                 let along = mx(0.0, 1.0 - dot(n, norm_y(cam.pos - p)).abs());
@@ -1141,16 +1171,10 @@ impl Jellyfish {
         for i in 0..RINGS {
             for j in 0..NT {
                 let jb = (j + 1) % NT;
-                buf.tri(&outer[i * NT + j], &outer[(i + 1) * NT + j], &outer[i * NT + jb], mat::BELL, self.oid);
-                buf.tri(&outer[i * NT + jb], &outer[(i + 1) * NT + j], &outer[(i + 1) * NT + jb], mat::BELL, self.oid);
-                buf.tri(&inner[i * NT + j], &inner[(i + 1) * NT + j], &inner[i * NT + jb], mat::BELL, self.oid + 1);
-                buf.tri(
-                    &inner[i * NT + jb],
-                    &inner[(i + 1) * NT + j],
-                    &inner[(i + 1) * NT + jb],
-                    mat::BELL,
-                    self.oid + 1,
-                );
+                pen.surface(&outer[i * NT + j], &outer[(i + 1) * NT + j], &outer[i * NT + jb], 0);
+                pen.surface(&outer[i * NT + jb], &outer[(i + 1) * NT + j], &outer[(i + 1) * NT + jb], 0);
+                pen.surface(&inner[i * NT + j], &inner[(i + 1) * NT + j], &inner[i * NT + jb], 1);
+                pen.surface(&inner[i * NT + jb], &inner[(i + 1) * NT + j], &inner[(i + 1) * NT + jb], 1);
             }
         }
         // the lip joins the two faces
@@ -1160,8 +1184,8 @@ impl Jellyfish {
             let mut b = inner[RINGS * NT + jb];
             a.p.x = 1.0;
             b.p.x = 1.0;
-            buf.tri(&outer[RINGS * NT + j], &a, &outer[RINGS * NT + jb], mat::BELL, self.oid);
-            buf.tri(&outer[RINGS * NT + jb], &a, &b, mat::BELL, self.oid);
+            pen.surface(&outer[RINGS * NT + j], &a, &outer[RINGS * NT + jb], 0);
+            pen.surface(&outer[RINGS * NT + jb], &a, &b, 0);
         }
 
         // the short stalk the mouth is on, and the four arms round it
@@ -1169,9 +1193,9 @@ impl Jellyfish {
         let stalk = [roof, roof - self.axis * (0.04 * self.size), roof - self.axis * (0.085 * self.size)];
         let stalk_r = [0.07 * self.size, 0.055 * self.size, 0.05 * self.size];
         let stalk_t = [2.0, 2.02, 2.05];
-        self.tube(buf, cam, &stalk, &stalk_r, &stalk_t, self.oid + 2, 6, time);
+        self.tube(pen, &stalk, &stalk_r, &stalk_t, 2, 6, time);
         for (k, a) in self.arms.iter().enumerate() {
-            self.ribbon(buf, cam, a, self.oid + 3 + k as u16);
+            self.ribbon(pen, a, 3 + k);
         }
 
         for (j, t) in self.tentacles.iter().enumerate() {
@@ -1183,12 +1207,13 @@ impl Jellyfish {
                 rad.push(self.size * lerp(0.022, 0.007, u));
                 tone.push(u);
             }
-            self.tube(buf, cam, &t.p, &rad, &tone, self.oid + 8 + j as u16, 5, time);
+            self.tube(pen, &t.p, &rad, &tone, 8 + j, 5, time);
         }
     }
 
     /// An arm round the mouth: a ribbon folded along its middle, its two edges frilled.
-    fn ribbon(&self, buf: &mut CellBuffer, cam: &Camera, a: &Strand, id: u16) {
+    fn ribbon(&self, pen: &mut Pen, a: &Strand, part: usize) {
+        let cam = pen.cam;
         let n = a.p.len();
         let outward = self.e1 * a.az.cos() + self.e2 * a.az.sin();
         let mut edge = vec![Vtx::default(); n * 3];
@@ -1211,7 +1236,7 @@ impl Jellyfish {
             let ax = sc[kb].x - sc[ka].x;
             let ay = sc[kb].y - sc[ka].y;
             let al = mx((ax * ax + ay * ay).sqrt(), 1e-4);
-            let dim = 0.5 + 0.5 * fog(sc[k].z);
+            let dim = 0.5 + 0.5 * cam.fog(sc[k].z);
             let facing = dot(keel, norm_y(cam.pos - a.p[k])).abs();
             let l = (0.5 + 0.4 * facing) * (1.0 - 0.3 * u) * dim;
             mid[k] = l;
@@ -1229,38 +1254,21 @@ impl Jellyfish {
         for k in 0..n - 1 {
             for j in 0..2 {
                 let (v0, v1, v2, v3) = (edge[k * 3 + j], edge[k * 3 + j + 1], edge[k * 3 + 3 + j], edge[k * 3 + 4 + j]);
-                buf.tri(&v0, &v2, &v1, mat::FRILL, id);
-                buf.tri(&v1, &v2, &v3, mat::FRILL, id);
+                pen.surface(&v0, &v2, &v1, part);
+                pen.surface(&v1, &v2, &v3, part);
             }
             let mut p0 = sc[k];
             let mut p1 = sc[k + 1];
             p0.z += 0.004;
             p1.z += 0.004;
-            buf.thread(
-                p0,
-                p1,
-                mat::FRILL,
-                id,
-                mid[k] * 0.8,
-                mid[k + 1] * 0.8,
-                (edge[k * 3].p + edge[k * 3 + 3].p) / 2.0,
-            );
+            pen.thread(p0, p1, mid[k] * 0.8, mid[k + 1] * 0.8, (edge[k * 3].p + edge[k * 3 + 3].p) / 2.0, part);
         }
     }
 
     /// A round, soft limb through `pts`; `tone` says where along what it is.
     #[allow(clippy::too_many_arguments)]
-    fn tube(
-        &self,
-        buf: &mut CellBuffer,
-        cam: &Camera,
-        pts: &[V3],
-        rad: &[f32],
-        tone: &[f32],
-        id: u16,
-        k_sides: usize,
-        time: f32,
-    ) {
+    fn tube(&self, pen: &mut Pen, pts: &[V3], rad: &[f32], tone: &[f32], part: usize, k_sides: usize, time: f32) {
+        let cam = pen.cam;
         let n = pts.len();
         let mut ring = vec![(V3::ZERO, 0.0f32); n * k_sides];
         let mut sc = vec![V3::ZERO; n];
@@ -1274,7 +1282,7 @@ impl Jellyfish {
             let view = norm_y(cam.pos - pts[k]);
             let e1 = norm(cross(t_vec, view), v3(1.0, 0.0, 0.0));
             let e2 = cross(e1, t_vec);
-            let dim = 0.5 + 0.5 * fog(sc[k].z);
+            let dim = 0.5 + 0.5 * cam.fog(sc[k].z);
             let ripple =
                 0.84 + 0.32 * vnoise(pts[k].x * 3.1 + time * 0.9, pts[k].y * 2.2 + pts[k].z * 3.1 - time * 0.6);
             mid[k] = 0.85 * ripple * dim;
@@ -1297,14 +1305,14 @@ impl Jellyfish {
                 let v1 = Vtx { s: ring[(k + 1) * k_sides + j].0, lum: ring[(k + 1) * k_sides + j].1, p: pb };
                 let v2 = Vtx { s: ring[k * k_sides + jb].0, lum: ring[k * k_sides + jb].1, p: pa };
                 let v3 = Vtx { s: ring[(k + 1) * k_sides + jb].0, lum: ring[(k + 1) * k_sides + jb].1, p: pb };
-                buf.tri(&v0, &v1, &v2, mat::FRILL, id);
-                buf.tri(&v2, &v1, &v3, mat::FRILL, id);
+                pen.surface(&v0, &v1, &v2, part);
+                pen.surface(&v2, &v1, &v3, part);
             }
             let mut p0 = sc[k];
             let mut p1 = sc[k + 1];
             p0.z += 0.006;
             p1.z += 0.006;
-            buf.thread(p0, p1, mat::FRILL, id, mid[k], mid[k + 1], (pa + pb) / 2.0);
+            pen.thread(p0, p1, mid[k], mid[k + 1], (pa + pb) / 2.0, part);
         }
     }
 
@@ -1313,33 +1321,18 @@ impl Jellyfish {
     /// The character and colour of a cell of the bell: its rim, the four rings
     /// of the gonads showing through, on top the canals that run out to the
     /// edge, and the jelly between them.
-    pub fn bell_cell(&self, buf: &CellBuffer, c: usize, r: usize) -> (u8, V3) {
-        let cols = buf.cols;
-        let i = r * cols + c;
-        let p = buf.par[i];
-        let l = buf.lum[i];
+    fn bell_cell(&self, patch: &Patch) -> (u8, V3) {
+        let p = patch.par();
+        let l = patch.lum();
         let under = p.x > 1.5;
         let s = clamp01(if under { p.x - 2.0 } else { p.x });
 
-        let e = buf.rim(c, r);
+        let e = patch.rim();
         if e.edge {
             return (rim_glyph(e.gx, e.gy, true), self.look.bell * mn(0.72 + 0.4 * l, 1.0));
         }
 
-        let near = |dc: i64, dr: i64| -> V3 {
-            let cc = c as i64 + dc;
-            let rr = r as i64 + dr;
-            if cc < 0 || rr < 0 || cc >= cols as i64 || rr >= buf.rows as i64 {
-                return p;
-            }
-            let j = rr as usize * cols + cc as usize;
-            if buf.oid[j] == buf.oid[i] && buf.mat[j] == mat::BELL {
-                buf.par[j]
-            } else {
-                p
-            }
-        };
-        let (lf, rt, up, dn) = (near(-1, 0), near(1, 0), near(0, -1), near(0, 1));
+        let (lf, rt, up, dn) = (patch.near(-1, 0), patch.near(1, 0), patch.near(0, -1), patch.near(0, 1));
         // how the angle round the bell and the way down it change from cell to cell
         let n2 = mx(p.y * p.y + p.z * p.z, 1e-4);
         let azc = (lf.y * rt.z - lf.z * rt.y) / n2 / 2.0;
@@ -1388,10 +1381,9 @@ impl Jellyfish {
     }
 
     /// The character and colour of a cell of a tentacle, or of an arm round the mouth.
-    pub fn strand_cell(&self, buf: &CellBuffer, c: usize, r: usize) -> (u8, V3) {
-        let i = r * buf.cols + c;
-        let p = buf.par[i];
-        let l = buf.lum[i];
+    fn strand_cell(&self, patch: &Patch) -> (u8, V3) {
+        let p = patch.par();
+        let l = patch.lum();
         if p.x < 1.5 {
             // a tentacle is strokes that run along it, fading towards its tip
             return (
@@ -1401,10 +1393,10 @@ impl Jellyfish {
         }
         let u = clamp01(p.x - 2.0);
         let tint = lerp3(self.look.arm, self.look.gonad, 0.35 * u);
-        let e = buf.rim(c, r);
+        let e = patch.rim();
         if e.edge {
             let g = if e.gx.abs() > e.gy.abs() {
-                let curly = hash01((c / 2) as i64, r as i64) < 0.6;
+                let curly = hash01((patch.col / 2) as i64, patch.row as i64) < 0.6;
                 if e.gx > 0.0 {
                     if curly {
                         b'{'
@@ -1428,16 +1420,71 @@ impl Jellyfish {
     }
 }
 
-impl Mover for Jellyfish {
+impl Creature for Jellyfish {
     fn pos(&self) -> V3 {
         self.pos
+    }
+
+    fn set_pos(&mut self, p: V3) {
+        self.pos = p;
     }
 
     fn vel(&self) -> V3 {
         self.vel
     }
 
+    fn facing(&self) -> V3 {
+        self.axis
+    }
+
+    fn size(&self) -> f32 {
+        self.size
+    }
+
+    fn set_size(&mut self, size: f32) {
+        Jellyfish::set_size(self, size);
+    }
+
+    fn mood(&self) -> &'static str {
+        Jellyfish::mood(self)
+    }
+
     fn push_out(&self, p: V3, margin: f32) -> Option<V3> {
         Jellyfish::push_out(self, p, margin)
+    }
+
+    fn set(&mut self, knob: &str, value: f32) {
+        match knob {
+            "tentacles" => self.set_reach(value),
+            "arms" => self.set_arm_scale(value),
+            "weight" => self.weight = value,
+            _ => {}
+        }
+    }
+
+    fn wake(&mut self, _world: &World) {
+        for _ in 0..120 {
+            self.update(1.0 / 60.0, V3::ZERO, &[]);
+        }
+    }
+
+    fn step(&mut self, dt: f32, world: &World) {
+        self.update(dt, world.current, &world.bodies);
+    }
+
+    fn draw(&self, pen: &mut Pen, world: &World) {
+        self.draw_bell(pen, world.time);
+    }
+
+    fn cell(&self, patch: &Patch) -> (u8, V3) {
+        if patch.part() < 2 {
+            self.bell_cell(patch)
+        } else {
+            self.strand_cell(patch)
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

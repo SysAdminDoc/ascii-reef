@@ -335,8 +335,8 @@ impl SceneOptions {
     /// What the scene shows: fish, crabs, jellyfish, their counts, sizes, and spreads.
     pub fn apply(&self, scene: &mut ReefScene) {
         scene.set_lowest(self.lowest());
-        scene.show_fish = self.fish;
-        scene.show_crab = self.crab;
+        scene.show("fish", self.fish);
+        scene.show("crab", self.crab);
         scene.set_outlined_legs(self.outlined_legs);
         scene.set_fish_count(self.fish_count as usize);
         scene.set_crab_count(self.crab_count as usize);
@@ -682,10 +682,10 @@ mod tests {
         let mut scene = ReefScene::new(60, 20, 2.0, 7);
         Settings { reef: SceneOptions { fish: false, outlined_legs: true, lowest: 40, ..d }, ..Settings::default() }
             .apply(&mut scene);
-        assert!(!scene.show_fish && scene.show_crab && scene.crab().outlined_legs);
+        assert!(!scene.shown("fish") && scene.shown("crab") && scene.crab().outlined_legs);
         assert_eq!(scene.lowest(), 0.4);
         Settings { reef: SceneOptions { crab: false, ..d }, ..Settings::default() }.apply(&mut scene);
-        assert!(scene.show_fish && !scene.show_crab && !scene.crab().outlined_legs);
+        assert!(scene.shown("fish") && !scene.shown("crab") && !scene.crab().outlined_legs);
     }
 
     #[test]
@@ -698,18 +698,18 @@ mod tests {
         d.apply(&mut scene);
         assert_eq!(scene.fish_count(), 1);
         assert_eq!((scene.fish_scale(), scene.fish_spread(), scene.crab_scale()), (1.0, 0.0, 1.0));
-        assert!(scene.school.iter().all(|f| f.size == 1.2));
+        assert!(scene.members("fish").iter().all(|f| f.size() == 1.2));
         assert_eq!(scene.crab().width(), width);
         // five fish half as big again, a fifth either way, the crab twice its size
         SceneOptions { fish_count: 5, fish_size: 50, fish_spread: 20, crab_size: 100, ..d }.apply(&mut scene);
         assert_eq!(scene.fish_count(), 5);
-        let sizes: Vec<f32> = scene.school.iter().map(|f| f.size).collect();
+        let sizes: Vec<f32> = scene.in_water("fish").iter().map(|f| f.size()).collect();
         let want = [1.8, 1.8 * 1.2, 1.8 * 0.8, 1.8 * 1.1, 1.8 * 0.9];
         assert!(sizes.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{sizes:?}");
         assert!((scene.crab().width() - 2.0 * width).abs() < 1e-6);
         // and back
         d.apply(&mut scene);
-        assert!(scene.school.iter().all(|f| f.size == 1.2));
+        assert!(scene.members("fish").iter().all(|f| f.size() == 1.2));
         assert_eq!(scene.crab().width(), width);
     }
 
@@ -818,13 +818,13 @@ mod tests {
         let s = Settings { tank: SceneOptions { crab: false, fish_count: 3, ..d.tank }, ..d };
         let mut tank = ReefScene::of_kind(SceneKind::Aquarium, 60, 20, 2.0, 7);
         s.apply(&mut tank);
-        assert!(!tank.show_fish && !tank.show_crab && !tank.show_jelly() && tank.fish_count() == 3);
+        assert!(!tank.shown("fish") && !tank.shown("crab") && !tank.show_jelly() && tank.fish_count() == 3);
         let mut reef = ReefScene::new(60, 20, 2.0, 7);
         s.apply(&mut reef);
-        assert!(reef.show_fish && reef.show_crab && reef.show_jelly() && reef.fish_count() == 1);
+        assert!(reef.shown("fish") && reef.shown("crab") && reef.show_jelly() && reef.fish_count() == 1);
         let mut forest = ReefScene::of_kind(SceneKind::Forest, 60, 20, 2.0, 7);
         s.apply(&mut forest);
-        assert!(!forest.show_fish && !forest.show_crab && forest.show_jelly() && forest.jelly_count() == 3);
+        assert!(!forest.shown("fish") && !forest.shown("crab") && forest.show_jelly() && forest.jelly_count() == 3);
         // saved under the reef's names with Tank or Forest in front
         let v = s.tank.values("Tank");
         assert!(v.iter().any(|(n, v)| *n == named("Tank", "FishCount") && *v == 3));

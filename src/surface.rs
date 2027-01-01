@@ -1,13 +1,15 @@
-//! Port of upstream common/Engine/Surface.swift: open water seen from its
-//! floor, looking up at the waves, the sun, its rays, and the animals passing
-//! overhead.
+//! Port of parity/swift/Surface.swift: open water seen from its floor,
+//! looking up at the waves, the sun, its rays, and the animals passing overhead.
+
+use std::rc::Rc;
 
 use crate::cellbuffer::{mat, stroke_glyph, CellBuffer};
 use crate::core::*;
-use crate::crab::CrabGround;
-use crate::fish::SwimBounds;
+use crate::creature::{Mover, Realm};
 use crate::flight::Flight;
-use crate::habitat::{Cast, Habitat, Who};
+use crate::habitat::{Cast, Eye, Grid, Habitat, Place, PlaceKnob, PlaceKnobKind, Unit};
+use crate::light::{Light, ShadowMap};
+use crate::room::{Landmark, LandmarkKind, Plan, Room, Solids, LEEWAY};
 use crate::seabed::Seabed;
 
 /// How the surface waves are rendered.
@@ -81,20 +83,95 @@ pub struct SurfaceOptions {
     pub bright_pct: f32,
 }
 
+const DEFAULTS: SurfaceOptions = SurfaceOptions {
+    tilt_deg: 25.0,
+    sunside_deg: 44.4,
+    sunahead_deg: 15.7,
+    waves_pct: -45.0,
+    style: SurfaceStyle::Halftones,
+    hue_deg: -2.0,
+    vivid_pct: 40.0,
+    bright_pct: -15.0,
+};
+
 impl Default for SurfaceOptions {
     fn default() -> Self {
-        SurfaceOptions {
-            tilt_deg: 25.0,
-            sunside_deg: 44.4,
-            sunahead_deg: 15.7,
-            waves_pct: -45.0,
-            style: SurfaceStyle::Halftones,
-            hue_deg: -2.0,
-            vivid_pct: 40.0,
-            bright_pct: -15.0,
-        }
+        DEFAULTS
     }
 }
+
+impl SurfaceOptions {
+    /// Windows stores percentages, while the scene takes a change from 1.
+    pub(crate) fn apply(self, place: &mut dyn Habitat) {
+        place.set("tilt", self.tilt_deg);
+        place.set("sunside", self.sunside_deg);
+        place.set("sunahead", self.sunahead_deg);
+        place.set("waves", self.waves_pct / 100.0);
+        place.choose("style", self.style.name());
+        place.set("hue", self.hue_deg);
+        place.set("vivid", self.vivid_pct / 100.0);
+        place.set("bright", self.bright_pct / 100.0);
+    }
+}
+
+pub static PLACE: Place = Place {
+    title: "Surface",
+    tab: "Surface",
+    about: "Look up from the ocean floor and see sunlight streaming through the waves.",
+    has_floor: false,
+    knobs: &[
+        PlaceKnob {
+            key: "tilt",
+            title: "Camera angle",
+            about: "At 0° the camera looks straight up. Raise the angle to look farther ahead.",
+            kind: PlaceKnobKind::Number { range: (0.0, 55.0), usual: DEFAULTS.tilt_deg, step: 1.0, unit: Unit::Degrees },
+        },
+        PlaceKnob {
+            key: "sunside",
+            title: "Sun side",
+            about: "Move the sun to the right of overhead or below 0° to the left. Past 90° it sets.",
+            kind: PlaceKnobKind::Number { range: (-95.0, 95.0), usual: DEFAULTS.sunside_deg, step: 0.1, unit: Unit::Degrees },
+        },
+        PlaceKnob {
+            key: "sunahead",
+            title: "Sun ahead",
+            about: "Move the sun ahead of the camera or below 0° behind it. Past 90° it sets.",
+            kind: PlaceKnobKind::Number { range: (-95.0, 95.0), usual: DEFAULTS.sunahead_deg, step: 0.1, unit: Unit::Degrees },
+        },
+        PlaceKnob {
+            key: "waves",
+            title: "Waves",
+            about: "Adjust how rough the sea is. At the lowest setting it's almost flat.",
+            kind: PlaceKnobKind::Number { range: (-1.0, 2.0), usual: DEFAULTS.waves_pct / 100.0, step: 0.05, unit: Unit::Percent },
+        },
+        PlaceKnob {
+            key: "style",
+            title: "Drawn as",
+            about: "Show the waves in half-tones, outline them, draw just their sunlit crests or add white caps.",
+            kind: PlaceKnobKind::Choice(&[
+                ("halftones", "Half-tones"), ("outlines", "Outlines"), ("crests", "Crests"), ("whitecaps", "White caps"),
+            ]),
+        },
+        PlaceKnob {
+            key: "hue",
+            title: "Water hue",
+            about: "Below 0° the water turns toward turquoise and green. Above 0° it turns violet. The sun keeps its colour.",
+            kind: PlaceKnobKind::Number { range: (-70.0, 50.0), usual: DEFAULTS.hue_deg, step: 1.0, unit: Unit::Degrees },
+        },
+        PlaceKnob {
+            key: "vivid",
+            title: "Colour",
+            about: "Adjust the colours of the water and sun. At the lowest setting they're grey, like moonlight.",
+            kind: PlaceKnobKind::Number { range: (-1.0, 0.5), usual: DEFAULTS.vivid_pct / 100.0, step: 0.05, unit: Unit::Percent },
+        },
+        PlaceKnob {
+            key: "bright",
+            title: "Brightness",
+            about: "Adjust the brightness of the water and sun. The animals keep their own brightness.",
+            kind: PlaceKnobKind::Number { range: (-0.8, 0.3), usual: DEFAULTS.bright_pct / 100.0, step: 0.05, unit: Unit::Percent },
+        },
+    ],
+};
 
 #[derive(Clone, Copy)]
 struct Wave {
@@ -123,7 +200,6 @@ const ETA: f32 = 1.333;
 const LENS: f32 = 0.62;
 const MURK: f32 = 0.16;
 const SHADE_CELLS: usize = 192;
-const ROOM_LEEWAY: f32 = 1.6;
 
 const BACKDROP_TOP: V3 = v3(0.006, 0.046, 0.104);
 const BACKDROP_DEEP: V3 = v3(0.014, 0.018, 0.080);
@@ -147,22 +223,19 @@ const RAY_MID: V3 = v3(0.36, 0.74, 0.96);
 const RAY_FAR: V3 = v3(0.20, 0.44, 0.95);
 
 pub struct Surface {
-    cols: usize,
-    rows: usize,
-    density: f32,
-    pub seabed: Seabed,
-    pub cam: Camera,
-    pub flight: Flight,
-    bounds: SwimBounds,
-    ground: CrabGround,
+    grid: Grid,
+    seabed: Rc<Seabed>,
+    room: Rc<Room>,
+    eye: Eye,
     water: (V3, V3),
-    light_toward: V3,
+    light: Light,
 
     wide: f32,
     deep: f32,
     waves: [Wave; 12],
 
     tilt: f32,
+    tilted: bool,
     sun_side: f32,
     sun_ahead: f32,
     day: f32,
@@ -196,15 +269,15 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(cols: usize, rows: usize, cell_aspect: f32, seed: u64, rng: &mut Rng) -> Surface {
-        let density = rows as f32 / 64.0;
-        let aspect = (cols as f32 / rows as f32) / cell_aspect;
+    pub fn new(grid: Grid, seed: u64, rng: &mut Rng) -> Surface {
+        let (cols, rows, cell_aspect) = (grid.cols, grid.rows, grid.cell_aspect);
+        let aspect = grid.aspect();
         let mut across = if aspect >= 1.0 { 0.46 * aspect } else { 0.46 };
         across = mn(across, 1.05);
         let tan_h = across;
         let tan_v = across / aspect;
 
-        let seabed = Seabed::shaped((-24.0, 24.0), (-24.0, 24.0), 1.0, |_, _| (-0.25, 0));
+        let seabed = Rc::new(Seabed::shaped((-24.0, 24.0), (-24.0, 24.0), 1.0, |_, _| (-0.25, 0)));
         let cells = cols * rows;
 
         let opts = SurfaceOptions::default();
@@ -213,14 +286,12 @@ impl Surface {
         let deep = clampf(MIDDLE_Y * (usual.tan() - (usual - tan_v.atan()).tan()), 1.6, 4.0);
 
         let cam = Camera {
-            pos: Self::eye(usual),
-            right: v3(1.0, 0.0, 0.0),
-            up: v3(0.0, usual.sin(), usual.cos()),
-            fwd: v3(0.0, usual.cos(), -usual.sin()),
             focal: rows as f32 / (2.0 * tan_v),
             aspect: cell_aspect,
             cx: cols as f32 / 2.0,
             cy: rows as f32 / 2.0,
+            haze_from: 4.8,
+            ..Camera::default()
         };
 
         let wind = rng.range(0.0, TAU);
@@ -230,7 +301,7 @@ impl Surface {
         let mut sum = 0.0f32;
         for k in 0..12 {
             let term = steep[k] * TAU / lengths[k] * humps[k];
-            sum += term * term * 0.5;
+            sum += term.powf(2.0) / 2.0;
         }
         let norm_hump = sum.sqrt();
         let mut waves = [Wave { kx: 0.0, kz: 0.0, speed: 0.0, sx: 0.0, sz: 0.0, hump: 0.0, phase: 0.0 }; 12];
@@ -258,53 +329,36 @@ impl Surface {
             });
         }
 
-        let rest = Self::eye(usual);
-        let bounds = SwimBounds {
-            half_w: wide,
+        let rest = Self::rest_eye(usual);
+        let room = Room::new(Plan {
+            has_floor: false,
+            depth: (-deep, deep),
+            floor_depth: (-deep, deep),
+            eye: rest,
+            seabed: seabed.clone(),
             top: HIGH_Y,
-            eye: rest,
-            y_lo: LOW_Y,
-            z_lo: -deep,
-            z_hi: deep,
-            home: 0.0,
-            home_z: 0.0,
-            lowest: 0.0,
-            crab: None,
-            more_crabs: Vec::new(),
-            crab_claws_up: false,
-            wall: None,
-            scale: 1.0,
-            nooks: Vec::new(),
+            half_width: wide,
+            glass: None,
             deep: None,
-        };
-        let ground = CrabGround {
-            half_w: wide,
-            eye: rest,
-            z_back: -deep,
-            z_front: deep,
-            home: 0.0,
-            home_z: 0.0,
-            posts: Vec::new(),
-            stage: None,
-            haunts: Vec::new(),
-            blocks: Vec::new(),
-        };
+            below: Some((LOW_Y, TOP_Y)),
+            walk_half_width: wide,
+            walk_eye: rest,
+            landmarks: vec![Landmark::new(LandmarkKind::Start(Realm::Water), v3(0.3 * wide, MIDDLE_Y, 0.0))],
+            solids: Solids::default(),
+        });
 
         let mut s = Surface {
-            cols,
-            rows,
-            density,
+            grid,
             seabed,
-            cam,
-            flight: Flight::new(seed),
-            bounds,
-            ground,
+            room: Rc::new(room),
+            eye: Eye { cam, first: cam, flight: Flight::new(seed) },
             water: (BACKDROP_TOP, BACKDROP_DEEP),
-            light_toward: v3(0.0, 1.0, 0.0),
+            light: Light::sun(v3(0.0, 1.0, 0.0)),
             wide,
             deep,
             waves,
             tilt: usual,
+            tilted: false,
             sun_side: opts.sunside_deg * PI / 180.0,
             sun_ahead: opts.sunahead_deg * PI / 180.0,
             day: 1.0,
@@ -331,66 +385,22 @@ impl Surface {
             warmth: vec![0.0; cells],
             reach: vec![1.0; rows],
             sun_screen: (0.0, 0.0),
-            shade: CellBuffer::new(SHADE_CELLS, SHADE_CELLS),
+            shade: CellBuffer::depths(SHADE_CELLS, SHADE_CELLS, false),
             sun_eye: Camera::default(),
         };
-        s.apply_options(opts);
         s.aim();
+        s.apply_options(opts);
         s.look(0.0);
         s
     }
 
     #[inline(always)]
-    fn eye(tilt: f32) -> V3 {
+    fn rest_eye(tilt: f32) -> V3 {
         v3(0.0, 0.0, MIDDLE_Y * tilt.tan())
     }
 
     pub fn apply_options(&mut self, opts: SurfaceOptions) {
-        if opts.tilt_deg.is_finite() {
-            self.tilt = clampf(opts.tilt_deg, 0.0, 55.0) * PI / 180.0;
-        }
-        let mut need_aim = false;
-        if opts.sunside_deg.is_finite() {
-            let a = clampf(opts.sunside_deg, -95.0, 95.0) * PI / 180.0;
-            if (a - self.sun_side).abs() > 1e-6 {
-                self.sun_side = a;
-                need_aim = true;
-            }
-        }
-        if opts.sunahead_deg.is_finite() {
-            let a = clampf(opts.sunahead_deg, -95.0, 95.0) * PI / 180.0;
-            if (a - self.sun_ahead).abs() > 1e-6 {
-                self.sun_ahead = a;
-                need_aim = true;
-            }
-        }
-        if opts.waves_pct.is_finite() {
-            self.rough = mx(1.0 + opts.waves_pct / 100.0, 0.04);
-        }
-        self.style = opts.style;
-        let mut need_mix = false;
-        if opts.hue_deg.is_finite() {
-            let a = clampf(opts.hue_deg, -70.0, 50.0) * PI / 180.0;
-            if (a - self.turn).abs() > 1e-6 {
-                self.turn = a;
-                need_mix = true;
-            }
-        }
-        if opts.vivid_pct.is_finite() {
-            let v = clampf(1.0 + opts.vivid_pct / 100.0, 0.0, 1.5);
-            if (v - self.vivid).abs() > 1e-6 {
-                self.vivid = v;
-                need_mix = true;
-            }
-        }
-        if opts.bright_pct.is_finite() {
-            self.gain = clampf(1.0 + opts.bright_pct / 100.0, 0.2, 1.3);
-        }
-        if need_aim {
-            self.aim();
-        } else if need_mix {
-            self.mix();
-        }
+        opts.apply(self);
     }
 
     fn mix(&mut self) {
@@ -443,14 +453,14 @@ impl Surface {
         self.dusk_tint = lerp3(v3(1.0, 1.0, 1.0), v3(0.62, 0.66, 1.0), 1.0 - self.day) * (0.45 + 0.55 * self.day);
         self.mix();
 
-        self.light_toward = norm_y(ahead * under + v3(0.0, mx(1.0 - under * under, 0.0).sqrt(), 0.0));
-        let fwd = -self.light_toward;
+        self.light = Light::sun(ahead * under + v3(0.0, (1.0 - under * under).sqrt(), 0.0));
+        let fwd = -self.light.toward;
         let right = norm(v3(1.0, 0.0, 0.0) - fwd * fwd.x, v3(0.0, 0.0, 1.0));
         let far: f32 = 60.0;
         let n = SHADE_CELLS as f32;
-        let grain = (2.0 * mx(self.wide, self.deep) + 2.0 * ROOM_LEEWAY + 3.0) / n;
+        let grain = (2.0 * mx(self.wide, self.deep) + 2.0 * LEEWAY + 3.0) / n;
         self.sun_eye = Camera {
-            pos: CENTRE + self.light_toward * far,
+            pos: CENTRE + self.light.toward * far,
             right,
             up: cross(right, fwd),
             fwd,
@@ -458,20 +468,21 @@ impl Surface {
             aspect: 1.0,
             cx: n * 0.5,
             cy: n * 0.5,
+            ..Camera::default()
         };
     }
 
     fn light_up(&mut self, t: f32) {
-        let cols = self.cols;
-        let rows = self.rows;
-        let du = 1.0 / (self.cam.focal * self.cam.aspect);
-        let dv = 1.0 / self.cam.focal;
+        let cols = self.grid.cols;
+        let rows = self.grid.rows;
+        let du = 1.0 / (self.eye.cam.focal * self.eye.cam.aspect);
+        let dv = 1.0 / self.eye.cam.focal;
         let st = self.tilt.sin();
         let ct = self.tilt.cos();
-        let high = TOP_Y - self.cam.pos.y;
-        let sunward = self.light_toward;
-        let over_x = self.cam.pos.x + sunward.x * high / sunward.y;
-        let over_z = self.cam.pos.z + sunward.z * high / sunward.y;
+        let high = TOP_Y - self.eye.cam.pos.y;
+        let sunward = self.light.toward;
+        let over_x = self.eye.cam.pos.x + sunward.x * high / sunward.y;
+        let over_z = self.eye.cam.pos.z + sunward.z * high / sunward.y;
 
         let mut co0 = [0.0f32; 12];
         let mut si0 = [0.0f32; 12];
@@ -486,7 +497,7 @@ impl Surface {
         let mut step_sin = [0.0f32; 12];
 
         for r in 0..rows {
-            let v = (self.cam.cy - r as f32 - 0.5) * dv;
+            let v = (self.eye.cam.cy - r as f32 - 0.5) * dv;
             let up = ct + v * st;
             let back = -st + v * ct;
             let row = r * cols;
@@ -502,8 +513,8 @@ impl Surface {
             }
             let far = high / up;
             self.reach[r] = far;
-            let z = self.cam.pos.z + back * far;
-            let x0 = self.cam.pos.x + far * (0.5 - self.cam.cx) * du;
+            let z = self.eye.cam.pos.z + back * far;
+            let x0 = self.eye.cam.pos.x + far * (0.5 - self.eye.cam.cx) * du;
             for (k, w) in self.waves.iter().enumerate() {
                 let a = w.kx * x0 + w.kz * z - w.speed * t + w.phase;
                 co[k] = a.cos();
@@ -516,7 +527,7 @@ impl Surface {
             let along_x0 = -sunward.x * up / sunward.y;
             let bend = LENS * self.rough;
             for c in 0..cols {
-                let u = (c as f32 + 0.5 - self.cam.cx) * du;
+                let u = (c as f32 + 0.5 - self.eye.cam.cx) * du;
                 let long = (u * u + up * up + back * back).sqrt();
                 let fade = MURK * long;
                 let left = (-fade * far).exp();
@@ -576,8 +587,8 @@ impl Surface {
     }
 
     fn sky(&self, c: usize, r: usize, i: usize) -> (u8, V3) {
-        let cols = self.cols;
-        let rows = self.rows;
+        let cols = self.grid.cols;
+        let rows = self.grid.rows;
         if self.reach[r] <= 0.0 {
             return (0, V3::ZERO);
         }
@@ -654,9 +665,9 @@ impl Surface {
                 g = b'_';
             }
             let gx = self.bent[right] - self.bent[left];
-            let gy = (self.bent[above] - self.bent[under]) / self.cam.aspect;
+            let gy = (self.bent[above] - self.bent[under]) / self.eye.cam.aspect;
             let sx = self.sun_screen.0 - c as f32 - 0.5;
-            let sy = (r as f32 + 0.5 - self.sun_screen.1) * self.cam.aspect;
+            let sy = (r as f32 + 0.5 - self.sun_screen.1) * self.eye.cam.aspect;
             let facing = -(gx * sx + gy * sy) / ((gx * gx + gy * gy) * (sx * sx + sy * sy) + 1e-9).sqrt();
             if self.style == SurfaceStyle::Crests && facing < 0.15 {
                 return if h > 0.0 { (0, V3::ZERO) } else { self.ray(c, r, i) };
@@ -684,14 +695,16 @@ impl Surface {
         }
         let dx = c as f32 + 0.5 - self.sun_screen.0;
         let dy = r as f32 + 0.5 - self.sun_screen.1;
-        let ay = dy * self.cam.aspect;
+        let ay = dy * self.eye.cam.aspect;
         let off = (dx * dx + ay * ay).sqrt();
-        if off <= 4.0 * self.density {
+        if off <= 4.0 * self.grid.density {
             return (0, V3::ZERO);
         }
         let lanes: f32 = 132.0;
         let turn = ay.atan2(dx) / TAU * lanes;
-        if (turn - turn.round()).abs() * TAU / lanes * off >= 0.5 * (ay.abs() + 2.0 * dx.abs()) / off * self.density {
+        if (turn - turn.round()).abs() * TAU / lanes * off
+            >= 0.5 * (ay.abs() + 2.0 * dx.abs()) / off * self.grid.density
+        {
             return (0, V3::ZERO);
         }
         let steepness = smooth(0.2, 0.45, ay.abs() / off);
@@ -699,7 +712,7 @@ impl Surface {
         if inten <= 0.03 {
             return (0, V3::ZERO);
         }
-        let far = smooth(0.0, 0.55 * self.cols as f32, off);
+        let far = smooth(0.0, 0.55 * self.grid.cols as f32, off);
         let tint = if far < 0.3 {
             lerp3(self.ray_ink.0, self.ray_ink.1, far / 0.3)
         } else {
@@ -711,14 +724,14 @@ impl Surface {
     fn unshaded(&self, c: usize, r: usize) -> f32 {
         let st = self.tilt.sin();
         let ct = self.tilt.cos();
-        let u = (c as f32 + 0.5 - self.cam.cx) / (self.cam.focal * self.cam.aspect);
-        let v = (self.cam.cy - r as f32 - 0.5) / self.cam.focal;
+        let u = (c as f32 + 0.5 - self.eye.cam.cx) / (self.eye.cam.focal * self.eye.cam.aspect);
+        let v = (self.eye.cam.cy - r as f32 - 0.5) / self.eye.cam.focal;
         let way = v3(u, ct + v * st, -st + v * ct);
         let n = SHADE_CELLS;
         const PLACES: usize = 6;
         let mut reached = 0u32;
         for k in 0..PLACES {
-            let p = self.sun_eye.project(self.cam.pos + way * (self.reach[r] * (k as f32 + 0.5) / PLACES as f32));
+            let p = self.sun_eye.project(self.eye.cam.pos + way * (self.reach[r] * (k as f32 + 0.5) / PLACES as f32));
             let col = p.x as usize;
             let row = p.y as usize;
             if p.x < 0.0 || p.y < 0.0 || col >= n || row >= n || self.shade.depth[row * n + col] > p.z - 0.05 {
@@ -734,40 +747,20 @@ impl Habitat for Surface {
         &self.seabed
     }
 
-    fn seabed_mut(&mut self) -> &mut Seabed {
-        &mut self.seabed
+    fn room(&self) -> &Rc<Room> {
+        &self.room
     }
 
-    fn ground(&self) -> &CrabGround {
-        &self.ground
+    fn eye(&self) -> &Eye {
+        &self.eye
     }
 
-    fn bounds(&self) -> &SwimBounds {
-        &self.bounds
-    }
-
-    fn bounds_mut(&mut self) -> &mut SwimBounds {
-        &mut self.bounds
-    }
-
-    fn cam(&self) -> &Camera {
-        &self.cam
-    }
-
-    fn crab_start(&self) -> V3 {
-        v3(0.0, 0.0, 0.0)
+    fn eye_mut(&mut self) -> &mut Eye {
+        &mut self.eye
     }
 
     fn walkable(&self) -> bool {
         false
-    }
-
-    fn is_from_below(&self) -> bool {
-        true
-    }
-
-    fn fish_start(&self) -> V3 {
-        v3(0.3 * self.wide, MIDDLE_Y, 0.0)
     }
 
     fn current(&self, t: f32) -> V3 {
@@ -778,19 +771,57 @@ impl Habitat for Surface {
         self.water
     }
 
-    fn haze_from(&self) -> f32 {
-        4.8
+    fn light(&self) -> Light {
+        self.light
     }
 
-    fn light_toward(&self) -> V3 {
-        self.light_toward
+    fn set(&mut self, knob: &str, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        match knob {
+            "tilt" => {
+                let a = clampf(value, 0.0, 55.0) * PI / 180.0;
+                if a != self.tilt {
+                    self.tilt = a;
+                    self.tilted = true;
+                }
+            }
+            "sunside" | "sunahead" => {
+                let a = clampf(value, -95.0, 95.0) * PI / 180.0;
+                let angle = if knob == "sunside" { &mut self.sun_side } else { &mut self.sun_ahead };
+                if a != *angle {
+                    *angle = a;
+                    self.aim();
+                }
+            }
+            "waves" => self.rough = mx(1.0 + value, 0.04),
+            "hue" => {
+                let a = clampf(value, -70.0, 50.0) * PI / 180.0;
+                if a != self.turn {
+                    self.turn = a;
+                    self.mix();
+                }
+            }
+            "bright" => self.gain = clampf(1.0 + value, 0.2, 1.3),
+            "vivid" => {
+                let v = clampf(1.0 + value, 0.0, 1.5);
+                if v != self.vivid {
+                    self.vivid = v;
+                    self.mix();
+                }
+            }
+            _ => {}
+        }
     }
 
-    fn set_flight_chars(&mut self, chars: f32) {
-        self.flight.chars = mx(chars, 0.0);
+    fn choose(&mut self, knob: &str, word: &str) {
+        if knob == "style" {
+            self.style = SurfaceStyle::from_name(word).unwrap_or_default();
+        }
     }
 
-    fn step(&mut self, dt: f32, t: f32, _rng: &mut Rng, _who: Who) {
+    fn step(&mut self, dt: f32, t: f32, _rng: &mut Rng, _movers: &[Mover]) {
         let side = self.wide + 2.0;
         let drift = self.current(t);
         for s in &mut self.specks {
@@ -812,35 +843,40 @@ impl Habitat for Surface {
     }
 
     fn look(&mut self, t: f32) {
-        self.cam.right = v3(1.0, 0.0, 0.0);
-        self.cam.up = v3(0.0, self.tilt.sin(), self.tilt.cos());
-        self.cam.fwd = v3(0.0, self.tilt.cos(), -self.tilt.sin());
+        let Eye { cam, flight, first } = &mut self.eye;
+        cam.right = v3(1.0, 0.0, 0.0);
+        cam.up = v3(0.0, self.tilt.sin(), self.tilt.cos());
+        cam.fwd = v3(0.0, self.tilt.cos(), -self.tilt.sin());
         let away = MIDDLE_Y / self.tilt.cos();
-        let by =
-            self.flight.offset(t, self.cam.focal * self.cam.aspect / away, f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        self.cam.pos = Self::eye(self.tilt)
-            + self.cam.right * (0.22 * (t * 0.045).sin() + by.x)
-            + self.cam.up * (0.16 * (t * 0.037).sin() + by.y);
+        let by = flight.offset(t, cam.focal * cam.aspect / away, f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        cam.pos = Self::rest_eye(self.tilt)
+            + cam.right * (0.22 * (t * 0.045).sin() + by.x)
+            + cam.up * (0.16 * (t * 0.037).sin() + by.y);
+        if self.tilted {
+            *first = *cam;
+            self.tilted = false;
+        }
     }
 
-    fn draw(&mut self, buf: &mut CellBuffer, t: f32, _who: Who, cast: Cast, _silt: Cast) {
-        let ahead = mx(dot(self.light_toward, self.cam.fwd), 0.05);
+    fn draw(&mut self, buf: &mut CellBuffer, t: f32, cast: Cast, _silt: Cast) {
+        let cam = self.eye.cam;
+        let ahead = mx(dot(self.light.toward, cam.fwd), 0.05);
         self.sun_screen = (
-            self.cam.cx + dot(self.light_toward, self.cam.right) / ahead * self.cam.focal * self.cam.aspect,
-            self.cam.cy - dot(self.light_toward, self.cam.up) / ahead * self.cam.focal,
+            cam.cx + dot(self.light.toward, cam.right) / ahead * cam.focal * cam.aspect,
+            cam.cy - dot(self.light.toward, cam.up) / ahead * cam.focal,
         );
         self.light_up(t);
         self.shade.depth.fill(f32::MAX);
         cast(&mut self.shade, &self.sun_eye);
-        cast(buf, &self.cam);
+        cast(buf, &cam);
         let pale = self.speck_ink;
         for s in &self.specks {
-            let p = self.cam.project(s.p);
+            let p = cam.project(s.p);
             if p.z < 0.9 {
                 continue;
             }
             let w = 0.5 + 0.5 * (t * s.sp + s.ph).sin();
-            let b = (0.25 + 0.75 * w * w) * (0.35 + 0.65 * fog(p.z));
+            let b = (0.25 + 0.75 * w * w) * (0.35 + 0.65 * cam.fog(p.z));
             let g = if b < 0.6 {
                 b'.'
             } else if b < 0.86 {
@@ -852,8 +888,8 @@ impl Habitat for Surface {
         }
     }
 
-    fn resolve(&self, buf: &mut CellBuffer, c: usize, r: usize, _t: f32, _who: Who) -> bool {
-        let i = r * self.cols + c;
+    fn resolve(&self, buf: &mut CellBuffer, c: usize, r: usize, _t: f32, _lit: &ShadowMap) -> bool {
+        let i = r * self.grid.cols + c;
         if buf.mat[i] != mat::EMPTY {
             buf.glyph[i] = 0;
             buf.color[i] = V3::ZERO;
@@ -871,5 +907,37 @@ impl Habitat for Surface {
         buf.glyph[i] = g;
         buf.color[i] = tint * self.gain;
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_options_change_the_view_but_keep_the_room() {
+        let grid = Grid { cols: 80, rows: 24, cell_aspect: 2.0, density: 1.0 };
+        let mut sea = Surface::new(grid, 4, &mut Rng::new(4));
+        let rest = sea.room().eye();
+        sea.apply_options(SurfaceOptions {
+            tilt_deg: 0.0,
+            sunside_deg: -45.0,
+            waves_pct: -100.0,
+            style: SurfaceStyle::Whitecaps,
+            vivid_pct: -100.0,
+            bright_pct: 25.0,
+            ..SurfaceOptions::default()
+        });
+        sea.look(1.0);
+        assert_eq!(sea.room().eye(), rest);
+        assert_eq!(sea.eye.cam.fwd, v3(0.0, 1.0, 0.0));
+        assert_eq!(sea.eye.first.pos, sea.eye.cam.pos);
+        assert!(sea.light().toward.x < 0.0);
+        assert_eq!(sea.style, SurfaceStyle::Whitecaps);
+        assert_eq!((sea.rough, sea.vivid, sea.gain), (0.04, 0.0, 1.25));
+        sea.set("tilt", f32::NAN);
+        sea.look(2.0);
+        assert_eq!(sea.tilt, 0.0);
+        assert_ne!(sea.eye.first.pos, sea.eye.cam.pos);
     }
 }
