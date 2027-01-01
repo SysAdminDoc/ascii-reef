@@ -328,7 +328,9 @@ enum Item {
     MantaSize,
     MantaSpread,
     Pace,
+    PaceSpread,
     Loops,
+    LoopsSpread,
     SceneryHeading,
     Piece(Scenery),
     Done,
@@ -372,7 +374,9 @@ fn all_items() -> impl Iterator<Item = Item> {
             Item::MantaSize,
             Item::MantaSpread,
             Item::Pace,
+            Item::PaceSpread,
             Item::Loops,
+            Item::LoopsSpread,
             Item::SceneryHeading,
         ])
         .chain(Scenery::ALL.map(Item::Piece))
@@ -409,6 +413,8 @@ impl Item {
                 | Item::ArmsSpread
                 | Item::WeightSpread
                 | Item::MantaSpread
+                | Item::PaceSpread
+                | Item::LoopsSpread
         )
     }
 
@@ -591,7 +597,7 @@ fn live(s: &Settings, shown: SceneKind, item: Item) -> bool {
             r.jelly && r.jelly_count > 1
         }
         Item::MantaCount | Item::MantaColors | Item::MantaSize | Item::Pace | Item::Loops => r.manta,
-        Item::MantaSpread => r.manta && r.manta_count > 1,
+        Item::MantaSpread | Item::PaceSpread | Item::LoopsSpread => r.manta && r.manta_count > 1,
         _ => true,
     }
 }
@@ -773,7 +779,9 @@ fn label(item: Item) -> &'static str {
         Item::MantaSize => "Manta size",
         Item::MantaSpread => "Manta spread",
         Item::Pace => "Pace",
-        Item::Loops => "Loops",
+        Item::PaceSpread => "Pace spread",
+        Item::Loops => "Somersaults",
+        Item::LoopsSpread => "Somersault spread",
         Item::SceneryHeading => "Scenery",
         Item::Piece(piece) => piece.title(),
         Item::Done => "Done",
@@ -842,7 +850,9 @@ fn slider(s: &Settings, shown: SceneKind, item: Item, size: u32) -> Option<(i32,
         Item::MantaSize => number(o.manta_size, SIZES),
         Item::MantaSpread => spread(o.manta_spread),
         Item::Pace => number(o.manta_pace, PACE),
+        Item::PaceSpread => spread(o.manta_pace_spread),
         Item::Loops => number(o.manta_loops, LOOPS),
+        Item::LoopsSpread => spread(o.manta_loops_spread),
         _ => return None,
     })
 }
@@ -886,7 +896,9 @@ fn change_slider(s: &mut Settings, shown: SceneKind, item: Item, v: i32) -> bool
         Item::MantaSize => o.manta_size = v,
         Item::MantaSpread => o.manta_spread = v as u32,
         Item::Pace => o.manta_pace = v,
+        Item::PaceSpread => o.manta_pace_spread = v as u32,
         Item::Loops => o.manta_loops = v,
+        Item::LoopsSpread => o.manta_loops_spread = v as u32,
         _ => return false,
     }
     true
@@ -3240,7 +3252,15 @@ mod tests {
         }
         all.reef.jelly = false;
         all.reef.manta = false;
-        for i in [Item::Tentacles, Item::ArmsSpread, Item::Weight, Item::MantaCount, Item::MantaSpread, Item::Loops] {
+        for i in [
+            Item::Tentacles,
+            Item::ArmsSpread,
+            Item::Weight,
+            Item::MantaCount,
+            Item::MantaSpread,
+            Item::Loops,
+            Item::LoopsSpread,
+        ] {
             assert!(!live(&all, Reef, i), "{i:?}");
         }
     }
@@ -3320,6 +3340,8 @@ mod tests {
             (Surface, Item::MantaSpread, 40, "SurfaceMantaSpread"),
             (Surface, Item::Pace, -50, "SurfaceMantaPace"),
             (Surface, Item::Loops, 200, "SurfaceMantaLoops"),
+            (Surface, Item::PaceSpread, 30, "SurfaceMantaPaceSpread"),
+            (Surface, Item::LoopsSpread, 45, "SurfaceMantaLoopsSpread"),
             (Surface, Item::Tilt, 55, "SurfaceTilt"),
             (Surface, Item::SunSide, -876, "SurfaceSunSide"),
             (Surface, Item::SunHeight, 913, "SurfaceSunAhead"),
@@ -3447,7 +3469,9 @@ mod tests {
             (Item::MantaSize, Role::Slider, "Manta size"),
             (Item::MantaSpread, Role::Slider, "Manta spread"),
             (Item::Pace, Role::Slider, "Pace"),
-            (Item::Loops, Role::Slider, "Loops"),
+            (Item::PaceSpread, Role::Slider, "Pace spread"),
+            (Item::Loops, Role::Slider, "Somersaults"),
+            (Item::LoopsSpread, Role::Slider, "Somersault spread"),
             (Item::SceneryHeading, Role::Heading, "Scenery"),
             (Item::Piece(Scenery::Anemone), Role::CheckBox, "Anemone and its mound"),
             (Item::Piece(Scenery::Fans), Role::CheckBox, "Red sea fans"),

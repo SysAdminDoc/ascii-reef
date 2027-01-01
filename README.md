@@ -68,7 +68,7 @@ The animal controls follow. Hide an animal and its settings gray out. With two o
 - **Show jellyfish** starts on for the reef and the kelp forest. **Jellyfish** sets the count from one to nine. The reef starts with one and the forest with three. Use **Jellyfish size** and **Jellyfish spread** to change their sizes.
 - **Tentacles** sets the length of the tentacles around the bell. **Mouth arms** sets the size of the four frilled arms underneath. Turn up **Weight** and the jellyfish sinks sooner between beats. Use **Tentacle spread**, **Arm spread** or **Weight spread** to vary each setting across the group.
 - **Show manta rays** starts on at the Surface, where three glide overhead. **Manta rays** sets the count from one to five. Pick **Black** or **Chevron** under **Manta colors**. **Manta size** and **Manta spread** set their sizes.
-- **Pace** changes how fast the rays swim. **Loops** sets how often they somersault while feeding. At -100% they never loop.
+- **Pace** changes how fast the rays swim. **Somersaults** sets how often they loop while feeding. At -100% they never loop. **Pace spread** and **Somersault spread** let each ray swim and loop a little differently.
 
 **Scenery** comes last. Uncheck a piece to leave it out. The reef has the anemone and its mound, plus red sea fans. The aquarium has stones, sea grass and a clam. In the forest you can hide the kelp.
 

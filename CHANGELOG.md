@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Screen readers call the Settings window a window. Narrator used to read it as a "region", which is what it calls part of a web page.
+- With two or more manta rays, **Pace spread** and **Somersault spread** in Settings let each ray swim and loop a little differently, as the macOS version does. **Loops** is now called **Somersaults**, its name there.
 
 ## v1.3.0 - 2027-01-01
 

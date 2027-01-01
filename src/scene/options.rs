@@ -175,6 +175,20 @@ impl ReefScene {
         }
     }
 
+    /// How far the manta rays' paces are from one another, 0 to 1 either way.
+    pub fn set_manta_pace_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.troupe_mut("manta").set_knob_spread("pace", x.clamp(0.0, 1.0));
+        }
+    }
+
+    /// How far apart the manta rays' somersaults are, 0 to 1 either way.
+    pub fn set_manta_loops_spread(&mut self, x: f32) {
+        if x.is_finite() {
+            self.troupe_mut("manta").set_knob_spread("loops", x.clamp(0.0, 1.0));
+        }
+    }
+
     pub fn set_manta_black(&mut self, black: bool) {
         self.troupe_mut("manta").choose("colour", if black { "black" } else { "chevron" });
     }

@@ -52,6 +52,7 @@ param(
         '120x40 2.1 9 10,30 surface style=whitecaps,waves=1,tilt=0',
         '60x190 2 21 8,30 surface style=outlines,sunside=-60,sunahead=95,hue=-70,vivid=-1,bright=0.3',
         '214x60 2 13 10,30 surface mantaPace=0.5,mantaLoops=1,mantaSize=0.5,jelly=true',
+        '214x60 2 23 10,30 surface mantaCount=4,mantaPace=0.3,mantaLoops=1.5,mantaPaceSpread=0.4,mantaLoopsSpread=0.5',
         '38x14 2 5 1,6 surface style=crests'
     )
 )

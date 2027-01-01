@@ -157,6 +157,8 @@ pub struct SceneOptions {
     pub crab_spread: u32,
     pub jelly_spread: u32,
     pub manta_spread: u32,
+    pub manta_pace_spread: u32,
+    pub manta_loops_spread: u32,
     pub tentacles_spread: u32,
     pub arms_spread: u32,
     pub weight_spread: u32,
@@ -226,6 +228,8 @@ impl SceneOptions {
         crab_spread: 0,
         jelly_spread: 0,
         manta_spread: 0,
+        manta_pace_spread: 0,
+        manta_loops_spread: 0,
         tentacles_spread: 0,
         arms_spread: 0,
         weight_spread: 0,
@@ -298,6 +302,8 @@ impl SceneOptions {
             crab_spread: get("CrabSpread").map_or(d.crab_spread, clamp_spread),
             jelly_spread: get("JellySpread").map_or(d.jelly_spread, clamp_spread),
             manta_spread: get("MantaSpread").map_or(d.manta_spread, clamp_spread),
+            manta_pace_spread: get("MantaPaceSpread").map_or(d.manta_pace_spread, clamp_spread),
+            manta_loops_spread: get("MantaLoopsSpread").map_or(d.manta_loops_spread, clamp_spread),
             tentacles_spread: get("TentaclesSpread").map_or(d.tentacles_spread, clamp_spread),
             arms_spread: get("ArmsSpread").map_or(d.arms_spread, clamp_spread),
             weight_spread: get("WeightSpread").map_or(d.weight_spread, clamp_spread),
@@ -335,6 +341,8 @@ impl SceneOptions {
             ("CrabSpread", clamp_spread(self.crab_spread)),
             ("JellySpread", clamp_spread(self.jelly_spread)),
             ("MantaSpread", clamp_spread(self.manta_spread)),
+            ("MantaPaceSpread", clamp_spread(self.manta_pace_spread)),
+            ("MantaLoopsSpread", clamp_spread(self.manta_loops_spread)),
             ("TentaclesSpread", clamp_spread(self.tentacles_spread)),
             ("ArmsSpread", clamp_spread(self.arms_spread)),
             ("WeightSpread", clamp_spread(self.weight_spread)),
@@ -360,6 +368,8 @@ impl SceneOptions {
         scene.set_manta_count(self.manta_count as usize);
         scene.set_manta_pace(1.0 + clamp_i32(self.manta_pace, PACE) as f32 / 100.0);
         scene.set_manta_loops(1.0 + clamp_i32(self.manta_loops, LOOPS) as f32 / 100.0);
+        scene.set_manta_pace_spread(self.manta_pace_spread.min(*SPREADS.end()) as f32 / 100.0);
+        scene.set_manta_loops_spread(self.manta_loops_spread.min(*SPREADS.end()) as f32 / 100.0);
         scene.set_manta_black(self.manta_black);
 
         // these rebuild what they size
